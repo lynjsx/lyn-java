@@ -1,0 +1,346 @@
+package dev.lyn.cli;
+
+import dev.lyn.*;
+import dev.lyn.LynProject.*;
+import dev.lyn.compiler.FileCompiler;
+import dev.lyn.http.*;
+import dev.lyn.json.LynJson;
+import dev.lyn.lsp.LspServer;
+import dev.lyn.queue.LynQueue;
+import dev.lyn.runtime.ServerRegistry;
+import dev.lyn.schedule.LynSchedule;
+import dev.lyn.service.LynService;
+import dev.lyn.util.Java8;
+
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+
+/**
+ * Full-stack Lyn Java CLI (`lynj`) supporting Java 8 through latest JDK.
+ */
+public final class LynCli {
+    public static void main(String[] args) {
+        int code = run(args, System.out, System.err);
+        if (code != 0) System.exit(code);
+    }
+
+    public static int run(String[] args, PrintStream out, PrintStream err) {
+        if (args == null || args.length == 0) {
+            printHelp(out);
+            return 0;
+        }
+        String cmd = args[0];
+        String[] rest = Arrays.copyOfRange(args, 1, args.length);
+        try {
+            if ("help".equals(cmd) || "-h".equals(cmd) || "--help".equals(cmd)) { printHelp(out); return 0; }
+            if ("version".equals(cmd) || "-v".equals(cmd) || "--version".equals(cmd)) {
+                out.println("lyn-java " + LynConfig.VERSION + " (Java " + System.getProperty("java.version") + ")");
+                return 0;
+            }
+            if ("new".equals(cmd)) return cmdNew(rest, out, err);
+            if ("serve".equals(cmd) || "dev".equals(cmd)) return cmdServe(rest, out, err);
+            if ("check".equals(cmd)) return cmdCheck(rest, out, err);
+            if ("list".equals(cmd) || "routes".equals(cmd)) return cmdList(rest, out, err);
+            if ("compile".equals(cmd)) return cmdCompile(rest, out, err);
+            if ("cache".equals(cmd)) return cmdCache(rest, out, err);
+            if ("clear".equals(cmd)) return cmdClear(rest, out, err);
+            if ("queue:work".equals(cmd)) return cmdQueueWork(rest, out, err);
+            if ("schedule:run".equals(cmd)) return cmdScheduleRun(rest, out, err);
+            if ("lsp".equals(cmd)) { new LspServer().runStdio(); return 0; }
+            err.println("Unknown command: " + cmd);
+            printHelp(err);
+            return 1;
+        } catch (Throwable ex) {
+            err.println("Error: " + ex.getMessage());
+            return 1;
+        }
+    }
+
+    private static int cmdNew(String[] args, PrintStream out, PrintStream err) throws IOException {
+        if (args.length == 0) {
+            err.println("Usage: lynj new <app-name>");
+            return 1;
+        }
+        Path dir = Paths.get(args[0]).toAbsolutePath().normalize();
+        String appName = dir.getFileName().toString();
+        Files.createDirectories(dir.resolve("ui/pages"));
+        Files.createDirectories(dir.resolve("ui/api"));
+        Files.createDirectories(dir.resolve("public"));
+
+        Java8.writeString(dir.resolve("lyn.json"), String.join("\n",
+            "{",
+            "  \"title\": " + LynJson.quote(appName) + ",",
+            "  \"ui\": \"ui\",",
+            "  \"public\": \"public\",",
+            "  \"cache\": \".lyn-cache\",",
+            "  \"navigation\": \"spa\",",
+            "  \"dev\": true,",
+            "  \"studio\": true",
+            "}",
+            ""
+        ));
+
+        Java8.writeString(dir.resolve("public/style.css"), String.join("\n",
+            "body { font-family: system-ui, sans-serif; max-width: 720px; margin: 48px auto; padding: 0 20px; color: #0f172a; background: #f8fafc; }",
+            "button { padding: 8px 16px; border-radius: 8px; border: 1px solid #cbd5e1; background: #ea580c; color: #fff; font-weight: 600; cursor: pointer; }",
+            ".card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; }",
+            ""
+        ));
+
+        Java8.writeString(dir.resolve("ui/pages/layout.lynj"), String.join("\n",
+            "public LynNode Layout(Map<String, Object> props) {",
+            "    Object children = props.get(\"children\");",
+            "    return (",
+            "        <html lang=\"en\">",
+            "        <head>",
+            "            <meta charset=\"utf-8\" />",
+            "            <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />",
+            "            <link rel=\"stylesheet\" href=\"/style.css\" />",
+            "        </head>",
+            "        <body>",
+            "            <main>{children}</main>",
+            "        </body>",
+            "        </html>",
+            "    );",
+            "}",
+            ""
+        ));
+
+        Java8.writeString(dir.resolve("ui/pages/index.lynj"), String.join("\n",
+            "public Map<String, Object> greet(String name) {",
+            "    return mapOf(\"message\", \"Hello from Java, \" + name + \"!\");",
+            "}",
+            "",
+            "public LynNode Home() {",
+            "    int count = state(0);",
+            "    String note = state(\"Ready\");",
+            "    Page.title(\"Home (\" + count + \")\");",
+            "",
+            "    return (",
+            "        <section class=\"card\">",
+            "            <h1>Welcome to " + appName + "</h1>",
+            "            <p>Count: <strong>{count}</strong> &middot; {note}</p>",
+            "            <button onClick={() -> { count = count + 1; }}>Increment</button>",
+            "            <button onClick={() -> {",
+            "                Object res = greet(\"Lyn Java\");",
+            "                note = str(get(res, \"message\"));",
+            "            }}>Call Server</button>",
+            "        </section>",
+            "    );",
+            "}",
+            ""
+        ));
+
+        out.println("Created Lyn Java app in " + dir);
+        out.println("Run: lynj serve " + args[0]);
+        return 0;
+    }
+
+    private static int cmdServe(String[] args, PrintStream out, PrintStream err) throws Exception {
+        Path dir = Paths.get(".");
+        String host = "127.0.0.1";
+        int port = 8084;
+        boolean forceProd = false;
+        String splitSpec = null;
+
+        for (int i = 0; i < args.length; i++) {
+            String a = args[i];
+            if (a.equals("--port") && i + 1 < args.length) port = Integer.parseInt(args[++i]);
+            else if (a.startsWith("--port=")) port = Integer.parseInt(a.substring(7));
+            else if (a.equals("--host") && i + 1 < args.length) host = args[++i];
+            else if (a.startsWith("--host=")) host = a.substring(7);
+            else if (a.equals("--prod")) forceProd = true;
+            else if (a.equals("--split") && i + 1 < args.length) splitSpec = args[++i];
+            else if (a.startsWith("--split=")) splitSpec = a.substring(8);
+            else if (!a.startsWith("-")) dir = Paths.get(a);
+        }
+
+        LynConfig cfg = LynConfig.load(dir);
+        if (forceProd) {
+            cfg = new LynConfig(cfg.root, cfg.uiDir, cfg.publicDir, cfg.cacheDir,
+                cfg.title, cfg.navigation, cfg.rpcPath, cfg.livePath, false, cfg.studio);
+        }
+
+        if (splitSpec != null && !Java8.isBlank(splitSpec)) {
+            for (String entry : splitSpec.split(",")) {
+                int eq = entry.indexOf('=');
+                if (eq > 0) {
+                    LynService.registerService(entry.substring(0, eq).trim(), entry.substring(eq + 1).trim());
+                }
+            }
+            out.println("  Split services: " + LynService.services());
+        }
+
+        LynApp app = new LynApp(cfg);
+        DevServer server = new DevServer(app, host, port, true);
+        server.start();
+        out.println("Lyn Java " + LynConfig.VERSION + " serving " + cfg.root + " (Java " + System.getProperty("java.version") + ")");
+        out.println("  App:    " + server.baseUrl() + "/");
+        if (cfg.studio) out.println("  Studio: " + server.baseUrl() + "/_lyn/studio");
+        out.println("  Health: " + server.baseUrl() + "/_lyn/health");
+
+        Runtime.getRuntime().addShutdownHook(new Thread(server::stop));
+        Thread.currentThread().join();
+        return 0;
+    }
+
+    private static int cmdCheck(String[] args, PrintStream out, PrintStream err) {
+        Path dir = Paths.get(".");
+        String format = "text";
+        for (int i = 0; i < args.length; i++) {
+            String a = args[i];
+            if (a.equals("--format") && i + 1 < args.length) format = args[++i];
+            else if (a.startsWith("--format=")) format = a.substring(9);
+            else if (!a.startsWith("-")) dir = Paths.get(a);
+        }
+
+        LynProject proj = new LynProject(LynConfig.load(dir));
+        CheckResult res = proj.checkAll();
+
+        if ("json".equals(format)) {
+            out.println(LynJson.stringify(Java8.linkedMap(
+                "ok", res.ok(), "files", res.files(), "diagnostics", res.diagnostics()
+            )));
+        } else if ("github".equals(format)) {
+            for (Map<String, Object> d : res.diagnostics()) {
+                out.println("::error file=" + d.get("file") + ",line=" + d.get("line") + ",col=" + d.get("col") + "::" + d.get("message"));
+            }
+        } else {
+            if (res.ok()) {
+                out.println("OK: " + res.files() + " .lynj files compiled cleanly (" + proj.components().size()
+                    + " components, " + proj.pageRoutes().size() + " pages, " + proj.endpoints().size() + " endpoints)");
+            } else {
+                for (Map<String, Object> d : res.diagnostics()) {
+                    err.println(d.get("file") + ":" + d.get("line") + ":" + d.get("col") + ": " + d.get("message"));
+                }
+            }
+        }
+        return res.ok() ? 0 : 1;
+    }
+
+    private static int cmdList(String[] args, PrintStream out, PrintStream err) {
+        Path dir = Paths.get(".");
+        boolean json = false;
+        for (String a : args) {
+            if (a.equals("--json")) json = true;
+            else if (!a.startsWith("-")) dir = Paths.get(a);
+        }
+
+        LynProject proj = LynProject.fromDir(dir);
+        if (json) {
+            List<Map<String, Object>> pages = new ArrayList<>();
+            for (PageRoute r : proj.pageRoutes()) {
+                pages.add(Java8.linkedMap("pattern", r.pattern(), "component", r.comp(), "file", r.file()));
+            }
+            List<Map<String, Object>> eps = new ArrayList<>();
+            for (EndpointRoute e : proj.endpoints()) {
+                eps.add(Java8.linkedMap("methods", e.methods(), "pattern", e.pattern(), "name", e.name()));
+            }
+            List<String> rpcs = new ArrayList<>();
+            for (ServerRegistry.Entry fn : proj.serverRegistry().all()) rpcs.add(fn.name());
+
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("pages", pages);
+            data.put("endpoints", eps);
+            data.put("components", new ArrayList<>(proj.components().keySet()));
+            data.put("serverFunctions", rpcs);
+            out.println(LynJson.stringify(data));
+            return 0;
+        }
+
+        out.println("Pages (" + proj.pageRoutes().size() + "):");
+        for (PageRoute r : proj.pageRoutes()) out.printf("  GET   %-24s -> %s%n", r.pattern(), r.comp());
+        out.println("Endpoints (" + proj.endpoints().size() + "):");
+        for (EndpointRoute e : proj.endpoints()) out.printf("  %-5s %-24s -> %s()%n", String.join(",", e.methods()), e.pattern(), e.name());
+        List<ServerRegistry.Entry> rpcs = proj.serverRegistry().all();
+        out.println("Server Functions (" + rpcs.size() + "):");
+        for (ServerRegistry.Entry fn : rpcs) out.println("  RPC   " + fn.name() + "()");
+        return 0;
+    }
+
+    private static int cmdCompile(String[] args, PrintStream out, PrintStream err) throws IOException {
+        Path file = null;
+        boolean emitJs = false;
+        for (String a : args) {
+            if (a.equals("--js")) emitJs = true;
+            else if (!a.startsWith("-")) file = Paths.get(a);
+        }
+        if (file == null) {
+            err.println("Usage: lynj compile <file.lynj> [--js]");
+            return 1;
+        }
+        FileCompiler.CompiledFile cf = FileCompiler.compileFile(file, null);
+        if (emitJs) {
+            for (Map.Entry<String, String> e : cf.jsComponents().entrySet()) {
+                out.println("// Component: " + e.getKey());
+                out.println(e.getValue());
+            }
+        } else {
+            out.println(cf.javaCode());
+        }
+        return 0;
+    }
+
+    private static int cmdCache(String[] args, PrintStream out, PrintStream err) {
+        Path dir = args.length > 0 ? Paths.get(args[0]) : Paths.get(".");
+        LynProject proj = LynProject.fromDir(dir);
+        int n = proj.writeCache();
+        out.println("Cached " + n + " compiled .lynj files to " + proj.config().cacheDir);
+        return 0;
+    }
+
+    private static int cmdClear(String[] args, PrintStream out, PrintStream err) {
+        Path dir = args.length > 0 ? Paths.get(args[0]) : Paths.get(".");
+        LynProject proj = new LynProject(LynConfig.load(dir));
+        proj.clearCache();
+        out.println("Cleared cache at " + proj.config().cacheDir);
+        return 0;
+    }
+
+    private static int cmdQueueWork(String[] args, PrintStream out, PrintStream err) {
+        String queueDir = ".lyn-queue";
+        boolean once = false;
+        for (int i = 0; i < args.length; i++) {
+            String a = args[i];
+            if (a.equals("--dir") && i + 1 < args.length) queueDir = args[++i];
+            else if (a.equals("--once")) once = true;
+        }
+        LynQueue.useDirectory(Paths.get(queueDir));
+        int processed = LynQueue.workOnce();
+        out.println("Processed " + processed + " job(s) from " + queueDir);
+        if (!once) {
+            while (!Thread.currentThread().isInterrupted()) {
+                try { Thread.sleep(500); } catch (InterruptedException ie) { break; }
+                int n = LynQueue.workOnce();
+                if (n > 0) out.println("Processed " + n + " job(s)");
+            }
+        }
+        return 0;
+    }
+
+    private static int cmdScheduleRun(String[] args, PrintStream out, PrintStream err) {
+        List<String> ran = LynSchedule.runDue();
+        out.println("Ran " + ran.size() + " due scheduled task(s)");
+        return 0;
+    }
+
+    private static void printHelp(PrintStream out) {
+        out.println(String.join("\n",
+            "lyn-java (lynj) " + LynConfig.VERSION + " — Zero-dependency full-stack JSX-in-Java 8+ framework",
+            "",
+            "Usage:",
+            "  lynj new <name>                       Scaffold a new .lynj project",
+            "  lynj serve [dir] [--port 8084] [--host 127.0.0.1] [--prod] [--split=svc=url,...]",
+            "  lynj check [dir] [--format text|json|github]",
+            "  lynj list [dir] [--json]              List pages, endpoints & server RPCs",
+            "  lynj compile <file.lynj> [--js]       Print compiled Java SSR or JS island code",
+            "  lynj cache [dir]                      Pre-emit compiled Java sources to cacheDir",
+            "  lynj clear [dir]                      Remove compiled cache",
+            "  lynj queue:work [--dir .lyn-queue] [--once]",
+            "  lynj schedule:run                     Execute due LynSchedule cron jobs",
+            "  lynj lsp                              Start stdio LSP 3.17 language server",
+            "  lynj version                          Show lyn-java & JDK versions"
+        ));
+    }
+}

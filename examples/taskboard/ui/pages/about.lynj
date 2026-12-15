@@ -1,0 +1,20 @@
+public LynNode About() {
+    Page.title("About — Lyn Java (0 B JS)");
+    Page.meta("description", "Static server-rendered .lynj page shipping zero bytes of JavaScript.");
+
+    return (
+        <article class="panel">
+            <h1>About TaskBoard &amp; Lyn Java</h1>
+            <p>
+                This page is a pure static <code>.lynj</code> component compiled in-process with the JDK
+                compiler. In production MPA mode it ships <strong>0 bytes of JavaScript</strong>.
+            </p>
+            <ul>
+                <li><strong>Java 8 through latest JDK</strong> &mdash; compiled to Java 8 bytecode with zero Maven runtime dependencies.</li>
+                <li><strong>Zero async/await</strong> &mdash; server functions called from event handlers compile automatically to RPCs.</li>
+                <li><strong>Full-stack batteries</strong> &mdash; Env, Db, Cache, Queue, Schedule, Storage, Mail, Auth, Events, Service, Studio, and LSP 3.17.</li>
+            </ul>
+            <p><a href="/">&larr; Back to Kanban Board</a></p>
+        </article>
+    );
+}

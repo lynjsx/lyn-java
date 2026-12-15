@@ -1,0 +1,47 @@
+#!/usr/bin/env sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ROOT_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+CLASSES_DIR="$ROOT_DIR/build/classes"
+JAR_FILE="$ROOT_DIR/target/lyn-java-0.1.0.jar"
+
+# Prefer JAVA_HOME if set, else Homebrew OpenJDK 17, else PATH (Java 8+ supported)
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+  JAVA_BIN="$JAVA_HOME/bin/java"
+  JAVAC_BIN="$JAVA_HOME/bin/javac"
+elif [ -x "/opt/homebrew/opt/openjdk@17/bin/java" ]; then
+  JAVA_BIN="/opt/homebrew/opt/openjdk@17/bin/java"
+  JAVAC_BIN="/opt/homebrew/opt/openjdk@17/bin/javac"
+else
+  JAVA_BIN="java"
+  JAVAC_BIN="javac"
+fi
+
+if [ -f "$JAR_FILE" ] && [ "${LYN_USE_JAR:-0}" = "1" ]; then
+  exec "$JAVA_BIN" -cp "$JAR_FILE" dev.lyn.cli.LynCli "$@"
+fi
+
+# Auto-build classes if missing or any .java source is newer than marker
+MARKER="$CLASSES_DIR/.built"
+NEED_BUILD=0
+if [ ! -f "$MARKER" ]; then
+  NEED_BUILD=1
+elif [ -n "$(find "$ROOT_DIR/src/main/java" -name '*.java' -newer "$MARKER" 2>/dev/null)" ]; then
+  NEED_BUILD=1
+fi
+
+if [ "$NEED_BUILD" = "1" ]; then
+  mkdir -p "$CLASSES_DIR/dev/lyn/runtime/dist"
+  if "$JAVAC_BIN" -version 2>&1 | grep -q ' 1\.8\.'; then
+    "$JAVAC_BIN" -source 8 -target 8 -d "$CLASSES_DIR" $(find "$ROOT_DIR/src/main/java" -name '*.java')
+  else
+    "$JAVAC_BIN" --release 8 -d "$CLASSES_DIR" $(find "$ROOT_DIR/src/main/java" -name '*.java')
+  fi
+  if [ -d "$ROOT_DIR/runtime/dist" ]; then
+    cp -f "$ROOT_DIR/runtime/dist/"* "$CLASSES_DIR/dev/lyn/runtime/dist/"
+  fi
+  touch "$MARKER"
+fi
+
+exec "$JAVA_BIN" -cp "$CLASSES_DIR" dev.lyn.cli.LynCli "$@"

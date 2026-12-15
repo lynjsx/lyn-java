@@ -1,0 +1,79 @@
+# Durable Job Queue & Cron Scheduler (`LynQueue` & `LynSchedule`)
+
+Run slow work (exports, emails, PDF generation, webhooks) off the request path with disk durability, exponential retries, dead-letter tracking, and real-time UI progress bars.
+
+## Defining & Dispatching Jobs (`LynQueue`)
+
+```java
+import dev.lyn.queue.LynQueue;
+import java.nio.file.Paths;
+
+// Persist jobs on disk (survives JVM restarts)
+LynQueue.useDirectory(Paths.get(".lyn-queue"));
+
+// Define a job handler (default maxAttempts = 3, exponential backoff 2^attempt s)
+LynQueue.define("generate_report", 3, (payload, job) -> {
+    job.progress(15, "Querying records...");
+    // ... do work ...
+    job.progress(65, "Rendering CSV...");
+    // ... write file ...
+    job.progress(100, "Report ready!");
+    return mapOf("url", "/downloads/report.csv");
+});
+
+// Dispatch immediately or with a delay (seconds)
+String jobId = LynQueue.dispatch("generate_report", mapOf("orgId", 7));
+String delayedId = LynQueue.dispatch("send_digest", mapOf("orgId", 7), 60);
+```
+
+## Live Progress in `.lynj` UI
+
+Every `job.progress(percent, message)` call persists the snapshot and publishes a `LiveHub` notification on `"job:" + jobId` and `"jobs"`:
+
+```java
+public Map<String, Object> pollJob(String id) {
+    return jobProgress(id);
+}
+
+public LynNode ReportProgress(String jobId) {
+    Map<String, Object> st = live("job:" + jobId, pollJob(jobId));
+    return (
+        <div>
+            <p>{get(st, "message")} ({get(st, "percent")}%)</p>
+            <progress value={get(st, "percent")} max="100"></progress>
+        </div>
+    );
+}
+```
+
+## Running Workers & Inspecting Failed Jobs
+
+```bash
+# Process all currently available jobs once and exit (ideal for CI/cron)
+./bin/lynj queue:work --dir .lyn-queue --once
+
+# Run continuous polling worker
+./bin/lynj queue:work --dir .lyn-queue
+```
+
+Inspect queue counts (`queued`, `running`, `completed`, `failed`) and recent jobs in **Lyn Studio** (`/_lyn/studio` → **Jobs & Queue** tab) or programmatically via `LynQueue.stats()` and `LynQueue.failedJobs()`.
+
+## Cron Scheduler (`LynSchedule`)
+
+Standard 5-field cron expressions (`minute hour day-of-month month day-of-week`):
+
+```java
+import dev.lyn.schedule.LynSchedule;
+
+LynSchedule.everyMinute("heartbeat", () -> liveNotify("system", mapOf("ok", true)));
+LynSchedule.everyFiveMinutes("sync_metrics", () -> LynQueue.dispatch("sync_metrics", mapOf()));
+LynSchedule.hourly("prune_cache", 15, () -> LynCache.flush());
+LynSchedule.dailyAt("nightly_backup", "02:30", () -> LynQueue.dispatch("backup_db", mapOf()));
+LynSchedule.weekly("monday_digest", 1, "09:00", () -> LynQueue.dispatch("weekly_digest", mapOf()));
+```
+
+Trigger due jobs from system cron every minute:
+
+```bash
+* * * * * /path/to/bin/lynj schedule:run
+```

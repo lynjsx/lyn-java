@@ -1,0 +1,102 @@
+# Getting Started
+
+Lyn Java compiles `.lynj` files directly inside the JVM using the built-in `javax.tools.ToolProvider.getSystemJavaCompiler()` — no annotation processors, no Maven plugins, and no Node.js runtime required.
+
+## Requirements
+
+- **Any JDK 8 through latest** (OpenJDK / Oracle / Temurin / Corretto / GraalVM **8, 11, 17, 21, 25, 27+**).
+  - *Note*: A full **JDK** (not JRE-only) is required at compile time so `ToolProvider.getSystemJavaCompiler()` is available.
+- **Zero Maven/Gradle runtime dependencies**.
+- Optional: `sqlite3` CLI on `PATH` for zero-driver SQLite3, or any standard JDBC driver JAR (PostgreSQL, MySQL, MariaDB, H2, Oracle, SQL Server) via `LynDb.connectJdbc(...)`.
+
+## Installation
+
+### Option 1: Maven Dependency
+
+```xml
+<dependency>
+    <groupId>io.lynjsx</groupId>
+    <artifactId>lyn-java</artifactId>
+    <version>0.1.0</version>
+</dependency>
+```
+
+Build the JAR locally from source:
+
+```bash
+mvn package -DskipTests
+# Produces target/lyn-java-0.1.0.jar (Java 8 bytecode, includes runtime/dist/*)
+```
+
+### Option 2: Direct CLI Launcher (`bin/lynj`)
+
+```bash
+./bin/lynj version
+./bin/lynj new my-app
+./bin/lynj serve my-app --port 8084
+```
+
+## Project Layout
+
+```text
+my-app/
+├── lyn.json                  # Project config (title, navigation, dev, studio)
+├── public/
+│   └── style.css             # Static files served directly at /style.css
+├── src/                      # Optional helper .java classes compiled with .lynj
+│   └── AppStore.java
+└── ui/
+    ├── api/
+    │   └── endpoints.lynj    # @Route JSON & multipart endpoints
+    ├── components/
+    │   └── Badge.lynj        # Reusable components
+    └── pages/
+        ├── layout.lynj       # Root HTML shell
+        ├── index.lynj        # Mapped to GET /
+        ├── about.lynj        # Mapped to GET /about (0 B JS if static)
+        ├── not_found.lynj    # Custom 404 page
+        └── users/
+            └── [id].lynj     # Mapped to GET /users/:id
+```
+
+## Configuration (`lyn.json`)
+
+```json
+{
+  "title": "My Lyn Java App",
+  "ui": "ui",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "dev": true,
+  "studio": true,
+  "rpc_path": "/_lyn/rpc",
+  "live_path": "/_lyn/live"
+}
+```
+
+Set `LYN_ENV=production` (or pass `--prod` to `lynj serve`) to disable hot-reload polling and ship **0 bytes JS** on static pages when `navigation` is `"mpa"`.
+
+## Booting Programmatically from Java
+
+```java
+import dev.lyn.LynConfig;
+import dev.lyn.http.DevServer;
+import dev.lyn.http.LynApp;
+import java.nio.file.Paths;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        LynApp app = LynApp.fromDir(Paths.get("."));
+        app.use(LynApp.sessionMiddleware("lyn_session"));
+        new DevServer(app, "0.0.0.0", 8084, false).start();
+    }
+}
+```
+
+## Java 8 Through Latest Compatibility
+
+All `.lynj` base helpers (`mapOf(...)`, `stringMap(...)`, `listOf(...)`, `map(...)`, `filter(...)`, `get(...)`) work identically on **Java 8** and on **Java 11/17/21/27+**:
+
+- On **Java 8**, write explicit types (`int count = state(0);`, `mapOf("a", 1)`) — or even use `var count = state(0);`, which `JavaEmitter` automatically resolves to concrete Java 8 types!
+- On **Java 11–27+**, you can freely mix modern Java features (`var`, `Map.of`, `List.of`, records) in your server functions alongside Java 8-compatible components.

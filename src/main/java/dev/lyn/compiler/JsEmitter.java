@@ -1,0 +1,186 @@
+package dev.lyn.compiler;
+
+import dev.lyn.compiler.Analyzer.*;
+import dev.lyn.compiler.JavaEmitter.*;
+import dev.lyn.json.LynJson;
+import dev.lyn.util.Java8;
+
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+/** Emits minimal __lyn.register(...) JS bundles for interactive .lynj components (0 B for static). */
+public final class JsEmitter {
+    public static final class CompMeta {
+        private final boolean interactive;
+        private final List<String> modules;
+        private final List<String> jvHelpers;
+        private final int jsBytes;
+
+        public CompMeta(boolean interactive, List<String> modules, List<String> jvHelpers, int jsBytes) {
+            this.interactive = interactive;
+            this.modules = modules;
+            this.jvHelpers = jvHelpers;
+            this.jsBytes = jsBytes;
+        }
+
+        public boolean interactive() { return interactive; }
+        public List<String> modules() { return modules; }
+        public List<String> jvHelpers() { return jvHelpers; }
+        public int jsBytes() { return jsBytes; }
+    }
+
+    public static final class JsResult {
+        private final Map<String, String> components;
+        private final Map<String, CompMeta> meta;
+
+        public JsResult(Map<String, String> components, Map<String, CompMeta> meta) {
+            this.components = components;
+            this.meta = meta;
+        }
+
+        public Map<String, String> components() { return components; }
+        public Map<String, CompMeta> meta() { return meta; }
+    }
+
+    private static final List<String> CALL_OPTIONS = Java8.listOf("method", "body", "headers", "credentials", "lazy");
+
+    private final Analysis analysis;
+    private final Map<String, BindingPlan> plans;
+
+    public JsEmitter(Analysis analysis, Map<String, BindingPlan> plans) {
+        this.analysis = analysis;
+        this.plans = plans;
+    }
+
+    public JsResult emit() {
+        Set<String> serverFns = new HashSet<>();
+        for (FnDef fn : analysis.functions()) serverFns.add(fn.name);
+
+        Map<String, String> compJs = new LinkedHashMap<>();
+        Map<String, CompMeta> compMeta = new LinkedHashMap<>();
+
+        for (CompDef comp : analysis.components()) {
+            BindingPlan plan = plans.get(comp.name);
+            if (plan == null || !comp.isInteractive) {
+                compJs.put(comp.name, "");
+                compMeta.put(comp.name, new CompMeta(false, Collections.<String>emptyList(), Collections.<String>emptyList(), 0));
+                continue;
+            }
+
+            JavaToJs j2j = new JavaToJs(
+                analysis.jsxNodes(),
+                plan.stateVars,
+                plan.derivedVars,
+                plan.propVars,
+                plan.callVars,
+                serverFns
+            );
+
+            Set<String> modules = new LinkedHashSet<>();
+            List<String> defParts = new ArrayList<>();
+
+            if (!comp.contextVars.isEmpty()) {
+                modules.add("context");
+                List<String> cp = new ArrayList<>();
+                for (ContextVar cv : comp.contextVars) {
+                    cp.add(LynJson.quote(cv.name()) + ": " + LynJson.quote(Analyzer.unquote(cv.keyCode())));
+                }
+                defParts.add("context: { " + String.join(", ", cp) + " }");
+            }
+
+            if (!comp.liveVars.isEmpty()) {
+                modules.add("live");
+                modules.add("server");
+            }
+
+            if (!comp.callSpecs.isEmpty()) {
+                modules.add("call");
+                List<String> callObjs = new ArrayList<>();
+                for (CallSpec cs : comp.callSpecs) {
+                    List<String> fields = new ArrayList<>();
+                    String vn = cs.varName();
+                    fields.add("vars: { \"data\": " + LynJson.quote(vn + "_data")
+                        + ", \"status\": " + LynJson.quote(vn + "_status")
+                        + ", \"error\": " + LynJson.quote(vn + "_error")
+                        + ", \"loading\": " + LynJson.quote(vn + "_loading")
+                        + ", \"progress\": " + LynJson.quote(vn + "_progress") + " }");
+                    if (cs.isCallback()) {
+                        JavaToJs.HandlerOut h = j2j.emitHandler(cs.targetCode(), "...__args");
+                        String code = h.code().startsWith("async ") ? h.code() : ("async " + h.code());
+                        fields.add("fn: " + code);
+                    } else {
+                        fields.add("url: (s, p) => (" + j2j.emitExpr(cs.targetCode()) + ")");
+                        for (String opt : CALL_OPTIONS) {
+                            if (cs.options().containsKey(opt)) {
+                                fields.add(opt + ": (s, p) => (" + j2j.emitExpr(cs.options().get(opt)) + ")");
+                            }
+                        }
+                    }
+                    callObjs.add("{ " + String.join(", ", fields) + " }");
+                }
+                defParts.add("calls: [ " + String.join(", ", callObjs) + " ]");
+            }
+
+            if (!plan.events.isEmpty()) {
+                List<String> evs = new ArrayList<>();
+                for (EventBind ev : plan.events) {
+                    JavaToJs.HandlerOut h = j2j.emitHandler(ev.code(), ev.event().equals("mount") ? "el" : "e");
+                    evs.add("{ el: " + ev.el() + ", event: " + LynJson.quote(ev.event()) + ", fn: " + h.code() + " }");
+                }
+                defParts.add("events: [ " + String.join(", ", evs) + " ]");
+            }
+
+            if (!plan.texts.isEmpty()) {
+                List<String> txs = new ArrayList<>();
+                for (TextBind tx : plan.texts) {
+                    txs.add(LynJson.quote(String.valueOf(tx.slot())) + ": (s, p) => (" + j2j.emitExpr(tx.code()) + ")");
+                }
+                defParts.add("texts: { " + String.join(", ", txs) + " }");
+            }
+
+            if (!plan.attrs.isEmpty()) {
+                List<String> ats = new ArrayList<>();
+                for (AttrBind at : plan.attrs) {
+                    ats.add("{ el: " + at.el() + ", attr: " + LynJson.quote(at.attr()) + ", fn: (s, p) => (" + j2j.emitExpr(at.code()) + ") }");
+                }
+                defParts.add("attrs: [ " + String.join(", ", ats) + " ]");
+            }
+
+            if (!plan.blocks.isEmpty()) {
+                modules.add("blocks");
+                List<String> bls = new ArrayList<>();
+                for (BlockBind bl : plan.blocks) {
+                    bls.add(LynJson.quote(String.valueOf(bl.slot())) + ": (s, p) => (" + j2j.emitExpr(bl.code()) + ")");
+                }
+                defParts.add("blocks: { " + String.join(", ", bls) + " }");
+            }
+
+            if (!comp.pageBindings.isEmpty()) {
+                List<String> pbs = new ArrayList<>();
+                for (PageBinding pb : comp.pageBindings) {
+                    pbs.add("{ kind: " + LynJson.quote(pb.kind()) + ", fn: (s, p) => (" + j2j.emitExpr(pb.exprCode()) + ") }");
+                    if (pb.kind().equals("redirect")) modules.add("nav");
+                }
+                defParts.add("page: [ " + String.join(", ", pbs) + " ]");
+            }
+
+            if (comp.usesPagePath) {
+                modules.add("nav");
+                defParts.add("nav: true");
+            }
+            if (comp.usesNav) modules.add("nav");
+            modules.addAll(j2j.usedModules());
+
+            String regJs = "__lyn.register(" + LynJson.quote(comp.name) + ", { " + String.join(", ", defParts) + " });\n";
+            List<String> modList = new ArrayList<>(modules);
+            Collections.sort(modList);
+            List<String> jvList = new ArrayList<>(j2j.usedJv());
+            Collections.sort(jvList);
+
+            compJs.put(comp.name, regJs);
+            compMeta.put(comp.name, new CompMeta(true, modList, jvList, regJs.getBytes(StandardCharsets.UTF_8).length));
+        }
+
+        return new JsResult(compJs, compMeta);
+    }
+}

@@ -1,0 +1,8 @@
+build/
+target/
+.lyn-cache/
+node_modules/
+*.class
+*.jar
+.DS_Store
+.env

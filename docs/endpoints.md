@@ -1,0 +1,96 @@
+# HTTP Endpoints, Validation & Server RPCs
+
+Any lowercase method in a `.lynj` file is callable as a server RPC (`POST /_lyn/rpc`). Adding `@Route(...)` exposes it directly as an HTTP REST / JSON / multipart endpoint.
+
+## JSON & REST Endpoints (`@Route`)
+
+```java
+// ui/api/endpoints.lynj
+
+@Route("/api/stats")
+public Map<String, Object> stats() {
+    return TaskBoardStore.stats();
+}
+
+@Route(value = "/api/tasks/:id", methods = {"GET"})
+public Map<String, Object> showTask(String id) {
+    Map<String, Object> t = LynDb.table("tasks").where("id", id).first();
+    if (t == null) {
+        throw new LynErrors.HttpError("Task not found", 404);
+    }
+    return t;
+}
+
+@Route(value = "/api/tasks", methods = {"POST"})
+public LynResponse createTaskEndpoint(LynRequest req) {
+    Map<String, Object> body = req.jsonMap();
+    validate(body, stringMap("title", "required|min:2|max:120"));
+    Long id = LynDb.table("tasks").insert(mapOf("title", body.get("title"), "col", "todo"));
+    return LynResponse.json(mapOf("ok", true, "id", id), 201);
+}
+```
+
+### Parameter Injection Rules
+
+`LynApp` automatically binds method parameters in order of priority:
+1. `LynRequest req` (or parameter named `req`/`request`) receives the full request object.
+2. Named path parameters (`:id`, `*slug`) from `@Route`, coerced automatically to `String`, `int`, `long`, `double`, or `boolean`.
+3. Query parameters, JSON body fields, or form fields matching the parameter name.
+
+## Validation (`validate()`)
+
+`validate(data, rules)` checks every rule and throws `LynErrors.ValidationError` (automatically serialized to HTTP `422` with `{"ok": false, "error": "Validation failed", "errors": {...}}`):
+
+```java
+validate(
+    mapOf("email", email, "role", role, "age", age),
+    stringMap(
+        "email", "required|email|max:160",
+        "role",  "required|in:admin,editor,viewer",
+        "age",   "int"
+    )
+);
+```
+
+Supported rules: `required`, `min:N`, `max:N`, `email`, `int`, `in:a,b,c`.
+
+## Auth & Rate Limiting (`@Auth`, `@RateLimit`)
+
+```java
+@Auth
+@RateLimit(max = 20, per = 60)
+public Map<String, Object> createProject(String name) {
+    Object user = ComponentContext.current().user();
+    return mapOf("owner", user, "name", name);
+}
+```
+
+- `@Auth` returns HTTP `401` when `req.user == null` (or delegates to a custom `project.serverRegistry().setAuthChecker(...)` returning `403` for role/ability checks).
+- `@RateLimit(max = N, per = S)` enforces a thread-safe per-IP sliding window and returns HTTP `429` when exceeded.
+
+## Multipart File Uploads
+
+```java
+@Route(value = "/api/upload", methods = {"POST"})
+public Map<String, Object> upload(LynRequest req) {
+    UploadedFile file = req.file("file");
+    if (file == null) {
+        throw new LynErrors.HttpError("Missing file field", 400);
+    }
+    String key = "uploads/" + System.currentTimeMillis() + "-" + file.filename;
+    LynStorage.disk("local").put(key, file.bytes);
+    return mapOf("ok", true, "filename", file.filename, "size", file.bytes.length, "key", key);
+}
+```
+
+## Single & Batch Server RPCs
+
+`POST /_lyn/rpc` supports both single calls and batched calls:
+
+```json
+{ "fn": "moveTask", "args": ["t4", "done"] }
+```
+
+```json
+{ "batch": [ { "fn": "moveTask", "args": ["t4", "done"] }, { "fn": "listTasks", "args": [] } ] }
+```

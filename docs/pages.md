@@ -1,0 +1,83 @@
+# Pages, Layouts, Routing & SPA Navigation
+
+Lyn Java supports both **file-based routing** under `ui/pages/` and **explicit `@Route(...)` annotations**.
+
+## File-Based Routes
+
+| File Path | URL Pattern | Params Passed to Component |
+|---|---|---|
+| `ui/pages/index.lynj` | `/` | — |
+| `ui/pages/about.lynj` | `/about` | — |
+| `ui/pages/users/[id].lynj` | `/users/:id` | `String id` |
+| `ui/pages/docs/[...slug].lynj` | `/docs/*slug` | `String slug` |
+| `ui/pages/not_found.lynj` | Custom 404 fallback | `String path` |
+
+Route priority is deterministic: static segments match before `:param` segments, which match before `*catchall` segments.
+
+## Nested Layouts (`layout.lynj`)
+
+Place a `layout.lynj` file in `ui/pages/` (or any subdirectory like `ui/pages/admin/layout.lynj`). Every page inside that directory tree is wrapped automatically via `{children}`:
+
+```java
+public LynNode Layout(Map<String, Object> props) {
+    Object children = props.get("children");
+    return (
+        <html lang="en">
+        <head>
+            <meta charset="utf-8" />
+            <link rel="stylesheet" href="/style.css" />
+        </head>
+        <body>
+            <header><a href="/">Home</a> <a href="/about">About</a></header>
+            <main>{children}</main>
+        </body>
+        </html>
+    );
+}
+```
+
+## Explicit `@Route` on Components
+
+```java
+@Route("/projects/:slug")
+public LynNode ProjectPage(String slug) {
+    Page.title("Project " + slug);
+    return (<section><h1>{slug}</h1></section>);
+}
+```
+
+## Reactive `Page.*` API
+
+Control `<title>`, `<head>`, HTTP status, headers, and redirects from any component:
+
+```java
+Page.title("TaskBoard (" + size(tasks) + ")");     // Updates document.title reactively!
+Page.meta("description", "Kanban built in Java");  // Emits <meta name="..." content="...">
+Page.head("<link rel=\"icon\" href=\"/fav.svg\">");
+Page.status(201);
+Page.header("X-Frame-Options", "DENY");
+```
+
+Server-side redirects:
+
+```java
+if (user == null) {
+    Page.redirect("/login", 302);
+    return rawHtml("");
+}
+```
+
+## SPA & Shallow URL Navigation (`navigate()`)
+
+When `"navigation": "spa"` is configured in `lyn.json`, internal `<a href="...">` links swap page `<lyn-slot>` regions smoothly without a full browser reload and keep back/forward history in sync.
+
+For in-page URL state updates (such as filters or tabs) without re-fetching the page, pass `mapOf("shallow", true)`:
+
+```java
+onClick={() -> {
+    filter = "high";
+    navigate("/?priority=high", mapOf("shallow", true));
+}}
+```
+
+Read the current URL path reactively with `Page.path()`.

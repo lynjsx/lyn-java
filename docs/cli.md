@@ -1,0 +1,64 @@
+# CLI Reference (`lynj`)
+
+Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or `java -cp lyn-java-0.1.0.jar dev.lyn.cli.LynCli`).
+
+## Commands
+
+| Command | Description |
+|---|---|
+| `lynj new <name>` | Scaffold a new `.lynj` project (`lyn.json`, `ui/pages/`, `public/`) |
+| `lynj serve [dir]` | Start standalone JDK `HttpServer` + HMR + Lyn Studio (`/_lyn/studio`) |
+| `lynj check [dir]` | Compile and validate all `.lynj` files (`text`, `json`, or `github` format) |
+| `lynj list [dir]` | List discovered pages, HTTP endpoints, and RPC server functions |
+| `lynj compile <file.lynj>` | Inspect emitted Java SSR class (add `--js` for browser JS bundle) |
+| `lynj cache [dir]` | Pre-emit compiled Java sources into `cacheDir` |
+| `lynj clear [dir]` | Delete compiled cache directory |
+| `lynj queue:work` | Run durable `LynQueue` background jobs (`--dir`, `--once`) |
+| `lynj schedule:run` | Execute all due `LynSchedule` 5-field cron tasks |
+| `lynj lsp` | Launch built-in stdio LSP 3.17 language server |
+| `lynj version` | Print `lyn-java` and host JDK version |
+
+## `lynj serve` Flags
+
+```bash
+lynj serve examples/taskboard \
+  --host 0.0.0.0 \
+  --port 8084 \
+  --prod \
+  --split=billing=http://127.0.0.1:9001,search=http://127.0.0.1:9002
+```
+
+- `--host`: Bind interface (default `127.0.0.1`).
+- `--port`: TCP port (default `8084`).
+- `--prod`: Disable dev hot-reload polling and HMR script injection.
+- `--split`: Comma-separated `service=baseUrl` pairs registered into `LynService` for microservice offloading.
+
+## CI / GitHub Actions Diagnostics
+
+```bash
+# Machine-readable JSON output
+lynj check . --format json
+
+# GitHub Actions inline PR annotations (`::error file=...,line=...,col=...::msg`)
+lynj check . --format github
+```
+
+## Inspecting Compiled Output
+
+```bash
+# View the generated Java 8+ SSR class
+lynj compile ui/pages/index.lynj
+
+# View the tree-shaken ES2020 island bundle (and verify with node --check)
+lynj compile ui/pages/index.lynj --js
+```
+
+## Choosing a Specific JDK
+
+`bin/lynj` respects `JAVA_HOME` so you can switch between Java 8, 11, 17, 21, and 27+:
+
+```bash
+JAVA_HOME=/path/to/jdk8  ./bin/lynj check examples/taskboard
+JAVA_HOME=/path/to/jdk17 ./bin/lynj serve examples/taskboard
+JAVA_HOME=/path/to/jdk27 ./bin/lynj version
+```

@@ -1,0 +1,144 @@
+/*
+ * Java-in-the-browser stdlib for lyn-java (.lynj).
+ * Parsed by runtime/build.mjs into runtime/dist/java.json so pages ship ONLY the helpers they call.
+ */
+(({ php, global }) => {
+  function isMap(v) {
+    return v !== null && typeof v === 'object' && !Array.isArray(v);
+  }
+  function toStr(v) {
+    return v === null || v === undefined ? '' : String(v);
+  }
+  function toNum(v) {
+    const n = Number(v);
+    return Number.isNaN(n) ? 0 : n;
+  }
+
+  const jv = {
+    truthy(v) {
+      return v !== false && v !== null && v !== undefined && v !== '' && v !== 0;
+    },
+    str(v) {
+      return toStr(v);
+    },
+    num(v) {
+      return toNum(v);
+    },
+    eq(a, b) {
+      return a === b || (a != null && b != null && String(a) === String(b));
+    },
+    ne(a, b) {
+      return !jv.eq(a, b);
+    },
+    get(obj, key, fallback) {
+      if (obj === null || obj === undefined) return fallback === undefined ? null : fallback;
+      const val = obj[key];
+      return val === undefined ? (fallback === undefined ? null : fallback) : val;
+    },
+    size(v) {
+      if (Array.isArray(v)) return v.length;
+      if (typeof v === 'string') return v.length;
+      if (isMap(v)) return Object.keys(v).length;
+      return 0;
+    },
+    len(v) {
+      return jv.size(v);
+    },
+    isEmpty(v) {
+      return jv.size(v) === 0;
+    },
+    upper(s) {
+      return toStr(s).toUpperCase();
+    },
+    lower(s) {
+      return toStr(s).toLowerCase();
+    },
+    trim(s) {
+      return toStr(s).trim();
+    },
+    contains(haystack, needle) {
+      if (Array.isArray(haystack)) return haystack.includes(needle);
+      return toStr(haystack).includes(toStr(needle));
+    },
+    startsWith(s, prefix) {
+      return toStr(s).startsWith(toStr(prefix));
+    },
+    endsWith(s, suffix) {
+      return toStr(s).endsWith(toStr(suffix));
+    },
+    join(sep, list) {
+      return Array.isArray(list) ? list.map((x) => (x == null ? '' : String(x))).join(toStr(sep)) : toStr(list);
+    },
+    split(s, sep) {
+      return toStr(s).split(toStr(sep));
+    },
+    map(arr, fn) {
+      return Array.isArray(arr) ? arr.map((v, i) => fn(v, i)) : [];
+    },
+    filter(arr, fn) {
+      return Array.isArray(arr) ? arr.filter((v, i) => jv.truthy(fn(v, i))) : [];
+    },
+    find(arr, fn) {
+      return Array.isArray(arr) ? (arr.find((v, i) => jv.truthy(fn(v, i))) ?? null) : null;
+    },
+    any(arr, fn) {
+      return Array.isArray(arr) ? arr.some((v, i) => jv.truthy(fn(v, i))) : false;
+    },
+    count(arr, fn) {
+      if (!Array.isArray(arr)) return 0;
+      return fn ? arr.filter((v, i) => jv.truthy(fn(v, i))).length : arr.length;
+    },
+    sort(arr, cmp) {
+      if (!Array.isArray(arr)) return [];
+      const copy = arr.slice();
+      return cmp ? copy.sort(cmp) : copy.sort((a, b) => toStr(a).localeCompare(toStr(b)));
+    },
+    reverse(arr) {
+      return Array.isArray(arr) ? arr.slice().reverse() : Array.from(toStr(arr)).reverse().join('');
+    },
+    concat(arr, item) {
+      const base = Array.isArray(arr) ? arr : [];
+      return Array.isArray(item) ? base.concat(item) : base.concat([item]);
+    },
+    keys(m) {
+      return isMap(m) ? Object.keys(m) : [];
+    },
+    values(m) {
+      return isMap(m) ? Object.values(m) : [];
+    },
+    min(...args) {
+      const flat = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
+      return flat.length ? Math.min(...flat.map(toNum)) : null;
+    },
+    max(...args) {
+      const flat = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
+      return flat.length ? Math.max(...flat.map(toNum)) : null;
+    },
+    sum(arr, fn) {
+      if (!Array.isArray(arr)) return 0;
+      let acc = 0;
+      for (let i = 0; i < arr.length; i++) acc += toNum(fn ? fn(arr[i], i) : arr[i]);
+      return acc;
+    },
+    zIndex(layer, offset) {
+      const base = { base: 0, dropdown: 1000, sticky: 1100, overlay: 1200, modal: 1300, popover: 1400, toast: 1500, tooltip: 1600 };
+      return (base[toStr(layer || 'base')] ?? 0) + toNum(offset);
+    },
+    zIndexNext(layer) {
+      const store = (global.__lynZ || (global.__lynZ = {}));
+      const key = toStr(layer || 'modal');
+      const cur = store[key] !== undefined ? store[key] : jv.zIndex(key, 0);
+      const next = cur + 1;
+      store[key] = next;
+      return next;
+    },
+    zIndexRelease(layer, val) {
+      const store = (global.__lynZ || (global.__lynZ = {}));
+      const key = toStr(layer || 'modal');
+      if (store[key] === val) store[key] = Math.max(jv.zIndex(key, 0), val - 1);
+      return null;
+    }
+  };
+
+  return jv;
+});

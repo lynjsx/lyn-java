@@ -1,0 +1,662 @@
+package dev.lyn.compiler;
+
+import dev.lyn.compiler.JsxAst.*;
+import dev.lyn.json.LynJson;
+import dev.lyn.util.Java8;
+
+import java.util.*;
+import java.util.regex.*;
+
+/**
+ * Compiles Java 8+ reactive expressions, lambdas, event handlers, and inline JSX vnodes
+ * into clean, minimal ES2020 JavaScript backed by tree-shaken `__pe.jv.*` helpers.
+ */
+public final class JavaToJs {
+    private static final Set<String> JV_FUNCS = Java8.setOf(
+        "truthy", "str", "num", "eq", "ne", "get", "size", "len", "isEmpty",
+        "upper", "lower", "trim", "contains", "startsWith", "endsWith", "join", "split",
+        "map", "filter", "find", "any", "count", "sort", "reverse", "concat",
+        "keys", "values", "min", "max", "sum", "zIndex", "zIndexNext", "zIndexRelease"
+    );
+
+    private static final Map<String, String> HTML_ENTITIES = Java8.stringMap(
+        "amp", "&", "lt", "<", "gt", ">",
+        "quot", "\"", "apos", "'", "nbsp", "\u00A0",
+        "rarr", "\u2192", "larr", "\u2190", "times", "\u00D7",
+        "mdash", "\u2014", "ndash", "\u2013", "hellip", "\u2026"
+    );
+
+    private static final Set<String> CALL_SLOTS = Java8.setOf("data", "status", "error", "loading", "progress");
+    private static final List<String> PAGE_METHODS = Java8.listOf("title", "head", "redirect");
+
+    private final List<JsxNode> jsxNodes;
+    private final Set<String> stateVars;
+    private final Map<String, String> derivedVars;
+    private final Set<String> propVars;
+    private final Map<String, Integer> callVars;
+    private final Set<String> serverFns;
+    private final Set<String> locals = new HashSet<>();
+    private final Set<String> usedJv = new LinkedHashSet<>();
+    private final Set<String> usedModules = new LinkedHashSet<>();
+    private boolean needsAsync = false;
+
+    public JavaToJs(List<JsxNode> jsxNodes, Set<String> stateVars, Map<String, String> derivedVars,
+                    Set<String> propVars, Map<String, Integer> callVars, Set<String> serverFns) {
+        this.jsxNodes = jsxNodes;
+        this.stateVars = stateVars;
+        this.derivedVars = derivedVars;
+        this.propVars = propVars;
+        this.callVars = callVars;
+        this.serverFns = serverFns;
+    }
+
+    public Set<String> usedJv() { return usedJv; }
+    public Set<String> usedModules() { return usedModules; }
+
+    public static final class HandlerOut {
+        private final String code;
+        private final boolean isAsync;
+        public HandlerOut(String code, boolean isAsync) { this.code = code; this.isAsync = isAsync; }
+        public String code() { return code; }
+        public boolean isAsync() { return isAsync; }
+    }
+
+    /** Emits `(s, p, e) => { ... }` (3-arg signature matching runtime/lyn.js and runtime/blocks.js!). */
+    public HandlerOut emitHandler(String rawCode, String defaultParam) {
+        String code = rawCode == null ? "" : rawCode.trim();
+        boolean prevAsync = needsAsync;
+        needsAsync = false;
+
+        String paramName = defaultParam;
+        String bodyRaw = code;
+        int arrow = findLambdaArrow(code);
+        if (arrow >= 0) {
+            String lhs = code.substring(0, arrow).trim();
+            String rhs = code.substring(arrow + 2).trim();
+            if (lhs.startsWith("(") && lhs.endsWith(")")) lhs = lhs.substring(1, lhs.length() - 1).trim();
+            if (!lhs.isEmpty()) {
+                int sp = lhs.lastIndexOf(' ');
+                paramName = sp >= 0 ? lhs.substring(sp + 1).trim() : lhs;
+            }
+            bodyRaw = rhs;
+        }
+
+        Set<String> saved = new HashSet<>(locals);
+        locals.add(paramName);
+        String bodyJs;
+        if (bodyRaw.startsWith("{") && bodyRaw.endsWith("}")) {
+            String inner = bodyRaw.substring(1, bodyRaw.length() - 1);
+            bodyJs = emitBlockBody(inner, defaultParam.equals("el"));
+        } else {
+            String exprJs = emitExpr(bodyRaw);
+            bodyJs = defaultParam.equals("el") ? ("return " + exprJs + ";") : (exprJs + ";");
+        }
+        locals.clear();
+        locals.addAll(saved);
+
+        boolean wasAsync = needsAsync;
+        needsAsync = prevAsync || wasAsync;
+        String prefix = wasAsync ? "async " : "";
+        return new HandlerOut(prefix + "(s, p, " + paramName + ") => { " + bodyJs + " }", wasAsync);
+    }
+
+    public String emitBlockBody(String raw, boolean returnLast) {
+        List<String> stmts = Analyzer.splitTopStatements(raw);
+        if (stmts.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < stmts.size(); i++) {
+            if (i > 0) out.append(' ');
+            out.append(emitStmt(stmts.get(i), returnLast && i == stmts.size() - 1));
+        }
+        return out.toString();
+    }
+
+    private String emitStmt(String raw, boolean asReturn) {
+        String st = raw.trim();
+        if (st.endsWith(";")) st = st.substring(0, st.length() - 1).trim();
+        if (st.isEmpty()) return "";
+
+        if (st.equals("return")) return "return;";
+        if (st.startsWith("return ") || st.startsWith("return(")) {
+            return "return " + emitExpr(st.substring(6).trim()) + ";";
+        }
+
+        if (st.startsWith("if") && st.substring(2).trim().startsWith("(")) {
+            return emitIfChain(st, asReturn);
+        }
+
+        if (st.startsWith("try") && st.substring(3).trim().startsWith("{")) {
+            return emitTryCatch(st);
+        }
+
+        Matcher vm = Pattern.compile("\\A(?:var|String|int|long|double|boolean|Object|List<[^>]+>|Map<[^>]+>)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+)\\z", Pattern.DOTALL).matcher(st);
+        if (vm.matches()) {
+            String vn = vm.group(1);
+            String valJs = emitExpr(vm.group(2));
+            locals.add(vn);
+            return asReturn ? ("let " + vn + " = " + valJs + "; return " + vn + ";") : ("let " + vn + " = " + valJs + ";");
+        }
+
+        String exprJs = emitExpr(st);
+        return asReturn ? ("return " + exprJs + ";") : (exprJs + ";");
+    }
+
+    private String emitIfChain(String st, boolean asReturn) {
+        StringBuilder out = new StringBuilder();
+        int pos = 0, len = st.length();
+        while (pos < len) {
+            pos = Analyzer.skipWsAndComments(st, pos);
+            if (pos >= len) break;
+            String rest = st.substring(pos);
+            if (rest.startsWith("else if")) {
+                int pOpen = st.indexOf('(', pos + 7);
+                int[] pEnd = new int[1];
+                String cond = Analyzer.readParens(st, pOpen, pEnd);
+                int bStart = Analyzer.skipWsAndComments(st, pEnd[0]);
+                int bEnd = Analyzer.findMatchingBrace(st, bStart);
+                usedJv.add("truthy");
+                out.append(" else if (__pe.jv.truthy(").append(emitExpr(cond)).append(")) { ")
+                   .append(emitBlockBody(st.substring(bStart + 1, bEnd), asReturn)).append(" }");
+                pos = bEnd + 1;
+            } else if (rest.startsWith("if")) {
+                int pOpen = st.indexOf('(', pos + 2);
+                int[] pEnd = new int[1];
+                String cond = Analyzer.readParens(st, pOpen, pEnd);
+                int bStart = Analyzer.skipWsAndComments(st, pEnd[0]);
+                usedJv.add("truthy");
+                if (bStart < len && st.charAt(bStart) == '{') {
+                    int bEnd = Analyzer.findMatchingBrace(st, bStart);
+                    out.append("if (__pe.jv.truthy(").append(emitExpr(cond)).append(")) { ")
+                       .append(emitBlockBody(st.substring(bStart + 1, bEnd), asReturn)).append(" }");
+                    pos = bEnd + 1;
+                } else {
+                    out.append("if (__pe.jv.truthy(").append(emitExpr(cond)).append(")) { ")
+                       .append(emitStmt(st.substring(bStart), asReturn)).append(" }");
+                    break;
+                }
+            } else if (rest.startsWith("else")) {
+                int bStart = Analyzer.skipWsAndComments(st, pos + 4);
+                int bEnd = Analyzer.findMatchingBrace(st, bStart);
+                out.append(" else { ").append(emitBlockBody(st.substring(bStart + 1, bEnd), asReturn)).append(" }");
+                pos = bEnd + 1;
+            } else {
+                break;
+            }
+        }
+        return out.toString();
+    }
+
+    private String emitTryCatch(String st) {
+        int bStart = st.indexOf('{');
+        int bEnd = Analyzer.findMatchingBrace(st, bStart);
+        String tryJs = emitBlockBody(st.substring(bStart + 1, bEnd), false);
+        int cur = Analyzer.skipWsAndComments(st, bEnd + 1);
+        if (cur < st.length() && st.startsWith("catch", cur)) {
+            int pOpen = st.indexOf('(', cur + 5);
+            int[] pEnd = new int[1];
+            String catchSpec = Analyzer.readParens(st, pOpen, pEnd).trim();
+            int sp = catchSpec.lastIndexOf(' ');
+            String errVar = sp >= 0 ? catchSpec.substring(sp + 1).trim() : "err";
+            int cbStart = Analyzer.skipWsAndComments(st, pEnd[0]);
+            int cbEnd = Analyzer.findMatchingBrace(st, cbStart);
+            Set<String> saved = new HashSet<>(locals);
+            locals.add(errVar);
+            String catchJs = emitBlockBody(st.substring(cbStart + 1, cbEnd), false);
+            locals.clear();
+            locals.addAll(saved);
+            return "try { " + tryJs + " } catch (" + errVar + ") { " + catchJs + " }";
+        }
+        return "try { " + tryJs + " } catch (__err) {}";
+    }
+
+    public String emitExpr(String raw) {
+        String code = raw == null ? "" : raw.trim();
+        if (code.isEmpty()) return "null";
+
+        while (code.startsWith("(") && code.endsWith(")") && isBalancedParens(code.substring(1, code.length() - 1))) {
+            code = code.substring(1, code.length() - 1).trim();
+        }
+
+        Matcher jm = Pattern.compile("\\A__lyn_jsx__\\((\\d+)\\)\\z").matcher(code);
+        if (jm.matches()) {
+            return emitJsxVnode(jsxNodes.get(Integer.parseInt(jm.group(1))));
+        }
+
+        int arrow = findLambdaArrow(code);
+        if (arrow >= 0) {
+            return emitLambdaExpr(code, arrow);
+        }
+
+        String[] tern = splitTernary(code);
+        if (tern != null) {
+            usedJv.add("truthy");
+            return "(__pe.jv.truthy(" + emitExpr(tern[0]) + ") ? (" + emitExpr(tern[1]) + ") : (" + emitExpr(tern[2]) + "))";
+        }
+
+        return transpileTokens(code);
+    }
+
+    private String emitLambdaExpr(String code, int arrow) {
+        String lhs = code.substring(0, arrow).trim();
+        String rhs = code.substring(arrow + 2).trim();
+        if (lhs.startsWith("(") && lhs.endsWith(")")) lhs = lhs.substring(1, lhs.length() - 1).trim();
+        List<String> params = new ArrayList<>();
+        if (!lhs.isEmpty()) {
+            for (String p : lhs.split(",")) {
+                String t = p.trim();
+                int sp = t.lastIndexOf(' ');
+                params.add(sp >= 0 ? t.substring(sp + 1).trim() : t);
+            }
+        }
+        Set<String> saved = new HashSet<>(locals);
+        locals.addAll(params);
+        String bodyJs;
+        if (rhs.startsWith("{") && rhs.endsWith("}")) {
+            bodyJs = "{ " + emitBlockBody(rhs.substring(1, rhs.length() - 1), true) + " }";
+        } else {
+            bodyJs = "(" + emitExpr(rhs) + ")";
+        }
+        locals.clear();
+        locals.addAll(saved);
+        return "(" + String.join(", ", params) + ") => " + bodyJs;
+    }
+
+    private String transpileTokens(String code) {
+        StringBuilder out = new StringBuilder();
+        int len = code.length(), i = 0;
+
+        while (i < len) {
+            char c = code.charAt(i);
+            if (Character.isWhitespace(c)) { out.append(c); i++; continue; }
+
+            if (code.startsWith("__lyn_jsx__(", i)) {
+                int close = code.indexOf(')', i + 12);
+                int idx = Integer.parseInt(code.substring(i + 12, close));
+                out.append(emitJsxVnode(jsxNodes.get(idx)));
+                i = close + 1;
+                continue;
+            }
+
+            if (c == '"' || c == '\'') {
+                int s = i++;
+                while (i < len) {
+                    char cc = code.charAt(i++);
+                    if (cc == '\\' && i < len) { i++; continue; }
+                    if (cc == c) break;
+                }
+                out.append(code, s, i);
+                continue;
+            }
+
+            if (c == '(') {
+                int[] pEnd = new int[1];
+                String inner = Analyzer.readParens(code, i, pEnd);
+                out.append('(').append(emitExpr(inner)).append(')');
+                i = pEnd[0];
+                continue;
+            }
+
+            if (Character.isDigit(c)) {
+                int s = i++;
+                while (i < len && (Character.isDigit(code.charAt(i)) || code.charAt(i) == '.')) i++;
+                out.append(code, s, i);
+                continue;
+            }
+
+            if (Character.isJavaIdentifierStart(c)) {
+                int s = i++;
+                while (i < len && Character.isJavaIdentifierPart(code.charAt(i))) i++;
+                String word = code.substring(s, i);
+
+                // `List.of(...)` / `Arrays.asList(...)` / `listOf(...)` -> `[...]`
+                if ((word.equals("List") && code.startsWith(".of(", i))
+                    || (word.equals("Arrays") && code.startsWith(".asList(", i))) {
+                    int openOff = word.equals("List") ? 3 : 7;
+                    int[] pEnd = new int[1];
+                    String inner = Analyzer.readParens(code, i + openOff, pEnd);
+                    List<String> elems = new ArrayList<>();
+                    for (String a : Analyzer.splitArgs(inner)) elems.add(emitExpr(a));
+                    out.append('[').append(String.join(", ", elems)).append(']');
+                    i = pEnd[0];
+                    continue;
+                }
+                if (word.equals("listOf") && i < len && code.charAt(i) == '(') {
+                    int[] pEnd = new int[1];
+                    String inner = Analyzer.readParens(code, i, pEnd);
+                    List<String> elems = new ArrayList<>();
+                    for (String a : Analyzer.splitArgs(inner)) elems.add(emitExpr(a));
+                    out.append('[').append(String.join(", ", elems)).append(']');
+                    i = pEnd[0];
+                    continue;
+                }
+
+                // `Map.of(k1, v1, ...)` / `mapOf(k1, v1, ...)` -> `({k1: v1, ...})`
+                if (word.equals("Map") && code.startsWith(".of(", i)) {
+                    int[] pEnd = new int[1];
+                    String inner = Analyzer.readParens(code, i + 3, pEnd);
+                    List<String> args = Analyzer.splitArgs(inner);
+                    List<String> pairs = new ArrayList<>();
+                    for (int k = 0; k + 1 < args.size(); k += 2) {
+                        pairs.add(emitExpr(args.get(k)) + ": " + emitExpr(args.get(k + 1)));
+                    }
+                    out.append("({").append(String.join(", ", pairs)).append("})");
+                    i = pEnd[0];
+                    continue;
+                }
+                if (word.equals("mapOf") && i < len && code.charAt(i) == '(') {
+                    int[] pEnd = new int[1];
+                    String inner = Analyzer.readParens(code, i, pEnd);
+                    List<String> args = Analyzer.splitArgs(inner);
+                    List<String> pairs = new ArrayList<>();
+                    for (int k = 0; k + 1 < args.size(); k += 2) {
+                        pairs.add(emitExpr(args.get(k)) + ": " + emitExpr(args.get(k + 1)));
+                    }
+                    out.append("({").append(String.join(", ", pairs)).append("})");
+                    i = pEnd[0];
+                    continue;
+                }
+
+                // `String.valueOf(x)` -> `__pe.jv.str(x)`
+                if (word.equals("String") && code.startsWith(".valueOf(", i)) {
+                    usedJv.add("str");
+                    int[] pEnd = new int[1];
+                    String inner = Analyzer.readParens(code, i + 8, pEnd);
+                    out.append("__pe.jv.str(").append(emitExpr(inner)).append(')');
+                    i = pEnd[0];
+                    continue;
+                }
+
+                // `Page.path`, `Page.title(...)`, `Page.head(...)`, `Page.redirect(...)`
+                if (word.equals("Page") && i < len && code.charAt(i) == '.') {
+                    if (code.startsWith(".path", i)) {
+                        usedModules.add("nav");
+                        out.append("location.pathname");
+                        i += 5;
+                        if (code.startsWith("()", i)) i += 2;
+                        continue;
+                    }
+                    for (String pm : PAGE_METHODS) {
+                        if (code.startsWith("." + pm + "(", i)) {
+                            int[] pEnd = new int[1];
+                            String aJs = emitExpr(Analyzer.readParens(code, i + 1 + pm.length(), pEnd));
+                            if (pm.equals("title")) out.append("(document.title = ").append(aJs).append(')');
+                            else if (pm.equals("head")) out.append("__lyn.head(").append(aJs).append(')');
+                            else { usedModules.add("nav"); out.append("__lyn.navigate(").append(aJs).append(", { replace: true })"); }
+                            i = pEnd[0];
+                            break;
+                        }
+                    }
+                    continue;
+                }
+
+                // `navigate(url, mapOf("shallow", true))`
+                if (word.equals("navigate") && i < len && code.charAt(i) == '(') {
+                    usedModules.add("nav");
+                    int[] pEnd = new int[1];
+                    List<String> args = Analyzer.splitArgs(Analyzer.readParens(code, i, pEnd));
+                    String urlJs = args.isEmpty() ? "\"\"" : emitExpr(args.get(0));
+                    String optsJs = args.size() > 1 ? emitExpr(args.get(1)) : "{}";
+                    out.append("__lyn.navigate(").append(urlJs).append(", ").append(optsJs).append(')');
+                    i = pEnd[0];
+                    continue;
+                }
+
+                // `callVar.data` / `callVar.status` / `callVar.progress` / `callVar.run(...)`
+                if (callVars.containsKey(word) && i < len && code.charAt(i) == '.') {
+                    int callIdx = callVars.get(word);
+                    if (code.startsWith(".run(", i)) {
+                        usedModules.add("call");
+                        needsAsync = true;
+                        int[] pEnd = new int[1];
+                        List<String> aJs = new ArrayList<>();
+                        aJs.add(String.valueOf(callIdx));
+                        for (String a : Analyzer.splitArgs(Analyzer.readParens(code, i + 4, pEnd))) aJs.add(emitExpr(a));
+                        out.append("await s.__call(").append(String.join(", ", aJs)).append(')');
+                        i = pEnd[0];
+                        continue;
+                    }
+                    int ps = i + 1, pe = ps;
+                    while (pe < len && Character.isJavaIdentifierPart(code.charAt(pe))) pe++;
+                    String slot = code.substring(ps, pe);
+                    if (CALL_SLOTS.contains(slot)) {
+                        out.append("s.").append(word).append('_').append(slot);
+                        i = pe;
+                        continue;
+                    }
+                }
+
+                // Function call `fn(...)`
+                int wsAfter = Analyzer.skipWsAndComments(code, i);
+                if (wsAfter < len && code.charAt(wsAfter) == '(') {
+                    int[] pEnd = new int[1];
+                    String inner = Analyzer.readParens(code, wsAfter, pEnd);
+                    List<String> aJs = new ArrayList<>();
+                    for (String a : Analyzer.splitArgs(inner)) aJs.add(emitExpr(a));
+
+                    if (serverFns.contains(word)) {
+                        usedModules.add("server");
+                        needsAsync = true;
+                        out.append("await __lyn.callServer(").append(LynJson.quote(word)).append(", [")
+                           .append(String.join(", ", aJs)).append("])");
+                    } else if (JV_FUNCS.contains(word)) {
+                        usedJv.add(word);
+                        out.append("__pe.jv.").append(word).append('(').append(String.join(", ", aJs)).append(')');
+                    } else {
+                        out.append(word).append('(').append(String.join(", ", aJs)).append(')');
+                    }
+                    i = pEnd[0];
+                    continue;
+                }
+
+                // Variable / member chains
+                String ref = resolveVar(word);
+                while (i < len && code.charAt(i) == '.') {
+                    int ms = i + 1, me = ms;
+                    while (me < len && Character.isJavaIdentifierPart(code.charAt(me))) me++;
+                    String member = code.substring(ms, me);
+                    if (me < len && code.charAt(me) == '(') {
+                        int[] pEnd = new int[1];
+                        String inner = Analyzer.readParens(code, me, pEnd);
+                        List<String> aJs = new ArrayList<>();
+                        for (String a : Analyzer.splitArgs(inner)) aJs.add(emitExpr(a));
+                        if (member.equals("size") && aJs.isEmpty()) {
+                            usedJv.add("size");
+                            ref = "__pe.jv.size(" + ref + ")";
+                        } else if (member.equals("isEmpty") && aJs.isEmpty()) {
+                            usedJv.add("isEmpty");
+                            ref = "__pe.jv.isEmpty(" + ref + ")";
+                        } else if (member.equals("get") && aJs.size() == 1) {
+                            usedJv.add("get");
+                            ref = "__pe.jv.get(" + ref + ", " + aJs.get(0) + ")";
+                        } else if (member.equals("getMessage") && aJs.isEmpty()) {
+                            ref = "(" + ref + " && " + ref + ".message ? " + ref + ".message : String(" + ref + "))";
+                        } else if (member.equals("equals") && aJs.size() == 1) {
+                            usedJv.add("eq");
+                            ref = "__pe.jv.eq(" + ref + ", " + aJs.get(0) + ")";
+                        } else {
+                            ref = ref + "." + member + "(" + String.join(", ", aJs) + ")";
+                        }
+                        i = pEnd[0];
+                    } else {
+                        ref = ref + "." + member;
+                        i = me;
+                    }
+                }
+                out.append(ref);
+                continue;
+            }
+
+            if (code.startsWith("==", i) && !code.startsWith("===", i)) { out.append("==="); i += 2; continue; }
+            if (code.startsWith("!=", i) && !code.startsWith("!==", i)) { out.append("!=="); i += 2; continue; }
+
+            out.append(c);
+            i++;
+        }
+        return out.toString();
+    }
+
+    private String resolveVar(String word) {
+        if (word.equals("true") || word.equals("false") || word.equals("null")) return word;
+        if (locals.contains(word)) return word;
+        if (stateVars.contains(word)) return "s." + word;
+        if (derivedVars.containsKey(word)) return "(" + emitExpr(derivedVars.get(word)) + ")";
+        if (propVars.contains(word)) return "p." + word;
+        return word;
+    }
+
+    public String emitJsxVnode(JsxNode node) {
+        usedModules.add("blocks");
+        if (node instanceof Text) {
+            return LynJson.quote(decodeEntities(((Text) node).text()));
+        }
+        if (node instanceof Expr) {
+            return emitExpr(((Expr) node).code());
+        }
+        if (node instanceof Fragment) {
+            Fragment fr = (Fragment) node;
+            List<String> kids = new ArrayList<>();
+            for (JsxNode c : fr.children()) kids.add(emitJsxVnode(c));
+            return "__pe.frag(" + String.join(", ", kids) + ")";
+        }
+        if (node instanceof Element) {
+            Element el = (Element) node;
+            List<String> pairs = new ArrayList<>();
+            for (Attr a : el.attrs()) {
+                String k = LynJson.quote(a.name());
+                String v;
+                if (a.name().matches("on[A-Z].*")) {
+                    v = a.kind().equals("expr")
+                        ? emitHandler(a.value(), a.name().equals("onMount") ? "el" : "e").code()
+                        : "null";
+                } else if (a.kind().equals("string")) {
+                    v = LynJson.quote(a.value());
+                } else if (a.kind().equals("bool")) {
+                    v = "true";
+                } else {
+                    v = emitExpr(a.value());
+                }
+                pairs.add(k + ": " + v);
+            }
+            String attrsJs = pairs.isEmpty() ? "null" : ("{ " + String.join(", ", pairs) + " }");
+            List<String> args = new ArrayList<>();
+            args.add(LynJson.quote(el.tag()));
+            args.add(attrsJs);
+            for (JsxNode c : el.children()) args.add(emitJsxVnode(c));
+            return "__pe.h(" + String.join(", ", args) + ")";
+        }
+        if (node instanceof Component) {
+            Component cp = (Component) node;
+            usedModules.add("components");
+            List<String> pairs = new ArrayList<>();
+            for (Attr a : cp.attrs()) {
+                String k = LynJson.quote(a.name());
+                String v = a.kind().equals("string") ? LynJson.quote(a.value())
+                    : a.kind().equals("bool") ? "true"
+                    : (a.name().matches("on[A-Z].*") ? emitHandler(a.value(), "e").code() : emitExpr(a.value()));
+                pairs.add(k + ": " + v);
+            }
+            if (!cp.children().isEmpty()) {
+                List<String> kids = new ArrayList<>();
+                for (JsxNode c : cp.children()) kids.add(emitJsxVnode(c));
+                pairs.add("\"children\": __pe.frag(" + String.join(", ", kids) + ")");
+            }
+            return "__pe.comp(" + LynJson.quote(cp.name()) + ", { " + String.join(", ", pairs) + " })";
+        }
+        return "null";
+    }
+
+    private static String decodeEntities(String s) {
+        String out = s;
+        Matcher mNum = Pattern.compile("&#(\\d+);").matcher(out);
+        StringBuffer sb = new StringBuffer();
+        while (mNum.find()) mNum.appendReplacement(sb, Matcher.quoteReplacement(String.valueOf((char) Integer.parseInt(mNum.group(1)))));
+        mNum.appendTail(sb);
+        out = sb.toString();
+
+        Matcher mHex = Pattern.compile("&#x([0-9a-fA-F]+);").matcher(out);
+        sb = new StringBuffer();
+        while (mHex.find()) mHex.appendReplacement(sb, Matcher.quoteReplacement(String.valueOf((char) Integer.parseInt(mHex.group(1), 16))));
+        mHex.appendTail(sb);
+        out = sb.toString();
+
+        Matcher mNamed = Pattern.compile("&([A-Za-z]+);").matcher(out);
+        sb = new StringBuffer();
+        while (mNamed.find()) {
+            String rep = HTML_ENTITIES.get(mNamed.group(1));
+            mNamed.appendReplacement(sb, Matcher.quoteReplacement(rep != null ? rep : mNamed.group(0)));
+        }
+        mNamed.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static int findLambdaArrow(String code) {
+        int pd = 0, bd = 0, sd = 0;
+        for (int i = 0; i + 1 < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c == '"' || c == '\'') {
+                i++;
+                while (i < code.length() && code.charAt(i) != c) { if (code.charAt(i) == '\\') i++; i++; }
+                continue;
+            }
+            if (c == '(') pd++;
+            else if (c == ')') pd--;
+            else if (c == '{') bd++;
+            else if (c == '}') bd--;
+            else if (c == '[') sd++;
+            else if (c == ']') sd--;
+            else if (c == '-' && code.charAt(i + 1) == '>' && pd == 0 && bd == 0 && sd == 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isBalancedParens(String s) {
+        int d = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"' || c == '\'') {
+                i++;
+                while (i < s.length() && s.charAt(i) != c) { if (s.charAt(i) == '\\') i++; i++; }
+                continue;
+            }
+            if (c == '(') d++;
+            else if (c == ')') { d--; if (d < 0) return false; }
+        }
+        return d == 0;
+    }
+
+    private static String[] splitTernary(String code) {
+        int pd = 0, bd = 0, sd = 0, qPos = -1, td = 0;
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c == '"' || c == '\'') {
+                i++;
+                while (i < code.length() && code.charAt(i) != c) { if (code.charAt(i) == '\\') i++; i++; }
+                continue;
+            }
+            if (c == '(') pd++;
+            else if (c == ')') pd--;
+            else if (c == '{') bd++;
+            else if (c == '}') bd--;
+            else if (c == '[') sd++;
+            else if (c == ']') sd--;
+            else if (pd == 0 && bd == 0 && sd == 0) {
+                if (c == '?') {
+                    if (qPos < 0) qPos = i;
+                    td++;
+                } else if (c == ':' && qPos >= 0) {
+                    td--;
+                    if (td == 0) {
+                        return new String[] {
+                            code.substring(0, qPos),
+                            code.substring(qPos + 1, i),
+                            code.substring(i + 1)
+                        };
+                    }
+                }
+            }
+        }
+        return null;
+    }
+}

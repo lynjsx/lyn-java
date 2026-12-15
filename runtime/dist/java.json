@@ -1,0 +1,140 @@
+{
+ "params": "{php,global}",
+ "helpers": {
+  "isMap": "function isMap(r){return null!==r&&\"object\"==typeof r&&!Array.isArray(r)}",
+  "toStr": "function toStr(n){return null==n?\"\":String(n)}",
+  "toNum": "function toNum(u){const N=Number(u);return Number.isNaN(N)?0:N}"
+ },
+ "functions": {
+  "truthy": "truthy:l=>!1!==l&&null!=l&&\"\"!==l&&0!==l",
+  "str": "str:r=>toStr(r)",
+  "num": "num:m=>toNum(m)",
+  "eq": "eq:(l,n)=>l===n||null!=l&&null!=n&&String(l)===String(n)",
+  "ne": "ne:(e,v)=>!jv.eq(e,v)",
+  "get": "get(l,n,o){if(null==l)return void 0===o?null:o;const r=l[n];return void 0===r?void 0===o?null:o:r}",
+  "size": "size:e=>Array.isArray(e)||\"string\"==typeof e?e.length:isMap(e)?Object.keys(e).length:0",
+  "len": "len:e=>jv.size(e)",
+  "isEmpty": "isEmpty:i=>0===jv.size(i)",
+  "upper": "upper:p=>toStr(p).toUpperCase()",
+  "lower": "lower:o=>toStr(o).toLowerCase()",
+  "trim": "trim:r=>toStr(r).trim()",
+  "contains": "contains:(r,t)=>Array.isArray(r)?r.includes(t):toStr(r).includes(toStr(t))",
+  "startsWith": "startsWith:(t,r)=>toStr(t).startsWith(toStr(r))",
+  "endsWith": "endsWith:(t,o)=>toStr(t).endsWith(toStr(o))",
+  "join": "join:(r,o)=>Array.isArray(o)?o.map(r=>null==r?\"\":String(r)).join(toStr(r)):toStr(o)",
+  "split": "split:(t,o)=>toStr(t).split(toStr(o))",
+  "map": "map:(a,r)=>Array.isArray(a)?a.map((a,m)=>r(a,m)):[]",
+  "filter": "filter:(r,t)=>Array.isArray(r)?r.filter((r,a)=>jv.truthy(t(r,a))):[]",
+  "find": "find:(r,l)=>Array.isArray(r)?r.find((r,n)=>jv.truthy(l(r,n)))??null:null",
+  "any": "any:(r,a)=>!!Array.isArray(r)&&r.some((r,y)=>jv.truthy(a(r,y)))",
+  "count": "count:(r,t)=>Array.isArray(r)?t?r.filter((r,a)=>jv.truthy(t(r,a))).length:r.length:0",
+  "sort": "sort(r,t){if(!Array.isArray(r))return[];const o=r.slice();return t?o.sort(t):o.sort((r,t)=>toStr(r).localeCompare(toStr(t)))}",
+  "reverse": "reverse:r=>Array.isArray(r)?r.slice().reverse():Array.from(toStr(r)).reverse().join(\"\")",
+  "concat": "concat(r,a){const c=Array.isArray(r)?r:[];return Array.isArray(a)?c.concat(a):c.concat([a])}",
+  "keys": "keys:e=>isMap(e)?Object.keys(e):[]",
+  "values": "values:a=>isMap(a)?Object.values(a):[]",
+  "min": "min(...n){const r=1===n.length&&Array.isArray(n[0])?n[0]:n;return r.length?Math.min(...r.map(toNum)):null}",
+  "max": "max(...a){const r=1===a.length&&Array.isArray(a[0])?a[0]:a;return r.length?Math.max(...r.map(toNum)):null}",
+  "sum": "sum(r,t){if(!Array.isArray(r))return 0;let e=0;for(let u=0;u<r.length;u++)e+=toNum(t?t(r[u],u):r[u]);return e}",
+  "zIndex": "zIndex:(o,t)=>(({base:0,dropdown:1e3,sticky:1100,overlay:1200,modal:1300,popover:1400,toast:1500,tooltip:1600}[toStr(o||\"base\")]??0)+toNum(t))",
+  "zIndexNext": "zIndexNext(l){const o=global.__lynZ||(global.__lynZ={}),n=toStr(l||\"modal\"),t=(void 0!==o[n]?o[n]:jv.zIndex(n,0))+1;return o[n]=t,t}",
+  "zIndexRelease": "zIndexRelease(l,a){const n=global.__lynZ||(global.__lynZ={}),e=toStr(l||\"modal\");return n[e]===a&&(n[e]=Math.max(jv.zIndex(e,0),a-1)),null}"
+ },
+ "needs": {
+  "isMap": [],
+  "toStr": [],
+  "toNum": [],
+  "truthy": [],
+  "str": [
+   "toStr"
+  ],
+  "num": [
+   "toNum"
+  ],
+  "eq": [],
+  "ne": [
+   "eq"
+  ],
+  "get": [],
+  "size": [
+   "isMap"
+  ],
+  "len": [
+   "size"
+  ],
+  "isEmpty": [
+   "size"
+  ],
+  "upper": [
+   "toStr"
+  ],
+  "lower": [
+   "toStr"
+  ],
+  "trim": [
+   "toStr"
+  ],
+  "contains": [
+   "toStr"
+  ],
+  "startsWith": [
+   "toStr"
+  ],
+  "endsWith": [
+   "toStr"
+  ],
+  "join": [
+   "toStr"
+  ],
+  "split": [
+   "toStr"
+  ],
+  "map": [],
+  "filter": [
+   "truthy"
+  ],
+  "find": [
+   "truthy"
+  ],
+  "any": [
+   "truthy"
+  ],
+  "count": [
+   "truthy"
+  ],
+  "sort": [
+   "toStr"
+  ],
+  "reverse": [
+   "toStr"
+  ],
+  "concat": [],
+  "keys": [
+   "isMap"
+  ],
+  "values": [
+   "isMap"
+  ],
+  "min": [
+   "toNum"
+  ],
+  "max": [
+   "toNum"
+  ],
+  "sum": [
+   "toNum"
+  ],
+  "zIndex": [
+   "toStr",
+   "toNum"
+  ],
+  "zIndexNext": [
+   "zIndex",
+   "toStr"
+  ],
+  "zIndexRelease": [
+   "zIndex",
+   "toStr"
+  ]
+ }
+}

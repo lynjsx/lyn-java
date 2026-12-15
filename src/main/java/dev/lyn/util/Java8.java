@@ -1,0 +1,180 @@
+package dev.lyn.util;
+
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+
+/**
+ * Zero-dependency Java 8 compatibility utilities (replacing Java 9-17 stdlib additions:
+ * Files.readString/writeString, InputStream.readAllBytes/readNBytes, List.of, Map.of,
+ * String.isBlank/repeat, and java.net.http.HttpClient).
+ */
+public final class Java8 {
+    private Java8() {}
+
+    public static String readString(Path path) throws IOException {
+        return new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+    }
+
+    public static void writeString(Path path, String content) throws IOException {
+        Files.write(path, content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    public static byte[] readAllBytes(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    public static byte[] readNBytes(InputStream in, int len) throws IOException {
+        if (len <= 0) return new byte[0];
+        byte[] buf = new byte[len];
+        int off = 0;
+        while (off < len) {
+            int n = in.read(buf, off, len - off);
+            if (n < 0) return Arrays.copyOf(buf, off);
+            off += n;
+        }
+        return buf;
+    }
+
+    public static boolean isBlank(String s) {
+        if (s == null || s.isEmpty()) return true;
+        for (int i = 0; i < s.length(); i++) {
+            if (!Character.isWhitespace(s.charAt(i))) return false;
+        }
+        return true;
+    }
+
+    public static String repeat(String s, int count) {
+        if (count <= 0 || s == null || s.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(s.length() * count);
+        for (int i = 0; i < count; i++) sb.append(s);
+        return sb.toString();
+    }
+
+    @SafeVarargs
+    public static <T> List<T> listOf(T... items) {
+        if (items == null || items.length == 0) return Collections.emptyList();
+        return Collections.unmodifiableList(Arrays.asList(items));
+    }
+
+    @SafeVarargs
+    public static <T> Set<T> setOf(T... items) {
+        if (items == null || items.length == 0) return Collections.emptySet();
+        return Collections.unmodifiableSet(new LinkedHashSet<T>(Arrays.asList(items)));
+    }
+
+    public static <K, V> Map<K, V> mapOf() {
+        return Collections.emptyMap();
+    }
+
+    public static <K, V> Map<K, V> mapOf(K k1, V v1) {
+        Map<K, V> m = new LinkedHashMap<K, V>();
+        m.put(k1, v1);
+        return Collections.unmodifiableMap(m);
+    }
+
+    public static <K, V> Map<K, V> mapOf(K k1, V v1, K k2, V v2) {
+        Map<K, V> m = new LinkedHashMap<K, V>();
+        m.put(k1, v1); m.put(k2, v2);
+        return Collections.unmodifiableMap(m);
+    }
+
+    public static <K, V> Map<K, V> mapOf(K k1, V v1, K k2, V v2, K k3, V v3) {
+        Map<K, V> m = new LinkedHashMap<K, V>();
+        m.put(k1, v1); m.put(k2, v2); m.put(k3, v3);
+        return Collections.unmodifiableMap(m);
+    }
+
+    public static <K, V> Map<K, V> mapOf(K k1, V v1, K k2, V v2, K k3, V v3, K k4, V v4) {
+        Map<K, V> m = new LinkedHashMap<K, V>();
+        m.put(k1, v1); m.put(k2, v2); m.put(k3, v3); m.put(k4, v4);
+        return Collections.unmodifiableMap(m);
+    }
+
+    public static <K, V> Map<K, V> mapOf(K k1, V v1, K k2, V v2, K k3, V v3, K k4, V v4, K k5, V v5) {
+        Map<K, V> m = new LinkedHashMap<K, V>();
+        m.put(k1, v1); m.put(k2, v2); m.put(k3, v3); m.put(k4, v4); m.put(k5, v5);
+        return Collections.unmodifiableMap(m);
+    }
+
+    public static Map<String, Object> linkedMap(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        if (kv != null) {
+            for (int i = 0; i + 1 < kv.length; i += 2) {
+                m.put(String.valueOf(kv[i]), kv[i + 1]);
+            }
+        }
+        return m;
+    }
+
+    public static Map<String, String> stringMap(String... kv) {
+        Map<String, String> m = new LinkedHashMap<String, String>();
+        if (kv != null) {
+            for (int i = 0; i + 1 < kv.length; i += 2) {
+                m.put(kv[i], kv[i + 1]);
+            }
+        }
+        return Collections.unmodifiableMap(m);
+    }
+
+    public static final class HttpResult {
+        public final int status;
+        public final byte[] body;
+        public final Map<String, List<String>> headers;
+
+        public HttpResult(int status, byte[] body, Map<String, List<String>> headers) {
+            this.status = status;
+            this.body = body != null ? body : new byte[0];
+            this.headers = headers != null ? headers : Collections.<String, List<String>>emptyMap();
+        }
+
+        public String bodyString() {
+            return new String(body, StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Java 8 zero-dep HTTP client over java.net.HttpURLConnection. */
+    public static HttpResult httpRequest(String method, String urlStr, Map<String, String> headers,
+                                         byte[] body, int timeoutMs) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setRequestMethod(method);
+        conn.setConnectTimeout(timeoutMs > 0 ? timeoutMs : 15000);
+        conn.setReadTimeout(timeoutMs > 0 ? timeoutMs : 15000);
+        conn.setUseCaches(false);
+        if (headers != null) {
+            for (Map.Entry<String, String> e : headers.entrySet()) {
+                conn.setRequestProperty(e.getKey(), e.getValue());
+            }
+        }
+        if (body != null && body.length > 0 && !method.equals("GET") && !method.equals("HEAD")) {
+            conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(body.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(body);
+            }
+        }
+        int status = conn.getResponseCode();
+        InputStream stream = (status >= 400) ? conn.getErrorStream() : conn.getInputStream();
+        byte[] respBytes = stream != null ? readAllBytes(stream) : new byte[0];
+        if (stream != null) stream.close();
+        Map<String, List<String>> respHdrs = conn.getHeaderFields();
+        conn.disconnect();
+        return new HttpResult(status, respBytes, respHdrs);
+    }
+
+    /** Returns true when running on JDK 9+ (where javac supports --release). */
+    public static boolean isJava9OrHigher() {
+        String v = System.getProperty("java.specification.version", "1.8");
+        return !v.startsWith("1.");
+    }
+}

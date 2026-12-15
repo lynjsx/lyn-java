@@ -1,0 +1,374 @@
+package dev.lyn.db;
+
+import dev.lyn.json.LynJson;
+import dev.lyn.runtime.LiveHub;
+import dev.lyn.util.Java8;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.sql.*;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
+
+/**
+ * Zero-dependency SQLite3 database layer + pluggable JDBC Connection support (PostgreSQL, MySQL, SQLite, H2),
+ * lazy connection registration (`LynDb.register`), fluent Query Builder, Model with LiveHub auto-notify, and Migrator (Java 8+).
+ */
+public final class LynDb {
+    private static final Map<String, Supplier<Conn>> FACTORIES = new ConcurrentHashMap<>();
+    private static final Map<String, Conn> CONNECTIONS = new ConcurrentHashMap<>();
+
+    private LynDb() {}
+
+    public static void register(Supplier<Conn> factory) { register("default", factory); }
+
+    public static void register(String name, Supplier<Conn> factory) {
+        FACTORIES.put(name, factory);
+        CONNECTIONS.remove(name);
+    }
+
+    public static Conn connect(String sqlitePath) { return connect(sqlitePath, "default", false); }
+
+    public static Conn connect(String sqlitePath, String name, boolean wal) {
+        Conn c = new Conn(sqlitePath, wal, null);
+        CONNECTIONS.put(name, c);
+        return c;
+    }
+
+    public static Conn connectJdbc(java.sql.Connection jdbcConn, String name) {
+        Conn c = new Conn(":jdbc:", false, jdbcConn);
+        CONNECTIONS.put(name, c);
+        return c;
+    }
+
+    public static Conn connection() { return connection("default"); }
+
+    public static Conn connection(String name) {
+        Conn c = CONNECTIONS.get(name);
+        if (c != null) return c;
+        Supplier<Conn> f = FACTORIES.get(name);
+        if (f != null) {
+            c = f.get();
+            CONNECTIONS.put(name, c);
+            return c;
+        }
+        throw new IllegalStateException("No LynDb connection registered for '" + name + "'");
+    }
+
+    public static Query table(String tableName) { return connection().table(tableName); }
+    public static Query table(String tableName, String connName) { return connection(connName).table(tableName); }
+
+    public static void reset() {
+        FACTORIES.clear();
+        CONNECTIONS.clear();
+    }
+
+    public static final class Conn {
+        private final String path;
+        private final boolean wal;
+        private final java.sql.Connection jdbc;
+        private boolean walApplied = false;
+
+        public Conn(String path, boolean wal, java.sql.Connection jdbc) {
+            this.path = path;
+            this.wal = wal;
+            this.jdbc = jdbc;
+            if (jdbc == null && !":memory:".equals(path)) {
+                Path parent = Paths.get(path).toAbsolutePath().getParent();
+                if (parent != null) {
+                    try { Files.createDirectories(parent); } catch (IOException ignored) {}
+                }
+            }
+        }
+
+        public boolean isJdbc() { return jdbc != null; }
+
+        public String quoteIdent(String name) {
+            return "\"" + name.replaceAll("[^A-Za-z0-9_]", "") + "\"";
+        }
+
+        public String quoteVal(Object val) {
+            if (val == null) return "NULL";
+            if (val instanceof Boolean) return ((Boolean) val).booleanValue() ? "1" : "0";
+            if (val instanceof Number) return val.toString();
+            return "'" + String.valueOf(val).replace("'", "''") + "'";
+        }
+
+        private String interpolate(String sql, List<Object> params) {
+            if (params == null || params.isEmpty()) return sql;
+            StringBuilder out = new StringBuilder();
+            int idx = 0;
+            for (int i = 0; i < sql.length(); i++) {
+                char c = sql.charAt(i);
+                if (c == '?') {
+                    if (idx >= params.size()) throw new IllegalArgumentException("Not enough bind params for SQL: " + sql);
+                    out.append(quoteVal(params.get(idx++)));
+                } else {
+                    out.append(c);
+                }
+            }
+            return out.toString();
+        }
+
+        private synchronized void ensureWal() {
+            if (wal && !walApplied && !":memory:".equals(path)) {
+                walApplied = true;
+                runSqliteCli("PRAGMA journal_mode = WAL;", false);
+            }
+        }
+
+        private String runSqliteCli(String sql, boolean asJson) {
+            try {
+                List<String> cmd = new ArrayList<>();
+                cmd.add("sqlite3");
+                if (asJson) cmd.add("-json");
+                cmd.add(path);
+                Process p = new ProcessBuilder(cmd).start();
+                try (OutputStream os = p.getOutputStream()) {
+                    os.write((sql + "\n").getBytes(StandardCharsets.UTF_8));
+                }
+                String stdout = new String(Java8.readAllBytes(p.getInputStream()), StandardCharsets.UTF_8);
+                String stderr = new String(Java8.readAllBytes(p.getErrorStream()), StandardCharsets.UTF_8);
+                int code = p.waitFor();
+                if (code != 0) throw new RuntimeException("SQLite error: " + stderr.trim() + " (SQL: " + sql + ")");
+                return stdout;
+            } catch (RuntimeException re) {
+                throw re;
+            } catch (Exception e) {
+                throw new RuntimeException("SQLite execution failed: " + e.getMessage(), e);
+            }
+        }
+
+        public boolean execute(String sql, List<Object> params) {
+            if (jdbc != null) {
+                try (PreparedStatement ps = jdbc.prepareStatement(sql)) {
+                    bindJdbc(ps, params);
+                    ps.executeUpdate();
+                    return true;
+                } catch (SQLException e) {
+                    throw new RuntimeException("JDBC execute error: " + e.getMessage(), e);
+                }
+            }
+            ensureWal();
+            runSqliteCli(interpolate(sql, params), false);
+            return true;
+        }
+
+        public boolean execute(String sql) { return execute(sql, Collections.<Object>emptyList()); }
+
+        @SuppressWarnings("unchecked")
+        public List<Map<String, Object>> query(String sql, List<Object> params) {
+            if (jdbc != null) {
+                try (PreparedStatement ps = jdbc.prepareStatement(sql)) {
+                    bindJdbc(ps, params);
+                    try (ResultSet rs = ps.executeQuery()) {
+                        List<Map<String, Object>> rows = new ArrayList<>();
+                        ResultSetMetaData md = rs.getMetaData();
+                        int cols = md.getColumnCount();
+                        while (rs.next()) {
+                            Map<String, Object> row = new LinkedHashMap<>();
+                            for (int i = 1; i <= cols; i++) row.put(md.getColumnLabel(i), rs.getObject(i));
+                            rows.add(row);
+                        }
+                        return rows;
+                    }
+                } catch (SQLException e) {
+                    throw new RuntimeException("JDBC query error: " + e.getMessage(), e);
+                }
+            }
+            ensureWal();
+            String raw = runSqliteCli(interpolate(sql, params), true).trim();
+            if (raw.isEmpty()) return new ArrayList<>();
+            List<Object> arr = LynJson.parseArray(raw);
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Object item : arr) if (item instanceof Map<?, ?>) out.add((Map<String, Object>) item);
+            return out;
+        }
+
+        public List<Map<String, Object>> query(String sql) { return query(sql, Collections.<Object>emptyList()); }
+
+        public Map<String, Object> queryOne(String sql, List<Object> params) {
+            List<Map<String, Object>> rows = query(sql, params);
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+
+        public Query table(String name) { return new Query(this, name); }
+
+        private void bindJdbc(PreparedStatement ps, List<Object> params) throws SQLException {
+            if (params == null) return;
+            for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
+        }
+    }
+
+    public static final class Query {
+        private static final Set<String> ALLOWED_OPS = Java8.setOf("=", "!=", "<>", "<", "<=", ">", ">=", "LIKE", "IN");
+        private final Conn conn;
+        private final String table;
+        private List<String> cols = Java8.listOf("*");
+        private final List<String> wheres = new ArrayList<>();
+        private final List<Object> params = new ArrayList<>();
+        private final List<String> orders = new ArrayList<>();
+        private Integer limitVal, offsetVal;
+
+        public Query(Conn conn, String table) { this.conn = conn; this.table = table; }
+
+        public Query select(String... c) { this.cols = Arrays.asList(c); return this; }
+
+        public Query where(String col, Object val) {
+            wheres.add(conn.quoteIdent(col) + " = ?");
+            params.add(val);
+            return this;
+        }
+
+        public Query where(String col, String op, Object val) {
+            String u = op.toUpperCase(Locale.ROOT);
+            if (!ALLOWED_OPS.contains(u)) u = "=";
+            if (u.equals("IN") && val instanceof Collection<?>) {
+                Collection<?> list = (Collection<?>) val;
+                String qs = String.join(", ", Collections.nCopies(list.size(), "?"));
+                wheres.add(conn.quoteIdent(col) + " IN (" + qs + ")");
+                params.addAll(list);
+            } else {
+                wheres.add(conn.quoteIdent(col) + " " + u + " ?");
+                params.add(val);
+            }
+            return this;
+        }
+
+        public Query orderBy(String col, String dir) {
+            String d = "DESC".equalsIgnoreCase(dir) ? "DESC" : "ASC";
+            orders.add(conn.quoteIdent(col) + " " + d);
+            return this;
+        }
+
+        public Query limit(int n) { this.limitVal = n; return this; }
+        public Query offset(int n) { this.offsetVal = n; return this; }
+
+        private String buildSelectSql() {
+            List<String> qCols = new ArrayList<>();
+            for (String c : cols) qCols.add("*".equals(c) ? "*" : conn.quoteIdent(c));
+            StringBuilder sb = new StringBuilder("SELECT ").append(String.join(", ", qCols))
+                .append(" FROM ").append(conn.quoteIdent(table));
+            if (!wheres.isEmpty()) sb.append(" WHERE ").append(String.join(" AND ", wheres));
+            if (!orders.isEmpty()) sb.append(" ORDER BY ").append(String.join(", ", orders));
+            if (limitVal != null) sb.append(" LIMIT ").append(limitVal);
+            if (offsetVal != null) sb.append(" OFFSET ").append(offsetVal);
+            return sb.toString();
+        }
+
+        public List<Map<String, Object>> get() { return conn.query(buildSelectSql(), params); }
+        public Map<String, Object> first() {
+            List<Map<String, Object>> rows = limit(1).get();
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+
+        public int count() {
+            StringBuilder sb = new StringBuilder("SELECT COUNT(*) AS cnt FROM ").append(conn.quoteIdent(table));
+            if (!wheres.isEmpty()) sb.append(" WHERE ").append(String.join(" AND ", wheres));
+            Map<String, Object> row = conn.queryOne(sb.toString(), params);
+            return (row != null && row.get("cnt") instanceof Number) ? ((Number) row.get("cnt")).intValue() : 0;
+        }
+
+        public boolean exists() { return count() > 0; }
+
+        public Long insert(Map<String, Object> attrs) {
+            List<String> keys = new ArrayList<>(attrs.keySet());
+            List<String> qCols = keys.stream().map(conn::quoteIdent).collect(Collectors.toList());
+            List<Object> vals = keys.stream().map(attrs::get).collect(Collectors.toList());
+            String qs = String.join(", ", Collections.nCopies(keys.size(), "?"));
+            String sql = "INSERT INTO " + conn.quoteIdent(table) + " (" + String.join(", ", qCols) + ") VALUES (" + qs + ");";
+            if (!conn.isJdbc()) {
+                Map<String, Object> row = conn.queryOne(sql + " SELECT last_insert_rowid() AS id;", vals);
+                return (row != null && row.get("id") instanceof Number) ? ((Number) row.get("id")).longValue() : null;
+            }
+            conn.execute(sql, vals);
+            return null;
+        }
+
+        public boolean update(Map<String, Object> attrs) {
+            List<String> keys = new ArrayList<>(attrs.keySet());
+            List<String> sets = keys.stream().map(k -> conn.quoteIdent(k) + " = ?").collect(Collectors.toList());
+            List<Object> vals = new ArrayList<>(keys.stream().map(attrs::get).collect(Collectors.toList()));
+            vals.addAll(params);
+            StringBuilder sb = new StringBuilder("UPDATE ").append(conn.quoteIdent(table))
+                .append(" SET ").append(String.join(", ", sets));
+            if (!wheres.isEmpty()) sb.append(" WHERE ").append(String.join(" AND ", wheres));
+            return conn.execute(sb.toString(), vals);
+        }
+
+        public boolean delete() {
+            StringBuilder sb = new StringBuilder("DELETE FROM ").append(conn.quoteIdent(table));
+            if (!wheres.isEmpty()) sb.append(" WHERE ").append(String.join(" AND ", wheres));
+            return conn.execute(sb.toString(), params);
+        }
+    }
+
+    public static final class Model {
+        private final String tableName;
+        private final String liveChannel;
+
+        public Model(String tableName, String liveChannel) {
+            this.tableName = tableName;
+            this.liveChannel = liveChannel;
+        }
+
+        public Query query() { return LynDb.table(tableName); }
+        public List<Map<String, Object>> all() { return query().get(); }
+        public Map<String, Object> find(Object id) { return query().where("id", id).first(); }
+
+        public Map<String, Object> create(Map<String, Object> attrs) {
+            Long id = query().insert(attrs);
+            notifyChange("create", id);
+            return id != null ? find(id) : attrs;
+        }
+
+        public Map<String, Object> updateById(Object id, Map<String, Object> attrs) {
+            query().where("id", id).update(attrs);
+            notifyChange("update", id);
+            return find(id);
+        }
+
+        public boolean destroy(Object id) {
+            query().where("id", id).delete();
+            notifyChange("delete", id);
+            return true;
+        }
+
+        private void notifyChange(String action, Object id) {
+            if (liveChannel != null && !liveChannel.isEmpty()) {
+                Map<String, Object> p = new LinkedHashMap<>();
+                p.put("action", action);
+                p.put("id", id);
+                LiveHub.global().notify(liveChannel, p);
+            }
+        }
+    }
+
+    public static final class Migrator {
+        private final Conn conn;
+
+        public Migrator() { this(LynDb.connection()); }
+        public Migrator(Conn conn) { this.conn = conn; }
+
+        public List<String> run(Map<String, String> migrations) {
+            conn.execute("CREATE TABLE IF NOT EXISTS _lyn_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);");
+            Set<String> applied = new HashSet<>();
+            for (Map<String, Object> r : conn.query("SELECT name FROM _lyn_migrations;")) {
+                applied.add(String.valueOf(r.get("name")));
+            }
+            List<String> ran = new ArrayList<>();
+            for (Map.Entry<String, String> e : migrations.entrySet()) {
+                if (applied.contains(e.getKey())) continue;
+                conn.execute(e.getValue());
+                conn.execute("INSERT INTO _lyn_migrations (name, applied_at) VALUES (?, ?);",
+                    Java8.<Object>listOf(e.getKey(), Instant.now().toString()));
+                ran.add(e.getKey());
+            }
+            return ran;
+        }
+    }
+}

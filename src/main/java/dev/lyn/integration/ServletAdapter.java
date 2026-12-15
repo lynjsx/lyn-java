@@ -1,0 +1,80 @@
+package dev.lyn.integration;
+
+import dev.lyn.http.*;
+import dev.lyn.util.Java8;
+
+import java.io.*;
+import java.lang.reflect.Method;
+import java.util.*;
+
+/**
+ * Reflection-backed adapter compatible with BOTH `jakarta.servlet.http.*` (Spring Boot 3 / Tomcat 10+ / Jetty 12+)
+ * and `javax.servlet.http.*` (Spring Boot 2 / Tomcat 8-9 / Jetty 9-11) on Java 8+ with zero Servlet API JAR dependency!
+ */
+public final class ServletAdapter {
+    private ServletAdapter() {}
+
+    public static boolean tryDispatch(LynApp app, Object servletReq, Object servletRes, Object user) throws Exception {
+        String path = invokeString(servletReq, "getRequestURI");
+        if (path == null || (!path.equals("/_lyn") && !path.startsWith("/_lyn/"))) {
+            return false;
+        }
+        dispatch(app, servletReq, servletRes, user);
+        return true;
+    }
+
+    public static void dispatch(LynApp app, Object servletReq, Object servletRes, Object user) throws Exception {
+        String method = invokeString(servletReq, "getMethod");
+        String path = invokeString(servletReq, "getRequestURI");
+        String qs = invokeString(servletReq, "getQueryString");
+        String remoteAddr = invokeString(servletReq, "getRemoteAddr");
+
+        Map<String, String> headers = new LinkedHashMap<>();
+        Object namesObj = invoke(servletReq, "getHeaderNames");
+        if (namesObj instanceof Enumeration<?>) {
+            Enumeration<?> en = (Enumeration<?>) namesObj;
+            while (en.hasMoreElements()) {
+                String name = String.valueOf(en.nextElement());
+                String val = invokeString(servletReq, "getHeader", new Class<?>[]{ String.class }, new Object[]{ name });
+                if (val != null) headers.put(name.toLowerCase(Locale.ROOT), val);
+            }
+        }
+
+        byte[] body = new byte[0];
+        Object inObj = invoke(servletReq, "getInputStream");
+        if (inObj instanceof InputStream) body = Java8.readAllBytes((InputStream) inObj);
+
+        LynRequest lreq = new LynRequest(method, path, qs, headers, body, remoteAddr, user);
+        LynResponse lres = app.handle(lreq);
+
+        invoke(servletRes, "setStatus", new Class<?>[]{ int.class }, new Object[]{ lres.status });
+        for (Map.Entry<String, String> e : lres.headers.entrySet()) {
+            invoke(servletRes, "setHeader", new Class<?>[]{ String.class, String.class }, new Object[]{ e.getKey(), e.getValue() });
+        }
+        Object outObj = invoke(servletRes, "getOutputStream");
+        if (outObj instanceof OutputStream && lres.bodyBytes.length > 0) {
+            OutputStream os = (OutputStream) outObj;
+            os.write(lres.bodyBytes);
+            os.flush();
+        }
+    }
+
+    private static Object invoke(Object target, String name) throws Exception {
+        return invoke(target, name, new Class<?>[0], new Object[0]);
+    }
+
+    private static Object invoke(Object target, String name, Class<?>[] types, Object[] args) throws Exception {
+        Method m = target.getClass().getMethod(name, types);
+        return m.invoke(target, args);
+    }
+
+    private static String invokeString(Object target, String name) throws Exception {
+        Object v = invoke(target, name);
+        return v == null ? null : String.valueOf(v);
+    }
+
+    private static String invokeString(Object target, String name, Class<?>[] types, Object[] args) throws Exception {
+        Object v = invoke(target, name, types, args);
+        return v == null ? null : String.valueOf(v);
+    }
+}

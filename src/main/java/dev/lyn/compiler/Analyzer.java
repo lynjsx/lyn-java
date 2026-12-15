@@ -1,0 +1,717 @@
+package dev.lyn.compiler;
+
+import dev.lyn.LynErrors.CompileError;
+import dev.lyn.compiler.JsxAst.*;
+import dev.lyn.util.Java8;
+
+import java.util.*;
+import java.util.regex.*;
+
+/** Analyzes parsed .lynj files into components, server functions, endpoints, and reactive state (Java 8+). */
+public final class Analyzer {
+    public static final class RouteAnn {
+        private final String path;
+        private final List<String> methods;
+        public RouteAnn(String path, List<String> methods) { this.path = path; this.methods = methods; }
+        public String path() { return path; }
+        public List<String> methods() { return methods; }
+    }
+
+    public static final class AuthAnn {
+        private final String ability;
+        public AuthAnn(String ability) { this.ability = ability; }
+        public String ability() { return ability; }
+    }
+
+    public static final class RateLimitAnn {
+        private final int max;
+        private final int perSeconds;
+        public RateLimitAnn(int max, int perSeconds) { this.max = max; this.perSeconds = perSeconds; }
+        public int max() { return max; }
+        public int perSeconds() { return perSeconds; }
+    }
+
+    public static final class Param {
+        private final String type;
+        private final String name;
+        private final String defaultExpr;
+        public Param(String type, String name, String defaultExpr) { this.type = type; this.name = name; this.defaultExpr = defaultExpr; }
+        public String type() { return type; }
+        public String name() { return name; }
+        public String defaultExpr() { return defaultExpr; }
+    }
+
+    public static final class StateVar {
+        private final String name;
+        private final String initCode;
+        public StateVar(String name, String initCode) { this.name = name; this.initCode = initCode; }
+        public String name() { return name; }
+        public String initCode() { return initCode; }
+    }
+
+    public static final class ContextVar {
+        private final String name;
+        private final String keyCode;
+        private final String defaultCode;
+        public ContextVar(String name, String keyCode, String defaultCode) { this.name = name; this.keyCode = keyCode; this.defaultCode = defaultCode; }
+        public String name() { return name; }
+        public String keyCode() { return keyCode; }
+        public String defaultCode() { return defaultCode; }
+    }
+
+    public static final class LiveVar {
+        private final String name;
+        private final String channelCode;
+        private final String initCode;
+        public LiveVar(String name, String channelCode, String initCode) { this.name = name; this.channelCode = channelCode; this.initCode = initCode; }
+        public String name() { return name; }
+        public String channelCode() { return channelCode; }
+        public String initCode() { return initCode; }
+    }
+
+    public static final class CallSpec {
+        private final String varName;
+        private final String targetCode;
+        private final Map<String, String> options;
+        private final boolean isCallback;
+        public CallSpec(String varName, String targetCode, Map<String, String> options, boolean isCallback) {
+            this.varName = varName; this.targetCode = targetCode; this.options = options; this.isCallback = isCallback;
+        }
+        public String varName() { return varName; }
+        public String targetCode() { return targetCode; }
+        public Map<String, String> options() { return options; }
+        public boolean isCallback() { return isCallback; }
+    }
+
+    public static final class DerivedVar {
+        private final String name;
+        private final String exprCode;
+        public DerivedVar(String name, String exprCode) { this.name = name; this.exprCode = exprCode; }
+        public String name() { return name; }
+        public String exprCode() { return exprCode; }
+    }
+
+    public static final class PageBinding {
+        private final String kind;
+        private final String exprCode;
+        public PageBinding(String kind, String exprCode) { this.kind = kind; this.exprCode = exprCode; }
+        public String kind() { return kind; }
+        public String exprCode() { return exprCode; }
+    }
+
+    public static final class CompDef {
+        public final String name;
+        public final List<Param> params;
+        public final String body;
+        public final List<String> stmts;
+        public final int line;
+        public final RouteAnn route;
+        public final AuthAnn auth;
+        public final RateLimitAnn rateLimit;
+        public final List<StateVar> stateVars = new ArrayList<>();
+        public final List<ContextVar> contextVars = new ArrayList<>();
+        public final List<LiveVar> liveVars = new ArrayList<>();
+        public final List<CallSpec> callSpecs = new ArrayList<>();
+        public final List<DerivedVar> derivedVars = new ArrayList<>();
+        public final List<PageBinding> pageBindings = new ArrayList<>();
+        public boolean usesPagePath;
+        public boolean usesNav;
+        public boolean isInteractive;
+        public boolean usesServer;
+
+        public CompDef(String name, List<Param> params, String body, List<String> stmts, int line,
+                       RouteAnn route, AuthAnn auth, RateLimitAnn rateLimit) {
+            this.name = name;
+            this.params = params;
+            this.body = body;
+            this.stmts = stmts;
+            this.line = line;
+            this.route = route;
+            this.auth = auth;
+            this.rateLimit = rateLimit;
+        }
+    }
+
+    public static final class FnDef {
+        public final String returnType;
+        public final String name;
+        public final List<Param> params;
+        public final String body;
+        public final int line;
+        public final RouteAnn route;
+        public final AuthAnn auth;
+        public final RateLimitAnn rateLimit;
+        public boolean calledFromHandlers;
+
+        public FnDef(String returnType, String name, List<Param> params, String body, int line,
+                     RouteAnn route, AuthAnn auth, RateLimitAnn rateLimit) {
+            this.returnType = returnType;
+            this.name = name;
+            this.params = params;
+            this.body = body;
+            this.line = line;
+            this.route = route;
+            this.auth = auth;
+            this.rateLimit = rateLimit;
+        }
+    }
+
+    public static final class Analysis {
+        private final String file;
+        private final String rawSource;
+        private final String javaSource;
+        private final List<JsxNode> jsxNodes;
+        private final List<String> imports;
+        private final List<String> fields;
+        private final List<CompDef> components;
+        private final List<FnDef> functions;
+
+        public Analysis(String file, String rawSource, String javaSource, List<JsxNode> jsxNodes,
+                        List<String> imports, List<String> fields, List<CompDef> components, List<FnDef> functions) {
+            this.file = file;
+            this.rawSource = rawSource;
+            this.javaSource = javaSource;
+            this.jsxNodes = jsxNodes;
+            this.imports = imports;
+            this.fields = fields;
+            this.components = components;
+            this.functions = functions;
+        }
+
+        public String file() { return file; }
+        public String rawSource() { return rawSource; }
+        public String javaSource() { return javaSource; }
+        public List<JsxNode> jsxNodes() { return jsxNodes; }
+        public List<String> imports() { return imports; }
+        public List<String> fields() { return fields; }
+        public List<CompDef> components() { return components; }
+        public List<FnDef> functions() { return functions; }
+    }
+
+    private static final Pattern METHOD_HEAD = Pattern.compile(
+        "\\A(?:public|private|protected)?\\s*(?:static\\s+)?([A-Za-z_][A-Za-z0-9_.<>?,\\[\\]\\s]*?)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\("
+    );
+    private static final Pattern JSX_REF = Pattern.compile("__lyn_jsx__\\((\\d+)\\)");
+    private static final Pattern CALL_RE = Pattern.compile("\\b([a-z_][A-Za-z0-9_]*)\\s*\\(");
+    private static final Pattern IDENT_RE = Pattern.compile("\\b([A-Za-z_][A-Za-z0-9_]*)\\b");
+
+    private final String raw;
+    private final String file;
+
+    public Analyzer(String source, String file) {
+        this.raw = source == null ? "" : source;
+        this.file = file == null ? "<eval>" : file;
+    }
+
+    public Analysis analyze() {
+        JsxParser.ParseResult parsed = new JsxParser(raw, file).parse();
+        String src = parsed.javaSource();
+        List<JsxNode> jsx = parsed.nodes();
+
+        List<String> imports = new ArrayList<>();
+        List<String> fields = new ArrayList<>();
+        List<CompDef> components = new ArrayList<>();
+        List<FnDef> functions = new ArrayList<>();
+
+        RouteAnn pendingRoute = null;
+        AuthAnn pendingAuth = null;
+        RateLimitAnn pendingRate = null;
+
+        int pos = 0;
+        int len = src.length();
+        while (pos < len) {
+            pos = skipWsAndComments(src, pos);
+            if (pos >= len) break;
+            int line = lineAt(src, pos);
+            String rest = src.substring(pos);
+
+            if (rest.startsWith("import ") || rest.startsWith("import\t")) {
+                int[] end = new int[1];
+                String stmt = readStatement(src, pos, end).trim();
+                imports.add(stmt);
+                pos = end[0];
+                continue;
+            }
+
+            if (rest.startsWith("@Route") || rest.startsWith("@Auth") || rest.startsWith("@RateLimit")) {
+                int nameEnd = pos + 1;
+                while (nameEnd < len && Character.isJavaIdentifierPart(src.charAt(nameEnd))) nameEnd++;
+                String annName = src.substring(pos + 1, nameEnd);
+                int cur = skipWsAndComments(src, nameEnd);
+                String inner = "";
+                if (cur < len && src.charAt(cur) == '(') {
+                    int[] pEnd = new int[1];
+                    inner = readParens(src, cur, pEnd);
+                    cur = pEnd[0];
+                }
+                if (annName.equals("Route")) pendingRoute = parseRouteAnn(inner);
+                else if (annName.equals("Auth")) pendingAuth = parseAuthAnn(inner);
+                else if (annName.equals("RateLimit")) pendingRate = parseRateAnn(inner);
+                pos = cur;
+                continue;
+            }
+
+            Matcher m = METHOD_HEAD.matcher(rest);
+            if (m.find()) {
+                String retType = m.group(1).trim();
+                String name = m.group(2).trim();
+                int pOpen = pos + m.end() - 1;
+                int[] pEnd = new int[1];
+                String rawParams = readParens(src, pOpen, pEnd);
+                int cur = skipWsAndComments(src, pEnd[0]);
+                if (cur < len && src.startsWith("throws", cur) && (cur + 6 >= len || Character.isWhitespace(src.charAt(cur + 6)))) {
+                    while (cur < len && src.charAt(cur) != '{') cur++;
+                }
+                if (cur < len && src.charAt(cur) == '{') {
+                    int bEnd = findMatchingBrace(src, cur);
+                    if (bEnd < 0) throw new CompileError("Unclosed method block for " + name, file, line, 1);
+                    String body = src.substring(cur + 1, bEnd);
+                    List<Param> params = parseParams(rawParams);
+
+                    if (Character.isUpperCase(name.charAt(0))) {
+                        CompDef cd = analyzeComponent(name, params, body, line, pendingRoute, pendingAuth, pendingRate, jsx);
+                        components.add(cd);
+                    } else {
+                        functions.add(new FnDef(retType, name, params, body, line, pendingRoute, pendingAuth, pendingRate));
+                    }
+                    pendingRoute = null;
+                    pendingAuth = null;
+                    pendingRate = null;
+                    pos = bEnd + 1;
+                    continue;
+                }
+            }
+
+            pendingRoute = null;
+            pendingAuth = null;
+            pendingRate = null;
+            int[] end = new int[1];
+            String stmt = readStatement(src, pos, end).trim();
+            if (!stmt.isEmpty()) fields.add(stmt);
+            pos = end[0] > pos ? end[0] : pos + 1;
+        }
+
+        Map<String, FnDef> fnByName = new HashMap<>();
+        for (FnDef fn : functions) fnByName.put(fn.name, fn);
+        for (CompDef c : components) markServerCalls(c, fnByName, jsx);
+
+        return new Analysis(file, raw, src, jsx, imports, fields, components, functions);
+    }
+
+    private CompDef analyzeComponent(String name, List<Param> params, String body, int line,
+                                     RouteAnn route, AuthAnn auth, RateLimitAnn rate, List<JsxNode> jsx) {
+        List<String> stmts = splitTopStatements(body);
+        CompDef cd = new CompDef(name, params, body, stmts, line, route, auth, rate);
+        Set<String> reactive = new HashSet<>();
+
+        Pattern pVar = Pattern.compile("\\A(?:var|[A-Za-z_][A-Za-z0-9_.<>?,\\[\\]\\s]*?)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+)\\z", Pattern.DOTALL);
+        Pattern pPage = Pattern.compile("\\APage\\.(title|head|redirect)\\s*\\((.*)\\)\\z", Pattern.DOTALL);
+
+        for (String rawStmt : stmts) {
+            String s = rawStmt.trim();
+            if (s.endsWith(";")) s = s.substring(0, s.length() - 1).trim();
+            if (s.isEmpty() || s.startsWith("return ") || s.startsWith("return(")) continue;
+
+            Matcher pm = pPage.matcher(s);
+            if (pm.matches()) {
+                String kind = pm.group(1);
+                String expr = pm.group(2).trim();
+                if (readsAny(expr, reactive) || expr.contains("Page.path")) {
+                    cd.pageBindings.add(new PageBinding(kind, expr));
+                }
+                continue;
+            }
+
+            Matcher vm = pVar.matcher(s);
+            if (!vm.matches()) continue;
+            String vName = vm.group(1);
+            String rhs = vm.group(2).trim();
+
+            if (rhs.matches("\\Astate\\s*\\(.*\\)\\z") && rhs.startsWith("state")) {
+                String inner = extractCallArgs(rhs);
+                cd.stateVars.add(new StateVar(vName, inner.isEmpty() ? "null" : inner));
+                reactive.add(vName);
+            } else if (rhs.startsWith("context") && rhs.matches("\\Acontext\\s*\\(.*\\)\\z")) {
+                List<String> args = splitArgs(extractCallArgs(rhs));
+                if (args.isEmpty()) throw new CompileError("context() requires a key", file, line, 1);
+                cd.contextVars.add(new ContextVar(vName, args.get(0), args.size() > 1 ? args.get(1) : "null"));
+                reactive.add(vName);
+            } else if (rhs.startsWith("live") && rhs.matches("\\Alive\\s*\\(.*\\)\\z")) {
+                List<String> args = splitArgs(extractCallArgs(rhs));
+                if (args.isEmpty()) throw new CompileError("live() requires at least 1 argument", file, line, 1);
+                if (args.size() >= 2) cd.liveVars.add(new LiveVar(vName, args.get(0), args.get(1)));
+                else cd.liveVars.add(new LiveVar(vName, null, args.get(0)));
+                reactive.add(vName);
+            } else if (rhs.startsWith("call") && rhs.matches("\\Acall\\s*\\(.*\\)\\z")) {
+                List<String> args = splitArgs(extractCallArgs(rhs));
+                if (args.isEmpty()) throw new CompileError("call() requires a URL or callback", file, line, 1);
+                String target = args.get(0);
+                Map<String, String> opts = new LinkedHashMap<>();
+                if (args.size() >= 2) {
+                    String optArg = args.get(1).trim();
+                    if (optArg.startsWith("Map.of") || optArg.startsWith("mapOf") || optArg.startsWith("Java8.mapOf")) {
+                        List<String> kv = splitArgs(extractCallArgs(optArg));
+                        for (int k = 0; k + 1 < kv.size(); k += 2) {
+                            opts.put(unquote(kv.get(k)), kv.get(k + 1));
+                        }
+                    }
+                }
+                boolean isCb = target.contains("->");
+                cd.callSpecs.add(new CallSpec(vName, target, opts, isCb));
+                reactive.add(vName);
+            } else if (readsAny(rhs, reactive) || rhs.contains("Page.path")) {
+                cd.derivedVars.add(new DerivedVar(vName, rhs));
+                reactive.add(vName);
+            }
+        }
+
+        cd.usesPagePath = body.contains("Page.path");
+        cd.usesNav = cd.usesPagePath || body.contains("navigate(");
+        boolean hasEvents = bodyHasEvents(body, jsx);
+        cd.isInteractive = !cd.stateVars.isEmpty() || !cd.contextVars.isEmpty() || !cd.liveVars.isEmpty()
+            || !cd.callSpecs.isEmpty() || !cd.pageBindings.isEmpty() || hasEvents || cd.usesPagePath;
+        return cd;
+    }
+
+    private boolean bodyHasEvents(String code, List<JsxNode> jsx) {
+        Matcher m = JSX_REF.matcher(code);
+        while (m.find()) {
+            if (jsxHasEvents(jsx.get(Integer.parseInt(m.group(1))), jsx)) return true;
+        }
+        return false;
+    }
+
+    private boolean jsxHasEvents(JsxNode node, List<JsxNode> jsx) {
+        if (node instanceof Element) {
+            Element el = (Element) node;
+            for (Attr a : el.attrs()) if (a.name().matches("on[A-Z].*")) return true;
+            for (JsxNode c : el.children()) if (jsxHasEvents(c, jsx)) return true;
+        } else if (node instanceof Component) {
+            Component cp = (Component) node;
+            for (Attr a : cp.attrs()) if (a.name().matches("on[A-Z].*")) return true;
+            for (JsxNode c : cp.children()) if (jsxHasEvents(c, jsx)) return true;
+        } else if (node instanceof Fragment) {
+            Fragment fr = (Fragment) node;
+            for (JsxNode c : fr.children()) if (jsxHasEvents(c, jsx)) return true;
+        } else if (node instanceof Expr) {
+            Expr ex = (Expr) node;
+            return bodyHasEvents(ex.code(), jsx);
+        }
+        return false;
+    }
+
+    private void markServerCalls(CompDef comp, Map<String, FnDef> fnByName, List<JsxNode> jsx) {
+        for (LiveVar lv : comp.liveVars) scanServerCalls(lv.initCode(), comp, fnByName);
+        for (CallSpec cs : comp.callSpecs) if (cs.isCallback()) scanServerCalls(cs.targetCode(), comp, fnByName);
+        Matcher m = JSX_REF.matcher(comp.body);
+        while (m.find()) walkJsxServerCalls(jsx.get(Integer.parseInt(m.group(1))), comp, fnByName, jsx);
+    }
+
+    private void walkJsxServerCalls(JsxNode node, CompDef comp, Map<String, FnDef> fnByName, List<JsxNode> jsx) {
+        if (node instanceof Element) {
+            Element el = (Element) node;
+            for (Attr a : el.attrs()) if (a.name().matches("on[A-Z].*") && a.kind().equals("expr")) scanServerCalls(a.value(), comp, fnByName);
+            for (JsxNode c : el.children()) walkJsxServerCalls(c, comp, fnByName, jsx);
+        } else if (node instanceof Component) {
+            Component cp = (Component) node;
+            for (Attr a : cp.attrs()) if (a.name().matches("on[A-Z].*") && a.kind().equals("expr")) scanServerCalls(a.value(), comp, fnByName);
+            for (JsxNode c : cp.children()) walkJsxServerCalls(c, comp, fnByName, jsx);
+        } else if (node instanceof Fragment) {
+            Fragment fr = (Fragment) node;
+            for (JsxNode c : fr.children()) walkJsxServerCalls(c, comp, fnByName, jsx);
+        } else if (node instanceof Expr) {
+            Expr ex = (Expr) node;
+            Matcher m = JSX_REF.matcher(ex.code());
+            while (m.find()) walkJsxServerCalls(jsx.get(Integer.parseInt(m.group(1))), comp, fnByName, jsx);
+        }
+    }
+
+    private void scanServerCalls(String code, CompDef comp, Map<String, FnDef> fnByName) {
+        Matcher m = CALL_RE.matcher(code);
+        while (m.find()) {
+            FnDef fn = fnByName.get(m.group(1));
+            if (fn != null) {
+                fn.calledFromHandlers = true;
+                comp.usesServer = true;
+            }
+        }
+    }
+
+    private static RouteAnn parseRouteAnn(String inner) {
+        List<String> parts = splitArgs(inner);
+        String path = "/";
+        List<String> methods = new ArrayList<>(Java8.listOf("GET"));
+        for (String p : parts) {
+            String t = p.trim();
+            if (t.startsWith("\"")) {
+                path = unquote(t);
+            } else if (t.startsWith("value") || t.startsWith("path")) {
+                path = unquote(t.substring(t.indexOf('=') + 1));
+            } else if (t.startsWith("methods")) {
+                String v = t.substring(t.indexOf('=') + 1).trim();
+                if (v.startsWith("{") && v.endsWith("}")) v = v.substring(1, v.length() - 1);
+                methods = new ArrayList<>();
+                for (String mp : splitArgs(v)) methods.add(unquote(mp).toUpperCase(Locale.ROOT));
+            }
+        }
+        return new RouteAnn(path, methods);
+    }
+
+    private static AuthAnn parseAuthAnn(String inner) {
+        String a = inner.trim().isEmpty() ? null : unquote(inner);
+        return new AuthAnn(a);
+    }
+
+    private static RateLimitAnn parseRateAnn(String inner) {
+        int max = 60, per = 60;
+        for (String p : splitArgs(inner)) {
+            String t = p.trim();
+            if (t.startsWith("max")) max = Integer.parseInt(t.substring(t.indexOf('=') + 1).trim());
+            else if (t.startsWith("per") || t.startsWith("window")) per = Integer.parseInt(t.substring(t.indexOf('=') + 1).trim());
+        }
+        return new RateLimitAnn(max, per);
+    }
+
+    private static List<Param> parseParams(String raw) {
+        List<Param> out = new ArrayList<>();
+        if (Java8.isBlank(raw)) return out;
+        for (String part : splitArgs(raw)) {
+            String p = part.trim();
+            String defExpr = null;
+            int eq = findTopLevelChar(p, '=');
+            if (eq >= 0) {
+                defExpr = p.substring(eq + 1).trim();
+                p = p.substring(0, eq).trim();
+            }
+            int lastSp = p.lastIndexOf(' ');
+            if (lastSp > 0) {
+                String type = p.substring(0, lastSp).trim();
+                String name = p.substring(lastSp + 1).trim();
+                out.add(new Param(type, name, defExpr));
+            } else if (!p.isEmpty()) {
+                out.add(new Param("Object", p, defExpr));
+            }
+        }
+        return out;
+    }
+
+    public static boolean readsAny(String expr, Set<String> names) {
+        if (names.isEmpty() || expr == null) return false;
+        Matcher m = IDENT_RE.matcher(expr);
+        while (m.find()) {
+            if (names.contains(m.group(1))) return true;
+        }
+        return false;
+    }
+
+    public static String extractCallArgs(String callExpr) {
+        int open = callExpr.indexOf('(');
+        if (open < 0) return "";
+        int[] end = new int[1];
+        return readParens(callExpr, open, end).trim();
+    }
+
+    public static String unquote(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        if (t.length() >= 2 && ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("'") && t.endsWith("'")))) {
+            return t.substring(1, t.length() - 1);
+        }
+        return t;
+    }
+
+    public static int skipWsAndComments(String s, int pos) {
+        int len = s.length();
+        while (pos < len) {
+            char c = s.charAt(pos);
+            if (Character.isWhitespace(c)) { pos++; continue; }
+            if (c == '/' && pos + 1 < len && s.charAt(pos + 1) == '/') {
+                while (pos < len && s.charAt(pos) != '\n') pos++;
+                continue;
+            }
+            if (c == '/' && pos + 1 < len && s.charAt(pos + 1) == '*') {
+                pos += 2;
+                while (pos + 1 < len && !(s.charAt(pos) == '*' && s.charAt(pos + 1) == '/')) pos++;
+                pos = Math.min(len, pos + 2);
+                continue;
+            }
+            break;
+        }
+        return pos;
+    }
+
+    public static int findMatchingBrace(String s, int openPos) {
+        return findMatchingDelim(s, openPos, '{', '}');
+    }
+
+    public static String readParens(String s, int openPos, int[] nextOut) {
+        int close = findMatchingDelim(s, openPos, '(', ')');
+        if (close < 0) { nextOut[0] = s.length(); return s.substring(openPos + 1); }
+        nextOut[0] = close + 1;
+        return s.substring(openPos + 1, close);
+    }
+
+    public static int findMatchingDelim(String s, int openPos, char open, char close) {
+        int depth = 0, len = s.length(), i = openPos;
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c == '/' && i + 1 < len && s.charAt(i + 1) == '/') {
+                while (i < len && s.charAt(i) != '\n') i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < len && s.charAt(i + 1) == '*') {
+                i += 2;
+                while (i + 1 < len && !(s.charAt(i) == '*' && s.charAt(i + 1) == '/')) i++;
+                i += 2;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                i++;
+                while (i < len) {
+                    char cc = s.charAt(i++);
+                    if (cc == '\\' && i < len) { i++; continue; }
+                    if (cc == c) break;
+                }
+                continue;
+            }
+            if (c == open) depth++;
+            else if (c == close) {
+                depth--;
+                if (depth == 0) return i;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    public static List<String> splitTopStatements(String body) {
+        List<String> out = new ArrayList<>();
+        int pos = 0, len = body.length();
+        while (pos < len) {
+            pos = skipWsAndComments(body, pos);
+            if (pos >= len) break;
+            int[] end = new int[1];
+            String stmt = readStatement(body, pos, end).trim();
+            if (!stmt.isEmpty()) out.add(stmt);
+            pos = end[0] > pos ? end[0] : pos + 1;
+        }
+        return out;
+    }
+
+    public static String readStatement(String s, int start, int[] nextOut) {
+        int pd = 0, bd = 0, sd = 0, len = s.length(), i = start;
+        boolean sawBlock = false;
+        while (i < len) {
+            char c = s.charAt(i);
+            if (c == '/' && i + 1 < len && s.charAt(i + 1) == '/') {
+                while (i < len && s.charAt(i) != '\n') i++;
+                continue;
+            }
+            if (c == '/' && i + 1 < len && s.charAt(i + 1) == '*') {
+                i += 2;
+                while (i + 1 < len && !(s.charAt(i) == '*' && s.charAt(i + 1) == '/')) i++;
+                i += 2;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                i++;
+                while (i < len) {
+                    char cc = s.charAt(i++);
+                    if (cc == '\\' && i < len) { i++; continue; }
+                    if (cc == c) break;
+                }
+                continue;
+            }
+            if (c == '(') pd++;
+            else if (c == ')') pd = Math.max(0, pd - 1);
+            else if (c == '[') sd++;
+            else if (c == ']') sd = Math.max(0, sd - 1);
+            else if (c == '{') { bd++; sawBlock = true; }
+            else if (c == '}') {
+                bd = Math.max(0, bd - 1);
+                if (bd == 0 && pd == 0 && sd == 0 && sawBlock) {
+                    String prefix = s.substring(start, i + 1).trim();
+                    if (prefix.startsWith("if") || prefix.startsWith("try") || prefix.startsWith("for") || prefix.startsWith("while")) {
+                        int nxt = skipWsAndComments(s, i + 1);
+                        if (nxt < len && (s.startsWith("else", nxt) || s.startsWith("catch", nxt) || s.startsWith("finally", nxt))) {
+                            i++;
+                            continue;
+                        }
+                        nextOut[0] = i + 1;
+                        return s.substring(start, i + 1);
+                    }
+                }
+            } else if (c == ';' && pd == 0 && bd == 0 && sd == 0) {
+                nextOut[0] = i + 1;
+                return s.substring(start, i + 1);
+            }
+            i++;
+        }
+        nextOut[0] = len;
+        return s.substring(start);
+    }
+
+    public static List<String> splitArgs(String raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null || Java8.isBlank(raw)) return out;
+        int pd = 0, bd = 0, sd = 0, ad = 0, len = raw.length(), start = 0;
+        for (int i = 0; i < len; i++) {
+            char c = raw.charAt(i);
+            if (c == '"' || c == '\'') {
+                i++;
+                while (i < len) {
+                    char cc = raw.charAt(i);
+                    if (cc == '\\') { i += 2; continue; }
+                    if (cc == c) break;
+                    i++;
+                }
+                continue;
+            }
+            if (c == '(') pd++;
+            else if (c == ')') pd = Math.max(0, pd - 1);
+            else if (c == '{') bd++;
+            else if (c == '}') bd = Math.max(0, bd - 1);
+            else if (c == '[') sd++;
+            else if (c == ']') sd = Math.max(0, sd - 1);
+            else if (c == '<') ad++;
+            else if (c == '>') ad = Math.max(0, ad - 1);
+            else if (c == ',' && pd == 0 && bd == 0 && sd == 0 && ad == 0) {
+                String seg = raw.substring(start, i).trim();
+                if (!seg.isEmpty()) out.add(seg);
+                start = i + 1;
+            }
+        }
+        String tail = raw.substring(start).trim();
+        if (!tail.isEmpty()) out.add(tail);
+        return out;
+    }
+
+    private static int findTopLevelChar(String s, char target) {
+        int pd = 0, bd = 0, sd = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"' || c == '\'') {
+                i++;
+                while (i < s.length() && s.charAt(i) != c) {
+                    if (s.charAt(i) == '\\') i++;
+                    i++;
+                }
+                continue;
+            }
+            if (c == '(') pd++;
+            else if (c == ')') pd--;
+            else if (c == '{') bd++;
+            else if (c == '}') bd--;
+            else if (c == '[') sd++;
+            else if (c == ']') sd--;
+            else if (c == target && pd == 0 && bd == 0 && sd == 0) return i;
+        }
+        return -1;
+    }
+
+    private static int lineAt(String s, int pos) {
+        int l = 1;
+        for (int i = 0; i < pos && i < s.length(); i++) if (s.charAt(i) == '\n') l++;
+        return l;
+    }
+}
