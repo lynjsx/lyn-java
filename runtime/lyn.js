@@ -106,6 +106,40 @@
     return value;
   }
 
+  // srcset / imagesrcset: a comma-separated list of "url [descriptor]"; every URL must pass safeUrl
+  const SRCSET_ATTRS = new Set(['srcset', 'imagesrcset']);
+  function safeSrcset(value) {
+    const str = String(value);
+    for (const candidate of str.split(',')) {
+      const url = candidate.trim().split(/[\u0009\u000a\u000c\u000d\u0020]+/)[0] || '';
+      if (url && safeUrl(url) === BLOCKED_URL) return '';
+    }
+    return str;
+  }
+
+  // Keys that would reach an object's prototype when written with obj[key] = v
+  const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+  // obj[key] = v as an own data property, never a prototype write ("__proto__" from data stays a plain key)
+  function setOwn(obj, key, v) {
+    if (PROTO_KEYS.has(String(key))) {
+      Object.defineProperty(obj, key, { value: v, writable: true, enumerable: true, configurable: true });
+    } else {
+      obj[key] = v;
+    }
+    return obj;
+  }
+  // obj[key], own properties only for the prototype keys (so obj.__proto__ is never Object.prototype)
+  function getOwn(obj, key) {
+    if (PROTO_KEYS.has(String(key))) return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+    return obj[key];
+  }
+  // Object.assign({}, src) that copies a "__proto__" key as data instead of replacing the copy's prototype
+  function copyOwn(src) {
+    const out = {};
+    if (src && typeof src === 'object') for (const k of Object.keys(src)) setOwn(out, k, src[k]);
+    return out;
+  }
+
   // trusted: the value was written literally in the component source (static template), not computed from data
   function applyAttr(el, name, val, trusted) {
     const attrName = name === 'className' ? 'class' : (name === 'htmlFor' ? 'for' : name);
@@ -193,7 +227,7 @@
       el.setAttribute(attrName, '');
     } else {
       const str = php.strval(val);
-      el.setAttribute(attrName, URL_ATTRS.has(lower) ? safeUrl(str) : str);
+      el.setAttribute(attrName, URL_ATTRS.has(lower) ? safeUrl(str) : (SRCSET_ATTRS.has(lower) ? safeSrcset(str) : str));
     }
   }
 
@@ -454,9 +488,9 @@
     add(a, b) {
       if (typeof a === 'number' && typeof b === 'number') return a + b;
       if (isArrayLike(a) && isArrayLike(b)) {
-        const out = Array.isArray(a) && Array.isArray(b) ? a.slice() : Object.assign({}, a);
+        const out = Array.isArray(a) && Array.isArray(b) ? a.slice() : copyOwn(a);
         for (const [k, v] of entriesOf(b)) {
-          if (!(k in out)) out[k] = v;
+          if (!Object.prototype.hasOwnProperty.call(out, k)) setOwn(out, k, v);
         }
         return out;
       }
@@ -572,7 +606,7 @@
       if (isPlainObject(arr)) {
         const ints = Object.keys(arr).filter((k) => /^(0|-?[1-9]\d*)$/.test(k)).map(Number);
         const next = ints.length ? Math.max(...ints) + 1 : 0;
-        return Object.assign({}, arr, { [next]: value });
+        return setOwn(copyOwn(arr), next, value);
       }
       throw new TypeError('Cannot use [] on a value of type ' + typeName(arr));
     },
@@ -586,7 +620,7 @@
         // PHP's keys: true is 1, false is 0, null is ''
         const key = keys[i] === true ? 1 : keys[i] === false ? 0 : (keys[i] === null || keys[i] === undefined ? '' : keys[i]);
         const last = i === keys.length - 1;
-        const cur = obj[key];
+        const cur = getOwn(obj, key); // never Object.prototype through a "__proto__" key from data
         if (last && onlyIfNull && cur !== null && cur !== undefined) return obj;
         const v = last ? value : set(cur, i + 1);
         if (Array.isArray(obj)) {
@@ -595,12 +629,9 @@
             obj[k] = v;
             return obj;
           }
-          const map = Object.assign({}, obj);
-          map[key] = v;
-          return map;
+          return setOwn(copyOwn(obj), key, v);
         }
-        obj[key] = v;
-        return obj;
+        return setOwn(obj, key, v);
       };
       return set(root, 0);
     },
@@ -708,7 +739,7 @@
       if (proxy) return proxy;
       proxy = new Proxy(obj, {
         get(t, key) {
-          const value = t[key];
+          const value = key === '__proto__' ? getOwn(t, key) : t[key];
           if (value === null || typeof value !== 'object') return value;
           if (Array.isArray(value) && typeof key === 'string') parents.set(value, { obj: t, key });
           parentOf.set(value, t);
@@ -717,8 +748,7 @@
         set(t, key, value) {
           const rawValue = typeof value === 'object' && value !== null ? (raws.get(value) || value) : value;
           if (Array.isArray(t) && typeof key === 'string' && key !== 'length' && !INDEX.test(key)) {
-            const map = Object.assign({}, t);
-            map[key] = rawValue;
+            const map = setOwn(copyOwn(t), key, rawValue);
             const parent = parents.get(t);
             if (parent) {
               parent.obj[parent.key] = map;
@@ -731,8 +761,8 @@
               return true;
             }
           }
-          if (t[key] === rawValue && key !== 'length') return true;
-          t[key] = rawValue;
+          if (getOwn(t, key) === rawValue && key !== 'length') return true;
+          if (typeof key === 'string' && PROTO_KEYS.has(key)) setOwn(t, key, rawValue); else t[key] = rawValue;
           stamp(t, proxies);
           onChange();
           return true;
@@ -785,7 +815,7 @@
       }
     }
 
-    const props = Object.assign({}, initial.props || {});
+    const props = copyOwn(initial.props || {});
     // Results of server functions its markup calls, as the server rendered them (see the server module)
     if (initial.calls) {
       const server = need('server', compName);
@@ -800,7 +830,7 @@
         update();
       });
     };
-    const target = Object.assign({}, initial.state || {});
+    const target = copyOwn(initial.state || {});
     const shared = def.context ? need('context', compName) : null;
     if (shared) shared.bind(target, def.context, rootEl, schedule);
     const state = reactive(target, schedule);
@@ -946,7 +976,7 @@
               const dest = php.strval(val);
               if (slot.last !== dest) {
                 slot.last = dest;
-                lyn.navigate(dest, { replace: true });
+                lyn.navigate(dest, { replace: true, sameOrigin: true });
               }
             } else {
               slot.last = undefined;
@@ -1075,6 +1105,11 @@
       // Only web URLs: javascript:/data:/vbscript: would run script in this page (Page.redirect of user data)
       if (url.protocol !== 'http:' && url.protocol !== 'https:') {
         report(new Error('refused to navigate to a ' + url.protocol + ' URL'), null, 'navigate');
+        return;
+      }
+      // Page.redirect stays on this site (Page.redirectExternal leaves it)
+      if (opts.sameOrigin && url.origin !== here.origin) {
+        report(new Error('refused to redirect to another origin: ' + url.origin), null, 'navigate');
         return;
       }
       if (opts.shallow && !opts.reload && url.origin === here.origin && global.history) {

@@ -52,6 +52,8 @@ public final class AdminPanel {
     public static final String HEADER = "X-Lyn-Admin";
     public static final String HOSTS_ENV = "LYN_ADMIN_HOSTS";
     public static final String SESSION_COOKIE = "lyn_admin_session";
+    /** Token purpose of the admin cookie: an app session token (or any other) is not an admin sign-in. */
+    public static final String TOKEN_PURPOSE = "admin";
 
     private static final long SESSION_TTL_SECONDS = 8L * 3600L;
     private static final int LOGIN_RATE_MAX = 10;
@@ -227,7 +229,7 @@ public final class AdminPanel {
         String token = m.group(1).trim();
         if (token.isEmpty()) return null;
         try {
-            Map<String, Object> decoded = LynAuth.decodeSession(token);
+            Map<String, Object> decoded = LynAuth.verifyToken(TOKEN_PURPOSE, token);
             if (decoded == null) return null;
             return normalizeUser(decoded);
         } catch (RuntimeException e) {
@@ -950,7 +952,7 @@ public final class AdminPanel {
                     return project.serverRegistry().invokeNamed(
                         af.name(), af.instance(), af.method(), af.params(),
                         af.auth(), af.permissions(), af.rateLimit(),
-                        args, rawUser, req.remoteAddr, req
+                        args, rawUser, req.clientIp(), req
                     );
                 }
                 if (target.rpc != null) {
@@ -958,7 +960,7 @@ public final class AdminPanel {
                     return project.serverRegistry().invokeNamed(
                         e.name(), e.target(), e.method(), e.params(),
                         e.auth(), e.permissions(), e.rateLimit(),
-                        args, rawUser, req.remoteAddr, req
+                        args, rawUser, req.clientIp(), req
                     );
                 }
                 if (target.endpoint != null) {
@@ -966,7 +968,7 @@ public final class AdminPanel {
                     return project.serverRegistry().invokeNamed(
                         ep.name(), ep.instance(), ep.method(), ep.fnParams(),
                         ep.auth(), ep.permissions(), ep.rateLimit(),
-                        args, rawUser, req.remoteAddr, req
+                        args, rawUser, req.clientIp(), req
                     );
                 }
                 throw new HttpError("No handler bound for " + id, 500);
@@ -1014,9 +1016,15 @@ public final class AdminPanel {
             ), he.status);
         } catch (Throwable err) {
             double ms = Math.round(((System.nanoTime() - t0) / 1_000_000.0) * 100.0) / 100.0;
-            String msg = (allowLoopbackDev || project.config().dev)
+            boolean showDetail = project.config().dev && !LynConfig.isProductionEnv();
+            String msg = showDetail
                 ? (err.getMessage() != null ? err.getMessage() : err.toString())
                 : "Internal Server Error";
+            if (!showDetail) {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                err.printStackTrace(new java.io.PrintWriter(sw));
+                System.err.println("[lyn] admin action " + LynResponse.sanitizeHeaderValue(id) + " failed\n" + sw);
+            }
             return LynResponse.json(Java8.linkedMap(
                 "ok", false,
                 "status", 500,
@@ -1277,7 +1285,7 @@ public final class AdminPanel {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "POST"));
         }
 
-        String bucket = "lyn_admin_login:" + req.remoteAddr;
+        String bucket = "lyn_admin_login:" + req.clientIp();
         long retrySec = checkLoginRateLimit(bucket);
         if (retrySec > 0) {
             return LynResponse.json(
@@ -1339,6 +1347,7 @@ public final class AdminPanel {
                 LynAuth.verifyPassword(password, getDummyHash());
             } else if (LynAuth.verifyPassword(password, (String) row.get(pwCol))) {
                 user = normalizeUser(row);
+                rehashIfNeeded(table, row, pwCol, password);
             }
         } else if (!LynAuth.registeredUsersRaw().isEmpty()) {
             String pwCol = LynAuth.passwordColumn();
@@ -1417,9 +1426,26 @@ public final class AdminPanel {
         return LynResponse.json(Java8.linkedMap("ok", true, "user", user), 200, Java8.mapOf("Set-Cookie", cookie));
     }
 
+    /** Upgrades a stored hash made with older parameters (fewer PBKDF2 iterations) after a successful sign-in. */
+    private static void rehashIfNeeded(String table, Map<String, Object> row, String pwCol, String password) {
+        try {
+            Object id = row.get(LynAuth.idColumn());
+            if (id == null || !LynAuth.needsRehash((String) row.get(pwCol))) return;
+            LynDb.table(table).where(LynAuth.idColumn(), id).update(Java8.linkedMap(pwCol, LynAuth.hashPassword(password)));
+        } catch (RuntimeException e) {
+            System.err.println("[lyn] admin: could not upgrade the password hash: " + e.getMessage());
+        }
+    }
+
     private LynResponse apiLogout(LynRequest req) {
         if (!"POST".equals(req.method)) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "POST"));
+        }
+        // Server-side: the token stops working even if a copy of the cookie survives
+        String cookieHdr = req.header("cookie");
+        if (cookieHdr != null) {
+            Matcher m = COOKIE_RE.matcher(cookieHdr);
+            if (m.find()) LynAuth.revokeToken(m.group(1).trim());
         }
         LynAuth.logout();
         Permissions.clearCache();
@@ -1458,17 +1484,28 @@ public final class AdminPanel {
             payload.put("role", user.get("role"));
         }
         payload.put("_admin", true);
-        String token = LynAuth.encodeSession(payload, SESSION_TTL_SECONDS);
+        String token = LynAuth.signToken(TOKEN_PURPOSE, payload, SESSION_TTL_SECONDS);
         return LynAuth.sessionCookie(SESSION_COOKIE, token, SESSION_TTL_SECONDS, isHttpsRequest(req));
     }
 
+    /** Secure cookies over HTTPS and always in production (a proxy that doesn't say https can't drop the flag). */
     private static boolean isHttpsRequest(LynRequest req) {
+        if (req.secure || LynConfig.isProductionEnv()) return true;
         String proto = req.header("x-forwarded-proto");
         return proto != null && proto.trim().equalsIgnoreCase("https");
     }
 
     private static long checkLoginRateLimit(String bucket) {
         long now = System.currentTimeMillis();
+        if (LOGIN_ATTEMPTS.size() > 10_000) {
+            // Bounded memory: drop buckets whose attempts have all left the window
+            LOGIN_ATTEMPTS.entrySet().removeIf(e -> {
+                synchronized (e.getValue()) {
+                    Long last = e.getValue().peekLast();
+                    return last == null || last < now - LOGIN_RATE_WINDOW_MS;
+                }
+            });
+        }
         Deque<Long> q = LOGIN_ATTEMPTS.computeIfAbsent(bucket, k -> new ArrayDeque<Long>());
         synchronized (q) {
             while (!q.isEmpty() && q.peekFirst() < now - LOGIN_RATE_WINDOW_MS) q.pollFirst();
@@ -1487,7 +1524,8 @@ public final class AdminPanel {
         if (h == null) {
             synchronized (AdminPanel.class) {
                 if (dummyHash == null) {
-                    dummyHash = LynAuth.hashPassword("lyn-admin-timing-guard-" + System.nanoTime(), 10_000);
+                    // Same cost as a real hash, so an unknown account takes as long as a wrong password
+                    dummyHash = LynAuth.hashPassword("lyn-admin-timing-guard-" + System.nanoTime());
                 }
                 h = dummyHash;
             }

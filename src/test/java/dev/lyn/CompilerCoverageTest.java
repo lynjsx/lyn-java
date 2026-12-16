@@ -274,7 +274,7 @@ public final class CompilerCoverageTest {
         ok(js.contains("location.pathname"), "Page.path() emitted");
         ok(js.contains("document.title ="), "Page.title emitted");
         ok(js.contains("__lyn.head("), "Page.head emitted");
-        ok(js.contains("__lyn.navigate(\"/go\", { replace: true })"), "Page.redirect emitted");
+        ok(js.contains("__lyn.navigate(\"/go\", { replace: true, sameOrigin: true })"), "Page.redirect emitted (same-origin only)");
         ok(js.contains("__pe.jv.size(") && js.contains("__pe.jv.isEmpty(") && js.contains("__pe.jv.get(") && js.contains("__pe.jv.eq("), "collection/equals methods emitted");
         ok(js.contains("__pe.frag("), "Fragment vnode emitted");
         ok(js.contains("__pe.comp(\"Widget\""), "Component vnode with children & attrs emitted");

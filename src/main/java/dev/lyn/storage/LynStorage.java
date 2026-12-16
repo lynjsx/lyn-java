@@ -212,9 +212,18 @@ public final class LynStorage {
         }
 
         private static String encodeKey(String key) {
+            if (key == null) throw new IllegalArgumentException("Storage key is required");
             String[] segs = key.replaceAll("^/+", "").split("/");
             List<String> enc = new ArrayList<>(segs.length);
-            for (String seg : segs) enc.add(uriEncode(seg));
+            for (String seg : segs) {
+                // "." / ".." would be resolved by the endpoint (another prefix, or another bucket on path-style
+                // endpoints); control characters have no business in a key
+                if (seg.equals(".") || seg.equals("..")) throw new IllegalArgumentException("Path traversal not allowed in storage key");
+                for (int i = 0; i < seg.length(); i++) {
+                    if (seg.charAt(i) < 0x20 || seg.charAt(i) == 0x7f) throw new IllegalArgumentException("Control character in storage key");
+                }
+                enc.add(uriEncode(seg));
+            }
             return String.join("/", enc);
         }
 

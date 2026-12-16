@@ -100,6 +100,17 @@ public abstract class LynBase {
         return url;
     }
 
+    /** srcset / imagesrcset: every candidate URL must pass {@link #sanitizeUrl}, or the attribute is emptied. */
+    public static String sanitizeSrcset(String srcset) {
+        if (srcset == null) return null;
+        for (String candidate : srcset.split(",")) {
+            String[] parts = candidate.trim().split("[\\t\\n\\f\\r ]+");
+            String url = parts.length > 0 ? parts[0] : "";
+            if (!url.isEmpty() && BLOCKED_URL.equals(sanitizeUrl(url))) return "";
+        }
+        return srcset;
+    }
+
     protected static String _renderAttr(String name, Object val) {
         // key identifies list items to the browser's diff (runtime/blocks.js), which never writes it to the DOM either
         // permission is a framework RBAC visibility guard and must never leak into rendered DOM HTML
@@ -127,6 +138,9 @@ public abstract class LynBase {
         }
         if (URL_ATTRS.contains(attr.toLowerCase(Locale.ROOT))) {
             return " " + attr + "=\"" + _attrEsc(sanitizeUrl(String.valueOf(val))) + "\"";
+        }
+        if (lowerName.equals("srcset") || lowerName.equals("imagesrcset")) {
+            return " " + attr + "=\"" + _attrEsc(sanitizeSrcset(String.valueOf(val))) + "\"";
         }
         return " " + attr + "=\"" + _attrEsc(val) + "\"";
     }
@@ -477,6 +491,14 @@ public abstract class LynBase {
         return dev.lyn.Permissions.allowed(permission, user);
     }
 
+    private static final Set<String> NUMERIC_RULES = Java8.setOf("int", "integer", "numeric");
+    private static final Set<String> FLAG_RULES = Java8.setOf("required", "nullable", "string", "email", "int", "integer", "numeric");
+
+    /**
+     * Validates {@code data} against Laravel-style rules: required, nullable, string, email, int/integer, numeric,
+     * min:N, max:N, in:a,b. With a numeric rule (or a numeric value), min/max compare the number; otherwise the
+     * length. An unknown rule is a programming error (IllegalArgumentException), never a silent pass.
+     */
     protected static Map<String, Object> validate(Map<String, Object> data, Map<String, String> rules) {
         Map<String, Object> errors = new LinkedHashMap<>();
         Map<String, Object> clean = new LinkedHashMap<>();
@@ -487,23 +509,49 @@ public abstract class LynBase {
             Object val = input.get(field);
             String sVal = val == null ? "" : String.valueOf(val);
             boolean present = val != null && !Java8.isBlank(sVal);
+            String[] checks = entry.getValue() == null ? new String[0] : entry.getValue().split("\\|");
+            boolean numeric = val instanceof Number;
+            for (String raw : checks) {
+                String chk = raw.trim();
+                if (chk.isEmpty()) continue;
+                if (NUMERIC_RULES.contains(chk)) numeric = true;
+                else if (!FLAG_RULES.contains(chk) && !chk.startsWith("min:") && !chk.startsWith("max:") && !chk.startsWith("in:")) {
+                    throw new IllegalArgumentException("Unknown validation rule '" + chk + "' for " + field);
+                }
+            }
 
-            for (String chk : entry.getValue().split("\\|")) {
+            for (String raw : checks) {
+                String chk = raw.trim();
                 if ("required".equals(chk) && !present) {
                     errors.put(field, field + " is required");
                     break;
                 }
                 if (!present) continue;
-                if (chk.startsWith("min:")) {
-                    int n = Integer.parseInt(chk.substring(4));
-                    if (sVal.length() < n) { errors.put(field, field + " must be at least " + n + " characters"); break; }
-                } else if (chk.startsWith("max:")) {
-                    int n = Integer.parseInt(chk.substring(4));
-                    if (sVal.length() > n) { errors.put(field, field + " must be at most " + n + " characters"); break; }
+                if (chk.startsWith("min:") || chk.startsWith("max:")) {
+                    boolean isMin = chk.startsWith("min:");
+                    double bound = Double.parseDouble(chk.substring(4).trim());
+                    String n = chk.substring(4).trim();
+                    if (numeric) {
+                        Double num = toNumberOrNull(val, sVal);
+                        if (num == null) { errors.put(field, field + " must be a number"); break; }
+                        if (isMin ? num < bound : num > bound) {
+                            errors.put(field, field + " must be " + (isMin ? "at least " : "at most ") + n); break;
+                        }
+                    } else {
+                        int len = sVal.codePointCount(0, sVal.length());
+                        if (isMin ? len < bound : len > bound) {
+                            errors.put(field, field + " must be " + (isMin ? "at least " : "at most ") + n + " characters"); break;
+                        }
+                    }
                 } else if ("email".equals(chk) && !sVal.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
                     errors.put(field, field + " must be a valid email"); break;
-                } else if ("int".equals(chk) && !sVal.matches("^-?\\d+$")) {
+                } else if (("int".equals(chk) || "integer".equals(chk)) && !(val instanceof Integer || val instanceof Long || val instanceof Short || val instanceof Byte)
+                        && !sVal.matches("^-?\\d+$")) {
                     errors.put(field, field + " must be an integer"); break;
+                } else if ("numeric".equals(chk) && toNumberOrNull(val, sVal) == null) {
+                    errors.put(field, field + " must be a number"); break;
+                } else if ("string".equals(chk) && !(val instanceof String)) {
+                    errors.put(field, field + " must be a string"); break;
                 } else if (chk.startsWith("in:")) {
                     Set<String> allowed = new HashSet<>(Arrays.asList(chk.substring(3).split(",")));
                     if (!allowed.contains(sVal)) { errors.put(field, field + " must be one of: " + chk.substring(3)); break; }
@@ -513,5 +561,15 @@ public abstract class LynBase {
         }
         if (!errors.isEmpty()) throw new ValidationError(errors);
         return clean;
+    }
+
+    private static Double toNumberOrNull(Object val, String sVal) {
+        if (val instanceof Number) {
+            double d = ((Number) val).doubleValue();
+            return Double.isNaN(d) || Double.isInfinite(d) ? null : d;
+        }
+        if (!sVal.trim().matches("-?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?")) return null;
+        double d = Double.parseDouble(sVal.trim());
+        return Double.isInfinite(d) ? null : d;
     }
 }

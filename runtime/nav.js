@@ -247,6 +247,11 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
       if (typeof console !== 'undefined' && console.error) console.error('[Lyn] refused to navigate to a ' + url.protocol + ' URL');
       return;
     }
+    // Page.redirect stays on this site (Page.redirectExternal leaves it): a user-supplied target can't send people away
+    if (opts.sameOrigin && url.origin !== global.location.origin) {
+      if (typeof console !== 'undefined' && console.error) console.error('[Lyn] refused to redirect to another origin: ' + url.origin);
+      return;
+    }
     if (opts.shallow && !opts.reload && url.origin === global.location.origin) {
       if (!emit('lyn:navigate', { url: url.href, shallow: true }, true)) return;
       ++nav.seq;

@@ -243,6 +243,7 @@ public final class LynAuth {
         REGISTERED_USERS.clear();
         CURRENT_USER.remove();
         HAS_OVERRIDE.remove();
+        revocations = new MemoryRevocationStore();
         Permissions.clearCache();
     }
 
@@ -261,9 +262,15 @@ public final class LynAuth {
         String s = SECRET;
         if (s == null || s.isEmpty()) s = dev.lyn.env.LynEnv.get("LYN_APP_SECRET");
         if (s != null && !s.isEmpty()) {
-            if (s.getBytes(StandardCharsets.UTF_8).length < 32 && !warnedShort) {
-                warnedShort = true;
-                System.err.println("[lyn] WARNING: LYN_APP_SECRET is shorter than 32 bytes; use a long random value.");
+            if (s.getBytes(StandardCharsets.UTF_8).length < 32) {
+                // A short key can be brute-forced offline from any token: production refuses it outright
+                if (dev.lyn.LynConfig.isProductionEnv()) {
+                    throw new IllegalStateException("LYN_APP_SECRET must be at least 32 bytes in production: refusing to sign or verify sessions with it");
+                }
+                if (!warnedShort) {
+                    warnedShort = true;
+                    System.err.println("[lyn] WARNING: LYN_APP_SECRET is shorter than 32 bytes; use a long random value (production refuses it).");
+                }
             }
             return s;
         }
@@ -329,17 +336,43 @@ public final class LynAuth {
         }
     }
 
+    /** The purpose of the tokens encodeSession makes (the app's sign-in session). */
+    public static final String PURPOSE_SESSION = "session";
+
+    /** A signed sign-in session token (purpose {@value #PURPOSE_SESSION}); see {@link #signToken}. */
     public static String encodeSession(Map<String, Object> payload, long ttlSeconds) {
-        Map<String, Object> data = new LinkedHashMap<>(payload);
-        data.put("_exp", (System.currentTimeMillis() / 1000L) + ttlSeconds);
+        return signToken(PURPOSE_SESSION, payload, ttlSeconds);
+    }
+
+    /** The payload of a valid, unexpired, unrevoked session token made by encodeSession, or null. */
+    public static Map<String, Object> decodeSession(String token) {
+        return verifyToken(PURPOSE_SESSION, token);
+    }
+
+    /**
+     * An HMAC-signed token for one purpose ("session", "password-reset", "email-verify", ...), with an expiry
+     * ({@code _exp}), the purpose ({@code _aud}) and a random id ({@code _jti}, for {@link #revokeToken}). A token
+     * made for one purpose is refused by {@link #verifyToken} for any other, so a reset link can't sign anyone in.
+     */
+    public static String signToken(String purpose, Map<String, Object> payload, long ttlSeconds) {
+        if (purpose == null || purpose.trim().isEmpty()) throw new IllegalArgumentException("Token purpose is required");
+        Map<String, Object> data = new LinkedHashMap<>(payload != null ? payload : Collections.<String, Object>emptyMap());
+        long now = System.currentTimeMillis() / 1000L;
+        byte[] id = new byte[16];
+        RNG.nextBytes(id);
+        data.put("_aud", purpose.trim());
+        data.put("_jti", hex(id));
+        data.put("_iat", now);
+        data.put("_exp", now + ttlSeconds);
         String b64 = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(LynJson.stringify(data).getBytes(StandardCharsets.UTF_8));
         String sig = hmacHex(b64, secret());
         return b64 + "." + sig;
     }
 
-    public static Map<String, Object> decodeSession(String token) {
-        if (token == null || token.length() > 16_384) return null;
+    /** The payload of a valid token for {@code purpose} (signed, unexpired, not revoked), or null. */
+    public static Map<String, Object> verifyToken(String purpose, String token) {
+        if (purpose == null || token == null || token.length() > 16_384) return null;
         int dot = token.indexOf('.');
         if (dot <= 0 || dot == token.length() - 1) return null;
         String b64 = token.substring(0, dot);
@@ -348,13 +381,71 @@ public final class LynAuth {
         try {
             String json = new String(Base64.getUrlDecoder().decode(b64), StandardCharsets.UTF_8);
             Map<String, Object> parsed = LynJson.parseObject(json);
-            // Every token encodeSession() makes has _exp: one without it would never expire, so it isn't a session
+            // Every token signToken() makes has _exp: one without it would never expire, so it isn't valid
             if (!(parsed.get("_exp") instanceof Number)) return null;
             if ((System.currentTimeMillis() / 1000L) > ((Number) parsed.get("_exp")).longValue()) return null;
+            // A token minted for another purpose (or before purposes existed) is not this kind of token
+            if (!purpose.trim().equals(parsed.get("_aud"))) return null;
+            Object jti = parsed.get("_jti");
+            if (jti instanceof String && isRevoked((String) jti)) return null;
             return parsed;
         } catch (Exception e) {
             return null;
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Revocation (log out server-side)
+
+    /** Where revoked token ids live until they would have expired anyway. The default is this process's memory. */
+    public interface RevocationStore {
+        void revoke(String jti, long expiresEpochSeconds);
+        boolean isRevoked(String jti);
+    }
+
+    /** In-process store, pruned of ids whose tokens have expired. Use a shared store when running several nodes. */
+    public static final class MemoryRevocationStore implements RevocationStore {
+        private final Map<String, Long> revoked = new ConcurrentHashMap<>();
+        @Override public void revoke(String jti, long exp) {
+            long now = System.currentTimeMillis() / 1000L;
+            if (revoked.size() > 10_000) revoked.values().removeIf(e -> e < now);
+            revoked.put(jti, exp);
+        }
+        @Override public boolean isRevoked(String jti) {
+            Long exp = revoked.get(jti);
+            return exp != null && exp >= System.currentTimeMillis() / 1000L;
+        }
+    }
+
+    private static volatile RevocationStore revocations = new MemoryRevocationStore();
+
+    /** Replaces the revocation store (e.g. one backed by LynCache's Redis store, so every node sees a logout). */
+    public static void useRevocationStore(RevocationStore store) {
+        revocations = store != null ? store : new MemoryRevocationStore();
+    }
+
+    /**
+     * Revokes a token made by signToken/encodeSession (log out): it stops verifying even though its signature and
+     * expiry are still good. Returns false for a token that isn't valid anyway.
+     */
+    public static boolean revokeToken(String token) {
+        if (token == null) return false;
+        int dot = token.indexOf('.');
+        if (dot <= 0 || dot == token.length() - 1) return false;
+        String b64 = token.substring(0, dot);
+        if (!secureCompare(token.substring(dot + 1), hmacHex(b64, secret()))) return false;
+        try {
+            Map<String, Object> parsed = LynJson.parseObject(new String(Base64.getUrlDecoder().decode(b64), StandardCharsets.UTF_8));
+            if (!(parsed.get("_jti") instanceof String) || !(parsed.get("_exp") instanceof Number)) return false;
+            revocations.revoke((String) parsed.get("_jti"), ((Number) parsed.get("_exp")).longValue());
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean isRevoked(String jti) {
+        return revocations.isRevoked(jti);
     }
 
     private static final java.util.regex.Pattern COOKIE_NAME = java.util.regex.Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");

@@ -69,7 +69,7 @@ validate(
 );
 ```
 
-Supported rules: `required`, `min:N`, `max:N`, `email`, `int`, `in:a,b,c`.
+Supported rules: `required`, `nullable`, `string`, `email`, `int` (or `integer`), `numeric`, `min:N`, `max:N`, `in:a,b,c`. With `int`/`integer`/`numeric` (or a numeric value), `min`/`max` compare the number; otherwise they compare the length. An unknown rule (a typo such as `requird`) throws `IllegalArgumentException` instead of passing silently.
 
 ## Auth & Rate Limiting (`@Auth`, `@RateLimit`)
 
@@ -83,7 +83,7 @@ public Map<String, Object> createProject(String name) {
 ```
 
 - `@Auth` returns HTTP `401` when `req.user == null` (or delegates to a custom `project.serverRegistry().setAuthChecker(...)` returning `403` for role/ability checks). The same check applies to RPCs, `@Route` endpoints, and `@Auth` page components.
-- `@RateLimit(max = N, per = S)` enforces a thread-safe per-IP sliding window and returns HTTP `429` when exceeded, on RPCs and `@Route` endpoints alike. Limits key on the socket address: behind a reverse proxy, build `LynRequest` with the real client IP.
+- `@RateLimit(max = N, per = S)` enforces a thread-safe per-IP sliding window and returns HTTP `429` when exceeded, on RPCs, `@Route` endpoints and page components alike. Limits key on the client address: the socket address, or, when the connection comes from a proxy listed in `trusted_proxies` (`lyn.json`) or `LYN_TRUSTED_PROXIES`, the address it reports in `X-Forwarded-For`. `X-Forwarded-For` from anyone else is ignored.
 
 ## What Is Callable from the Browser
 

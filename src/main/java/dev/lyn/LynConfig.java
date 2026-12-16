@@ -32,8 +32,20 @@ public final class LynConfig {
     public String loginPath = null;
     /** Extra Host names Studio answers to besides localhost/127.x/[::1] (e.g. a dev container name). */
     public List<String> studioHosts = new ArrayList<>();
-    /** Service-only node: every RPC must carry a valid X-Lyn-Service-Sig-V2 (see LynService). */
+    /** Service-only node: every RPC must carry a valid X-Lyn-Service-Sig-V3 (see LynService). */
     public boolean serviceOnly = false;
+    /** Maximum JSON body (RPC calls and application/json requests) in bytes (413 above it). */
+    public long maxJsonBytes = 1024L * 1024;
+    /**
+     * Reverse proxies whose X-Forwarded-For / X-Forwarded-Proto / X-Real-IP are believed (IP addresses or CIDR
+     * ranges, e.g. "10.0.0.0/8"). Empty: the headers are ignored and the socket address is the client.
+     * Also read from LYN_TRUSTED_PROXIES (comma-separated).
+     */
+    public List<String> trustedProxies = new ArrayList<>();
+    /** Strict-Transport-Security max-age in seconds, sent on HTTPS requests only. 0 (default): no HSTS header. */
+    public long hstsMaxAge = 0;
+    /** Hosts Page.redirect(...) may send users to besides this app's own (e.g. "accounts.example.com"). */
+    public List<String> redirectHosts = new ArrayList<>();
 
     private static volatile boolean forcedProduction = false;
 
@@ -49,6 +61,7 @@ public final class LynConfig {
             this.dev = false;
             this.studio = false;
         }
+        readTrustedProxiesEnv();
     }
 
     /** True when LYN_ENV or APP_ENV (process environment or a loaded .env) is "production"/"prod", or after markProduction(). */
@@ -59,6 +72,14 @@ public final class LynConfig {
             if (v != null && (v.trim().equalsIgnoreCase("production") || v.trim().equalsIgnoreCase("prod"))) return true;
         }
         return false;
+    }
+
+    /** The body limit for a request: the smaller JSON limit for RPC calls and JSON content types. */
+    public long bodyLimitFor(String path, String contentType) {
+        boolean json = (path != null && path.equals(rpcPath))
+            || (contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json"));
+        if (json && maxJsonBytes > 0) return maxBodyBytes > 0 ? Math.min(maxBodyBytes, maxJsonBytes) : maxJsonBytes;
+        return maxBodyBytes;
     }
 
     /** Studio is only ever served in dev mode with studio enabled. */
@@ -77,6 +98,19 @@ public final class LynConfig {
         this.livePath = livePath;
         this.dev = dev;
         this.studio = studio;
+        // LYN_ENV=production always wins, here too: no dev error pages, no Studio
+        if (isProductionEnv()) {
+            this.dev = false;
+            this.studio = false;
+        }
+        readTrustedProxiesEnv();
+    }
+
+    private void readTrustedProxiesEnv() {
+        String tp = LynEnv.get("LYN_TRUSTED_PROXIES");
+        if (tp != null) {
+            for (String p : tp.split(",")) if (!p.trim().isEmpty()) trustedProxies.add(p.trim());
+        }
     }
 
     private static Path norm(Path p, Path root, String def) {
@@ -119,6 +153,18 @@ public final class LynConfig {
                 }
                 if (m.get("service_only") instanceof Boolean) cfg.serviceOnly = (Boolean) m.get("service_only");
                 if (m.get("serviceOnly") instanceof Boolean) cfg.serviceOnly = (Boolean) m.get("serviceOnly");
+                if (m.get("max_json_bytes") instanceof Number) cfg.maxJsonBytes = ((Number) m.get("max_json_bytes")).longValue();
+                if (m.get("maxJsonBytes") instanceof Number) cfg.maxJsonBytes = ((Number) m.get("maxJsonBytes")).longValue();
+                if (m.get("hsts") instanceof Boolean) cfg.hstsMaxAge = (Boolean) m.get("hsts") ? 31536000L : 0L;
+                if (m.get("hsts") instanceof Number) cfg.hstsMaxAge = ((Number) m.get("hsts")).longValue();
+                Object tpj = m.containsKey("trusted_proxies") ? m.get("trusted_proxies") : m.get("trustedProxies");
+                if (tpj instanceof List<?>) {
+                    for (Object p : (List<?>) tpj) if (p instanceof String && !((String) p).trim().isEmpty()) cfg.trustedProxies.add(((String) p).trim());
+                }
+                Object rh = m.containsKey("redirect_hosts") ? m.get("redirect_hosts") : m.get("redirectHosts");
+                if (rh instanceof List<?>) {
+                    for (Object h : (List<?>) rh) if (h instanceof String) cfg.redirectHosts.add(((String) h).trim().toLowerCase(Locale.ROOT));
+                }
             } catch (Exception ignored) {}
         }
         // LYN_ENV=production always wins over lyn.json: no dev mode, no Studio.

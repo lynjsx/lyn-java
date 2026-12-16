@@ -82,6 +82,9 @@ public final class LynJavaTestSuite {
         test("AdminPanel, AdminRegistry, AdminGroups & Permissions deep coverage: discovery, invoke, auth backends, RBAC memory+DB+POJOs", () -> {
             assertions += AdminAndPermissionsCoverageTest.runAll();
         });
+        test("Common hardening baseline (H-01..H-35): Studio cross-site, token purposes & revocation, COOP/HSTS, JSON limit, request targets, redirects, trusted proxies, page @RateLimit, admin sessions, mesh V3, validation, srcset, private files, outbound", () -> {
+            assertions += CommonHardeningTest.runAll();
+        });
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }
@@ -713,8 +716,9 @@ public final class LynJavaTestSuite {
         new LynAppTester(devApp).get("/_lyn/studio/api/overview").assertOk();
         new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertStatus(404);
         new LynAppTester(devApp).postJson("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(403);
+        // (common hardening H-01: a cross-site request never reaches Studio at all, so it is a 404, not a 403)
         new LynAppTester(devApp).withHeader("Sec-Fetch-Site", "cross-site")
-            .studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(403);
+            .studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(404);
         new LynAppTester(devApp).studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertOk();
         devCfg.studioRemote = true;
         new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertOk();
@@ -840,12 +844,13 @@ public final class LynJavaTestSuite {
         // SEC-20: timestamped service signatures
         String body = "{\"fn\":\"bill\"}";
         String ts = String.valueOf(System.currentTimeMillis() / 1000L);
-        Map<String, String> sh = Java8.mapOf("X-Lyn-Service-Ts", ts, "X-Lyn-Service-Sig-V2", LynService.signV2(ts, body, "svc"));
-        ok(LynService.verifyRequest(new LynRequest("POST", "/_lyn/rpc", "", sh, body.getBytes(StandardCharsets.UTF_8), "10.0.0.1"), "svc", 300), "V2 signature verifies");
-        ok(!LynService.verifyRequest(new LynRequest("POST", "/_lyn/rpc", "", sh, "{\"fn\":\"x\"}".getBytes(StandardCharsets.UTF_8), "10.0.0.1"), "svc", 300), "V2 rejects a changed body");
+        // (common hardening H-18: V3 also signs the method and path; V2 is no longer accepted on its own)
+        Map<String, String> sh = Java8.mapOf("X-Lyn-Service-Ts", ts, "X-Lyn-Service-Sig-V3", LynService.signV3(ts, "POST", "/_lyn/rpc", body, "svc"));
+        ok(LynService.verifyRequest(new LynRequest("POST", "/_lyn/rpc", "", sh, body.getBytes(StandardCharsets.UTF_8), "10.0.0.1"), "svc", 300), "V3 signature verifies");
+        ok(!LynService.verifyRequest(new LynRequest("POST", "/_lyn/rpc", "", sh, "{\"fn\":\"x\"}".getBytes(StandardCharsets.UTF_8), "10.0.0.1"), "svc", 300), "V3 rejects a changed body");
         String oldTs = String.valueOf(System.currentTimeMillis() / 1000L - 3600);
-        Map<String, String> oldH = Java8.mapOf("X-Lyn-Service-Ts", oldTs, "X-Lyn-Service-Sig-V2", LynService.signV2(oldTs, body, "svc"));
-        ok(!LynService.verifyRequest(new LynRequest("POST", "/_lyn/rpc", "", oldH, body.getBytes(StandardCharsets.UTF_8), "10.0.0.1"), "svc", 300), "V2 rejects replays outside the window");
+        Map<String, String> oldH = Java8.mapOf("X-Lyn-Service-Ts", oldTs, "X-Lyn-Service-Sig-V3", LynService.signV3(oldTs, "POST", "/_lyn/rpc", body, "svc"));
+        ok(!LynService.verifyRequest(new LynRequest("POST", "/_lyn/rpc", "", oldH, body.getBytes(StandardCharsets.UTF_8), "10.0.0.1"), "svc", 300), "V3 rejects replays outside the window");
 
         // SEC-22 / SEC-24: escaping helpers and local redirects
         dev.lyn.runtime.Page.reset("t", "/", null, null);
@@ -1008,7 +1013,7 @@ public final class LynJavaTestSuite {
         String body = "{\"fn\":\"echoInt\",\"args\":[7]}";
         String ts = String.valueOf(System.currentTimeMillis() / 1000L);
         Map<String, String> signed = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1",
-            "X-Lyn-Service-Ts", ts, "X-Lyn-Service-Sig-V2", LynService.signV2(ts, body, "mesh-secret"));
+            "X-Lyn-Service-Ts", ts, "X-Lyn-Service-Sig-V3", LynService.signV3(ts, "POST", "/_lyn/rpc", body, "mesh-secret"));
         withEnv("LYN_SERVICE_SECRET=mesh-secret\n", () -> {
             app.config().serviceOnly = true;
             Map<String, String> rpcH = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1");

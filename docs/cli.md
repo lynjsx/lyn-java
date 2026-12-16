@@ -35,7 +35,7 @@ lynj serve examples/taskboard \
 - `--host`: Bind interface (default `127.0.0.1`).
 - `--port`: TCP port (default `8084`).
 - `--prod`: Production mode: no hot reload, HMR script or Studio, and the process counts as production everywhere (`LYN_APP_SECRET` becomes required for sessions; a warning is printed at start-up when it is missing).
-- `--service`: Service-mesh node: every `/_lyn/rpc` call must carry a valid, unreplayed `X-Lyn-Service-Sig-V2`. Needs `LYN_SERVICE_SECRET` (the command exits otherwise). See [Microservices](microservices.md).
+- `--service`: Service-mesh node: every `/_lyn/rpc` call must carry a valid, unreplayed `X-Lyn-Service-Sig-V3`. Needs `LYN_SERVICE_SECRET` (the command exits otherwise). See [Microservices](microservices.md).
 - `--split`: Comma-separated `service=baseUrl` pairs registered into `LynService` for microservice offloading.
 
 ## CI / GitHub Actions Diagnostics

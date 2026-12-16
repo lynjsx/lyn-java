@@ -67,6 +67,8 @@ if (user == null) {
 }
 ```
 
+`Page.redirect` stays on your site: a path, a relative URL, or an `http(s)` URL for the request's own host or a host listed in `redirect_hosts` (`lyn.json`). Anything else (another site, `//host`, `/\host`, `javascript:`) is replaced by `/` and logged, so redirecting to a user-supplied `next` can't send people to a phishing page. To leave the site on purpose, use `Page.redirectExternal("https://billing.example.com/...")`. In browser handlers the same rule applies: `Page.redirect` refuses another origin, `Page.redirectExternal` doesn't.
+
 ## SPA & Shallow URL Navigation (`navigate()`)
 
 When `"navigation": "spa"` is configured in `lyn.json`, internal `<a href="...">` links swap page `<lyn-slot>` regions smoothly without a full browser reload and keep back/forward history in sync.

@@ -63,13 +63,23 @@ public final class LynService {
         return LynAuth.hmacHex(timestamp + "." + body, secret);
     }
 
-    /** Accepted V2 signatures until their timestamp leaves the window: a captured request can't be replayed. */
+    /**
+     * V3 signature: HMAC over "&lt;unix-seconds&gt;.&lt;METHOD&gt;.&lt;path&gt;.&lt;body&gt;", so a captured call can't be replayed later,
+     * sent to another path, or re-sent with another method. The path is the receiver's RPC path (e.g. /_lyn/rpc),
+     * so a proxy prefix in the caller's base URL doesn't change it.
+     */
+    public static String signV3(String timestamp, String method, String path, String body, String secret) {
+        return LynAuth.hmacHex(timestamp + "." + method.toUpperCase(java.util.Locale.ROOT) + "." + path + "." + body, secret);
+    }
+
+    /** Accepted signatures until their timestamp leaves the window: a captured request can't be replayed. */
     private static final Map<String, Long> SEEN = new ConcurrentHashMap<>();
     private static final int MAX_SEEN = 100_000;
 
     /**
-     * Verifies a service request on the receiving side: X-Lyn-Service-Sig-V2 over X-Lyn-Service-Ts + body, with the
-     * timestamp within {@code maxSkewSeconds} of now (e.g. 300), and each signature accepted only once.
+     * Verifies a service request on the receiving side: X-Lyn-Service-Sig-V3 over X-Lyn-Service-Ts, the method,
+     * the path and the body, with the timestamp within {@code maxSkewSeconds} of now (e.g. 300), and each signature
+     * accepted only once. (V2, which doesn't cover the method and path, is no longer accepted.)
      * Prefer this to {@link #verifySignature}.
      */
     public static boolean verifyRequest(dev.lyn.http.LynRequest req, String secret, long maxSkewSeconds) {
@@ -82,14 +92,14 @@ public final class LynService {
 
     private static boolean checkV2(dev.lyn.http.LynRequest req, String secret, long maxSkewSeconds) {
         String ts = req.header("x-lyn-service-ts");
-        String sig = req.header("x-lyn-service-sig-v2");
+        String sig = req.header("x-lyn-service-sig-v3");
         if (ts == null || sig == null) return false;
         long t;
         try { t = Long.parseLong(ts.trim()); } catch (NumberFormatException e) { return false; }
         long now = System.currentTimeMillis() / 1000L;
         long skew = Math.max(1, maxSkewSeconds);
         if (Math.abs(now - t) > skew) return false;
-        if (!LynAuth.secureCompare(sig, signV2(ts.trim(), req.rawBody(), secret))) return false;
+        if (!LynAuth.secureCompare(sig, signV3(ts.trim(), req.method, req.path, req.rawBody(), secret))) return false;
         if (SEEN.size() > MAX_SEEN) SEEN.values().removeIf(exp -> exp < now);
         if (SEEN.size() > MAX_SEEN) return false; // flooded with fresh valid signatures: refuse rather than forget
         return SEEN.putIfAbsent(sig.toLowerCase(java.util.Locale.ROOT), t + skew) == null;
@@ -111,7 +121,8 @@ public final class LynService {
             String ts = String.valueOf(System.currentTimeMillis() / 1000L);
             hdrs.put("X-Lyn-Service-Sig", sign(body, t.secret())); // legacy, body-only (other Lyn ports)
             hdrs.put("X-Lyn-Service-Ts", ts);
-            hdrs.put("X-Lyn-Service-Sig-V2", signV2(ts, body, t.secret()));
+            hdrs.put("X-Lyn-Service-Sig-V2", signV2(ts, body, t.secret())); // older lyn-java receivers
+            hdrs.put("X-Lyn-Service-Sig-V3", signV3(ts, "POST", t.rpcPath(), body, t.secret()));
         }
 
         try {

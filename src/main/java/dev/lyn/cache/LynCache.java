@@ -85,7 +85,7 @@ public final class LynCache {
 
         public FileStore(Path dir) {
             this.dir = dir;
-            try { Files.createDirectories(dir); } catch (IOException e) { throw new UncheckedIOException(e); }
+            try { Java8.createPrivateDirectories(dir); } catch (IOException e) { throw new UncheckedIOException(e); }
         }
 
         private Path fileFor(String key) { return dir.resolve(FileCompiler.sha1Hex(key) + ".cache"); }
@@ -112,7 +112,7 @@ public final class LynCache {
             rec.put("val", val);
             rec.put("exp", ttlSeconds != null ? System.currentTimeMillis() + ttlSeconds * 1000L : null);
             try {
-                Java8.writeString(fileFor(key), LynJson.stringify(rec));
+                Java8.writePrivate(fileFor(key), LynJson.stringify(rec));
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }

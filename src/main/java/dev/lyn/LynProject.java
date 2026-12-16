@@ -44,6 +44,7 @@ public final class LynProject {
         private final AuthAnn auth;
         private final List<PermissionAnn> permissions;
         private final List<Param> params;
+        private RateLimitAnn rateLimit;
 
         public CompEntry(String name, Object instance, Method method, String js, CompMeta meta,
                          String file, int line, RouteAnn route, AuthAnn auth, List<Param> params) {
@@ -69,6 +70,9 @@ public final class LynProject {
         public AuthAnn auth() { return auth; }
         public List<PermissionAnn> permissions() { return permissions; }
         public List<Param> params() { return params; }
+        /** @RateLimit on a page component (null: none); enforced like on RPCs and endpoints. */
+        public RateLimitAnn rateLimit() { return rateLimit; }
+        public CompEntry rateLimit(RateLimitAnn limit) { this.rateLimit = limit; return this; }
     }
 
     public static final class PageRoute {
@@ -190,12 +194,21 @@ public final class LynProject {
         private final String redirectUrl;
         private final int redirectStatus;
         private final ComponentContext ctx;
+        private final boolean redirectExternal;
 
         public RenderResult(String html, int status, Map<String, String> headers,
                             String redirectUrl, int redirectStatus, ComponentContext ctx) {
+            this(html, status, headers, redirectUrl, redirectStatus, ctx, false);
+        }
+
+        public RenderResult(String html, int status, Map<String, String> headers,
+                            String redirectUrl, int redirectStatus, ComponentContext ctx, boolean redirectExternal) {
             this.html = html; this.status = status; this.headers = headers;
             this.redirectUrl = redirectUrl; this.redirectStatus = redirectStatus; this.ctx = ctx;
+            this.redirectExternal = redirectExternal;
         }
+        /** True when the page used Page.redirectExternal (an off-site target on purpose). */
+        public boolean redirectExternal() { return redirectExternal; }
         public String html() { return html; }
         public int status() { return status; }
         public Map<String, String> headers() { return headers; }
@@ -436,7 +449,7 @@ public final class LynProject {
                         components.put(cd.name, new CompEntry(
                             cd.name, instance, m, cf.jsComponents().getOrDefault(cd.name, ""),
                             cf.meta().get(cd.name), path.toString(), cd.line, cd.route, cd.auth, cd.permissions, cd.params
-                        ));
+                        ).rateLimit(cd.rateLimit));
                         if (cd.route != null) {
                             CompiledPattern pat = compilePattern(cd.route.path());
                             pageRoutes.add(new PageRoute(
@@ -716,7 +729,7 @@ public final class LynProject {
 
             Page.State snap = Page.snapshot();
             String finalHtml = injectDocument(html, ctx, snap, route.layouts());
-            return new RenderResult(finalHtml, snap.status, snap.headers, snap.redirectUrl, snap.redirectStatus, ctx);
+            return new RenderResult(finalHtml, snap.status, snap.headers, snap.redirectUrl, snap.redirectStatus, ctx, snap.redirectExternal);
         } finally {
             if (prev == null) ACTIVE.remove(); else ACTIVE.set(prev);
         }

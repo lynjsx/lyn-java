@@ -172,8 +172,11 @@
       });
     },
     withKey(m, key, value) {
-      const out = isMap(m) ? Object.assign({}, m) : {};
-      out[toStr(key)] = value;
+      const out = {};
+      // Copied as own data properties: a "__proto__" key from data never replaces the map's prototype
+      const put = (k, v) => Object.defineProperty(out, k, { value: v, writable: true, enumerable: true, configurable: true });
+      if (isMap(m)) for (const k of Object.keys(m)) put(k, m[k]);
+      put(toStr(key), value);
       return out;
     },
     fieldErrors(err) {

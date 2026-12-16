@@ -7,3 +7,18 @@ node_modules/
 *.jar
 .DS_Store
 .env
+# secrets and local data
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.sqlite
+*.sqlite3
+*.db
+/storage/
+# coverage output
+coverage/
+jacoco.exec
+*.exec

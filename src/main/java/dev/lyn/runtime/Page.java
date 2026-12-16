@@ -11,6 +11,8 @@ public final class Page {
         public final Map<String, String> headers = new LinkedHashMap<>();
         public String redirectUrl;
         public int redirectStatus = 302;
+        /** Set by redirectExternal: the target may be another site. */
+        public boolean redirectExternal;
         public String path = "/";
         public Map<String, String> query = new LinkedHashMap<>();
         public Map<String, String> params = new LinkedHashMap<>();
@@ -59,12 +61,28 @@ public final class Page {
         CURRENT.get().headers.put(name, value);
     }
 
+    /**
+     * Redirects within this app. An absolute URL is allowed only for the request's own host or a host listed in
+     * {@code redirect_hosts}; anything else (another site, "//host", "/\\host", javascript:) is sent to "/" instead,
+     * so a user-supplied target can't be an open redirect. Use {@link #redirectExternal} to leave the site.
+     */
     public static String redirect(String url) { return redirect(url, 302); }
 
     public static String redirect(String url, int code) {
         State s = CURRENT.get();
         s.redirectUrl = url;
         s.redirectStatus = code;
+        s.redirectExternal = false;
+        return url;
+    }
+
+    /** Redirects to another site on purpose (http/https only; anything else is refused with "/"). */
+    public static String redirectExternal(String url) { return redirectExternal(url, 302); }
+
+    public static String redirectExternal(String url, int code) {
+        boolean web = url != null && url.matches("(?i)https?://[^\\s\\\\]+");
+        redirect(web ? url : "/", code);
+        CURRENT.get().redirectExternal = web;
         return url;
     }
 

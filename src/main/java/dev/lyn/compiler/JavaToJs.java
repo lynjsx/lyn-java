@@ -49,7 +49,7 @@ public final class JavaToJs {
     }
 
     private static final Set<String> CALL_SLOTS = Java8.setOf("data", "status", "error", "loading", "progress");
-    private static final List<String> PAGE_METHODS = Java8.listOf("title", "head", "redirect");
+    private static final List<String> PAGE_METHODS = Java8.listOf("title", "head", "redirect", "redirectExternal");
     private static final Set<String> RESERVED_LOOP_NAMES = Java8.setOf("s", "p", "e");
     private static final Set<String> RESERVED_HANDLER_NAMES = Java8.setOf("s", "p");
 
@@ -523,7 +523,9 @@ public final class JavaToJs {
                             String aJs = emitExpr(Analyzer.readParens(code, i + 1 + pm.length(), pEnd));
                             if (pm.equals("title")) out.append("(document.title = ").append(aJs).append(')');
                             else if (pm.equals("head")) out.append("__lyn.head(").append(aJs).append(')');
-                            else { usedModules.add("nav"); out.append("__lyn.navigate(").append(aJs).append(", { replace: true })"); }
+                            else if (pm.equals("redirectExternal")) { usedModules.add("nav"); out.append("__lyn.navigate(").append(aJs).append(", { replace: true })"); }
+                            // Page.redirect stays on this site (as on the server): another origin is refused
+                            else { usedModules.add("nav"); out.append("__lyn.navigate(").append(aJs).append(", { replace: true, sameOrigin: true })"); }
                             i = pEnd[0];
                             break;
                         }
