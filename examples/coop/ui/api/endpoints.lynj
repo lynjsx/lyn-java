@@ -1,0 +1,18 @@
+@Route("/api/dashboard")
+public Map<String, Object> apiCoopDashboard() {
+    return CoopStore.apiDashboard();
+}
+
+@Route("/api/approvals")
+public Map<String, Object> apiCoopApprovals() {
+    return mapOf(
+        "pendingCount", CoopStore.pendingApprovalsCount(),
+        "pendingLoans", CoopStore.pendingLoans(),
+        "pendingRequests", CoopStore.pendingRequests()
+    );
+}
+
+@Route("/api/personas")
+public List<Map<String, Object>> apiCoopPersonas() {
+    return CoopStore.personas();
+}

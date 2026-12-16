@@ -1,0 +1,14 @@
+@Route("/api/products")
+public List<Map<String, Object>> apiProducts() {
+    return SiteStore.products();
+}
+
+@Route("/api/cart")
+public List<Map<String, Object>> apiCart() {
+    return SiteStore.cartItems();
+}
+
+@Route("/api/stats")
+public Map<String, Object> apiStats() {
+    return SiteStore.stats();
+}

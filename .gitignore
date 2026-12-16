@@ -1,6 +1,7 @@
 build/
 target/
 .lyn-cache/
+data/*.sqlite*
 node_modules/
 *.class
 *.jar
