@@ -58,7 +58,7 @@ public final class LynQueue {
         public Manager(Path storageDir) {
             this.storageDir = storageDir;
             if (storageDir != null) {
-                try { Files.createDirectories(storageDir); } catch (IOException ignored) {}
+                try { Java8.createPrivateDirectories(storageDir); } catch (IOException ignored) {}
                 loadPersisted();
             }
         }
@@ -221,7 +221,7 @@ public final class LynQueue {
         private void persist(Map<String, Object> rec) {
             if (storageDir == null) return;
             try {
-                Java8.writeString(storageDir.resolve(rec.get("id") + ".json"), LynJson.stringify(rec));
+                Java8.writePrivate(storageDir.resolve(rec.get("id") + ".json"), LynJson.stringify(rec));
             } catch (IOException ignored) {}
         }
 

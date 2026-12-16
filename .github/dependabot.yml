@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # Maven: lyn-java has no runtime dependencies today; this catches any that get added (and build plugins).
+  - package-ecosystem: "maven"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  # npm: the runtime build tooling (terser) in package.json
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"

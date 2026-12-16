@@ -77,7 +77,11 @@ my-app/
   "csrf": true,
   "studio_remote": false,
   "studio_hosts": ["devbox.internal"],
-  "service_only": false
+  "service_only": false,
+  "max_json_bytes": 1048576,
+  "trusted_proxies": ["10.0.0.0/8"],
+  "hsts": false,
+  "redirect_hosts": []
 }
 ```
 
@@ -90,6 +94,12 @@ Set `LYN_ENV=production` (`APP_ENV=production` and the value `prod` work too), o
 | `csrf` | `true` | Require `X-Lyn-Rpc` on RPC and refuse `Sec-Fetch-Site: cross-site` RPC/unsafe endpoint calls |
 | `studio_remote` | `false` | Serve Lyn Studio (dev only) to any client, Host and proxy, e.g. inside a dev container |
 | `studio_hosts` | `[]` | Extra `Host` names Studio answers to besides `localhost`, `*.localhost`, `127.x.x.x` and `[::1]` |
+| `max_json_bytes` | `1048576` | Largest RPC call or `application/json` body; bigger ones get `413` |
+| `trusted_proxies` | `[]` | Proxies (IPs or CIDR ranges) whose `X-Forwarded-For`/`X-Forwarded-Proto` are believed; also `LYN_TRUSTED_PROXIES` |
+| `hsts` | `false` | `true` (one year) or a max-age in seconds: `Strict-Transport-Security` on HTTPS requests |
+| `redirect_hosts` | `[]` | Other hosts `Page.redirect` may send users to (see [Pages](pages.md)) |
+
+Every response also gets `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin` and `Cross-Origin-Opener-Policy: same-origin` unless the app set its own (a page that relies on `window.opener` across origins, such as an OAuth popup, sets `Cross-Origin-Opener-Policy: same-origin-allow-popups`).
 | `service_only` | `false` | Service-mesh node: every RPC must carry a valid signature (same as `lynj serve --service`) |
 
 ## Booting Programmatically from Java

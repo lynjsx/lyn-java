@@ -17,6 +17,13 @@ public final class LynRequest {
     public final String remoteAddr;
     public Object user;
     public Map<String, String> routeParams = new LinkedHashMap<>();
+    /**
+     * The client's address: the socket peer, or (when the peer is a configured trusted proxy) the address it reports
+     * in X-Forwarded-For / X-Real-IP. Set by LynApp; rate limits key on it.
+     */
+    public String clientIp;
+    /** Whether the client connected over HTTPS (the adapter says so, or a trusted proxy's X-Forwarded-Proto). */
+    public boolean secure;
     /** Outcome of LynService.verifyRequest for this request (null: not checked yet), so middleware and app agree. */
     public Boolean serviceVerified;
 
@@ -51,7 +58,11 @@ public final class LynRequest {
         this.rawBytes = body == null ? new byte[0] : body;
         this.remoteAddr = remoteAddr == null ? "127.0.0.1" : remoteAddr;
         this.user = user;
+        this.clientIp = this.remoteAddr;
     }
+
+    /** The client address rate limits and logs should use (see {@link #clientIp}). */
+    public String clientIp() { return clientIp != null ? clientIp : remoteAddr; }
 
     public String rawBody() { return new String(rawBytes, StandardCharsets.UTF_8); }
     public String header(String name) { return headers.get(name.toLowerCase(Locale.ROOT)); }

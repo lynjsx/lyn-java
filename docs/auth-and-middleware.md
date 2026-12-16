@@ -37,7 +37,11 @@ The signing key is `LynAuth.setSecret(...)`, else `LYN_APP_SECRET` (environment 
 - in production (`LYN_ENV`/`APP_ENV` = `production` or `prod`, or `lynj serve --prod`) a missing secret is an error when a session is signed or read;
 - elsewhere Lyn uses a random key generated at start-up and warns once, so sessions end when the process restarts.
 
-Tokens must carry the `_exp` that `encodeSession` adds; a token without one is refused.
+Tokens must carry the `_exp` that `encodeSession` adds; a token without one is refused. In production a secret shorter than 32 bytes is refused too.
+
+Every token has a purpose. `encodeSession`/`decodeSession` use the purpose `session`; for anything else (password reset, email verification, invite links) use `LynAuth.signToken("password-reset", payload, ttl)` and `LynAuth.verifyToken("password-reset", token)`. A token is only accepted for the purpose it was made for, so a reset link can never sign anyone in. Tokens made before purposes existed are refused (users sign in again once).
+
+Log out server-side with `LynAuth.revokeToken(token)`: the token stops verifying even if a copy of the cookie survives. Revoked ids live in memory until the token would have expired; with several app nodes, plug in a shared store with `LynAuth.useRevocationStore(...)`. Each sign-in gets a new token, so issue a fresh one on login and on any privilege change.
 
 Set the cookie with `LynAuth.sessionCookie(...)`, which adds `Path=/`, `HttpOnly`, `SameSite=Lax`, `Max-Age` and (when asked) `Secure`:
 
@@ -102,7 +106,7 @@ public Map<String, Object> deleteWorkspace(String id) {
 public LynNode AdminPage() { return (<h1>Admin</h1>); }
 ```
 
-Guests get `401`, or a redirect to `login_path` (from `lyn.json`) with `?next=` when you set one. Signed-in users without the ability get `403`. When sending users back to `next`, use `Page.redirectLocal(next)`: it only follows same-site paths, so it can't be an open redirect.
+Guests get `401`, or a redirect to `login_path` (from `lyn.json`) with `?next=` when you set one. Signed-in users without the ability get `403`. When sending users back to `next`, use `Page.redirectLocal(next)`: it only follows same-site paths, so it can't be an open redirect. (`Page.redirect` itself also refuses other sites; see [Pages](pages.md).)
 
 Register a custom ability/role checker on `ServerRegistry`:
 

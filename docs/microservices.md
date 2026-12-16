@@ -19,7 +19,8 @@ Every outbound request carries:
 - `Content-Type: application/json`
 - `X-Lyn-Rpc: 1`
 - `X-Lyn-Service-Ts: <unix-seconds>`
-- `X-Lyn-Service-Sig-V2: <hmac-sha256-hex>` (computed over `<ts>.<exact JSON body>`)
+- `X-Lyn-Service-Sig-V3: <hmac-sha256-hex>` (computed over `<ts>.POST.<rpc path>.<exact JSON body>`, so it covers the method and path too)
+- `X-Lyn-Service-Sig-V2: <hmac-sha256-hex>` (over `<ts>.<exact JSON body>`; sent for older lyn-java nodes, no longer accepted on its own)
 - `X-Lyn-Service-Sig: <hmac-sha256-hex>` (legacy, body only, kept for other Lyn ports)
 
 ## Verifying Signatures on Worker Services
@@ -30,7 +31,7 @@ Start a worker as a **service node** and Lyn verifies every call itself:
 LYN_SERVICE_SECRET=shared-secret ./bin/lynj serve ./services/billing --port 9001 --service
 ```
 
-`--service` (or `"service_only": true` in `lyn.json`) makes `/_lyn/rpc` refuse any call without a valid `X-Lyn-Service-Sig-V2` (`401`). Each signature is accepted once, so a captured request can't be replayed. The node won't start without `LYN_SERVICE_SECRET` (process environment or `.env`).
+`--service` (or `"service_only": true` in `lyn.json`) makes `/_lyn/rpc` refuse any call without a valid `X-Lyn-Service-Sig-V3` (`401`). Upgrade callers and service nodes together: a node on this version refuses V2-only calls. Each signature is accepted once, so a captured request can't be replayed. The node won't start without `LYN_SERVICE_SECRET` (process environment or `.env`).
 
 On any node that has `LYN_SERVICE_SECRET`, a request that carries a signature is checked even without `--service`. A bad or replayed signature gets `401`. Calls from other Lyn ports that send only the legacy `X-Lyn-Service-Sig` are checked against the body (legacy signatures can't be protected against replay). Unsigned browser RPC is unaffected on such nodes.
 

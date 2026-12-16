@@ -81,7 +81,21 @@ public final class DevServer {
                     hdrs.put(e.getKey().toLowerCase(Locale.ROOT), String.join(", ", e.getValue()));
                 }
             }
-            long max = app.config().maxBodyBytes;
+            java.net.URI target = ex.getRequestURI();
+            // Absolute-form ("GET http://other/admin") is for proxies, and "//other/admin" must not route as "/admin"
+            if (target.getScheme() != null) {
+                byte[] msg = "Bad request target".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                ex.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+                ex.getResponseHeaders().set("Connection", "close");
+                ex.sendResponseHeaders(400, msg.length);
+                try (OutputStream os = ex.getResponseBody()) { os.write(msg); }
+                return;
+            }
+            String path = target.getRawAuthority() != null
+                ? "//" + target.getAuthority() + (target.getPath() == null ? "" : target.getPath())
+                : target.getPath();
+            String qs = target.getRawQuery();
+            long max = app.config().bodyLimitFor(path, ex.getRequestHeaders().getFirst("Content-Type"));
             String cl = ex.getRequestHeaders().getFirst("Content-Length");
             byte[] body;
             try {
@@ -95,8 +109,6 @@ public final class DevServer {
                 try (OutputStream os = ex.getResponseBody()) { os.write(msg); }
                 return;
             }
-            String path = ex.getRequestURI().getPath();
-            String qs = ex.getRequestURI().getRawQuery();
             String ip = ex.getRemoteAddress() != null && ex.getRemoteAddress().getAddress() != null
                 ? ex.getRemoteAddress().getAddress().getHostAddress() : "127.0.0.1";
 

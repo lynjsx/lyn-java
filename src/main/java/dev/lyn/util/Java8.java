@@ -24,6 +24,32 @@ public final class Java8 {
         Files.write(path, content.getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Writes a file only its owner can read (0600 where the file system has POSIX permissions): queue payloads,
+     * cache entries and other data the framework persists may hold personal data or tokens.
+     */
+    public static void writePrivate(Path path, String content) throws IOException {
+        Files.write(path, content.getBytes(StandardCharsets.UTF_8));
+        restrict(path, "rw-------");
+    }
+
+    /** Creates a directory (and parents) only its owner can enter (0700 on POSIX file systems). */
+    public static void createPrivateDirectories(Path dir) throws IOException {
+        boolean existed = Files.isDirectory(dir);
+        Files.createDirectories(dir);
+        if (!existed) restrict(dir, "rwx------");
+    }
+
+    private static void restrict(Path p, String perms) {
+        try {
+            if (Files.getFileStore(p).supportsFileAttributeView(java.nio.file.attribute.PosixFileAttributeView.class)) {
+                Files.setPosixFilePermissions(p, java.nio.file.attribute.PosixFilePermissions.fromString(perms));
+            }
+        } catch (IOException | UnsupportedOperationException ignored) {
+            // Windows / non-POSIX volumes: the directory's ACLs apply
+        }
+    }
+
     public static byte[] readAllBytes(InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
@@ -168,6 +194,8 @@ public final class Java8 {
                                          byte[] body, int timeoutMs) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
+        // A redirect would re-send signed/credentialed requests somewhere the caller didn't choose
+        conn.setInstanceFollowRedirects(false);
         conn.setConnectTimeout(timeoutMs > 0 ? timeoutMs : 15000);
         conn.setReadTimeout(timeoutMs > 0 ? timeoutMs : 15000);
         conn.setUseCaches(false);

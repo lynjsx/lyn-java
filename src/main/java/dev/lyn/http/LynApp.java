@@ -146,9 +146,12 @@ public final class LynApp {
             chain = r -> mw.apply(r, nextFn);
         }
 
+        resolveClient(req, config.trustedProxies);
+
         LynResponse res;
         try {
-            if (config.maxBodyBytes > 0 && req.rawBytes.length > config.maxBodyBytes) {
+            long limit = config.bodyLimitFor(req.path, req.contentType());
+            if (limit > 0 && req.rawBytes.length > limit) {
                 res = LynResponse.json(Java8.linkedMap("ok", false, "error", "Request body too large"), 413);
             } else {
                 res = chain.apply(req);
@@ -157,6 +160,9 @@ public final class LynApp {
             res = handleError(err, req);
         }
         res = hardenResponse(res);
+        if (config.hstsMaxAge > 0 && req.secure) {
+            res.headerIfAbsent("Strict-Transport-Security", "max-age=" + config.hstsMaxAge + "; includeSubDomains");
+        }
 
         double ms = (System.nanoTime() - t0) / 1_000_000.0;
         if (!req.path.startsWith("/_lyn/studio") && !req.path.startsWith("/_lyn/admin")
@@ -172,7 +178,114 @@ public final class LynApp {
         res.headerIfAbsent("X-Content-Type-Options", "nosniff");
         res.headerIfAbsent("X-Frame-Options", "SAMEORIGIN");
         res.headerIfAbsent("Referrer-Policy", "strict-origin-when-cross-origin");
+        res.headerIfAbsent("Cross-Origin-Opener-Policy", "same-origin");
         return res.sanitizeHeaders();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Client address behind trusted proxies
+
+    /**
+     * Sets {@code req.clientIp} and {@code req.secure}. X-Forwarded-For (read right to left, skipping trusted
+     * hops), X-Real-IP and X-Forwarded-Proto count only when the socket peer is one of {@code trusted}; otherwise
+     * the socket address is the client and the headers are ignored.
+     */
+    public static void resolveClient(LynRequest req, List<String> trusted) {
+        req.clientIp = req.remoteAddr;
+        if (trusted == null || trusted.isEmpty() || !isTrustedProxy(req.remoteAddr, trusted)) return;
+        String xff = req.header("x-forwarded-for");
+        String client = null;
+        if (xff != null) {
+            String[] hops = xff.split(",");
+            for (int i = hops.length - 1; i >= 0; i--) {
+                String hop = hops[i].trim();
+                if (ipBytes(hop) == null) break;          // garbage: stop at the last address we could trust
+                client = hop;
+                if (!isTrustedProxy(hop, trusted)) break; // the first untrusted hop is the client
+            }
+        } else if (req.header("x-real-ip") != null && ipBytes(req.header("x-real-ip").trim()) != null) {
+            client = req.header("x-real-ip").trim();
+        }
+        if (client != null) req.clientIp = client;
+        String proto = req.header("x-forwarded-proto");
+        if (proto != null && proto.split(",")[0].trim().equalsIgnoreCase("https")) req.secure = true;
+    }
+
+    /** True when {@code ip} is listed in {@code trusted} (addresses or CIDR ranges such as 10.0.0.0/8, fd00::/8). */
+    public static boolean isTrustedProxy(String ip, List<String> trusted) {
+        byte[] addr = ipBytes(ip);
+        if (addr == null || trusted == null) return false;
+        for (String entry : trusted) {
+            if (entry == null) continue;
+            String e = entry.trim();
+            int slash = e.indexOf('/');
+            byte[] net = ipBytes(slash >= 0 ? e.substring(0, slash) : e);
+            if (net == null || net.length != addr.length) continue;
+            int bits = net.length * 8;
+            if (slash >= 0) {
+                try { bits = Integer.parseInt(e.substring(slash + 1).trim()); } catch (NumberFormatException nfe) { continue; }
+                if (bits < 0 || bits > net.length * 8) continue;
+            }
+            boolean match = true;
+            for (int b = 0; b < bits && match; b++) {
+                int mask = 0x80 >>> (b % 8);
+                match = (addr[b / 8] & mask) == (net[b / 8] & mask);
+            }
+            if (match) return true;
+        }
+        return false;
+    }
+
+    /** The bytes of an IP literal (never a DNS lookup), or null when {@code s} isn't one. */
+    static byte[] ipBytes(String s) {
+        if (s == null) return null;
+        String a = s.trim();
+        if (a.startsWith("[") && a.endsWith("]")) a = a.substring(1, a.length() - 1);
+        int pct = a.indexOf('%');
+        if (pct >= 0) a = a.substring(0, pct);
+        if (a.isEmpty() || !a.matches("[0-9A-Fa-f:.]+")) return null;
+        if (a.indexOf(':') < 0 && !a.matches("\\d{1,3}(?:\\.\\d{1,3}){3}")) return null;
+        try {
+            return java.net.InetAddress.getByName(a).getAddress();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Redirects
+
+    private static final Pattern SCHEME_RE = Pattern.compile("\\A[A-Za-z][A-Za-z0-9+.-]*:");
+
+    /**
+     * Whether a server-side Page.redirect target stays on this app: a local path ("/x", never "//host" or
+     * "/\\host"), a relative one, or an http(s) URL for this request's Host or a configured redirect_hosts entry.
+     * Page.redirectExternal(url) skips this check.
+     */
+    boolean isAllowedRedirect(String url, LynRequest req) {
+        if (url == null || url.isEmpty()) return false;
+        for (int i = 0; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c < 0x20 || c == 0x7f || c == '\\') return false;
+        }
+        if (url.startsWith("/")) return Page.isLocalPath(url);
+        if (!SCHEME_RE.matcher(url).find()) return true; // relative: "edit", "?page=2", "../list"
+        try {
+            java.net.URI u = new java.net.URI(url);
+            String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+            if ((!scheme.equals("http") && !scheme.equals("https")) || u.getHost() == null) return false;
+            String host = u.getHost().toLowerCase(Locale.ROOT);
+            if (config.redirectHosts.contains(host)) return true;
+            String reqHost = req.header("host");
+            if (reqHost == null) return false;
+            String h = reqHost.trim().toLowerCase(Locale.ROOT);
+            if (h.startsWith("[")) h = h.substring(1, Math.max(1, h.indexOf(']')));
+            else if (h.indexOf(':') >= 0 && h.indexOf(':') == h.lastIndexOf(':')) h = h.substring(0, h.indexOf(':'));
+            String uh = host.startsWith("[") ? host.substring(1, host.length() - 1) : host;
+            return uh.equals(h);
+        } catch (java.net.URISyntaxException e) {
+            return false;
+        }
     }
 
     public static boolean isLoopback(String ip) {
@@ -238,6 +351,18 @@ public final class LynApp {
         if (config.studioRemote) return true;
         if (!isLoopback(req.remoteAddr)) return false;
         for (String h : PROXY_HEADERS) if (req.header(h) != null) return false;
+        // Another site's page (a link, an <img>, a form, a script tag) never reaches Studio, GET included
+        String site = req.header("sec-fetch-site");
+        if (site != null && site.trim().equalsIgnoreCase("cross-site")) return false;
+        String origin = req.header("origin");
+        if (origin != null) {
+            try {
+                java.net.URI o = new java.net.URI(origin.trim());
+                if (o.getHost() == null || !isLocalHostHeader(o.getHost(), config.studioHosts)) return false;
+            } catch (java.net.URISyntaxException e) {
+                return false;
+            }
+        }
         return isLocalHostHeader(req.header("host"), config.studioHosts);
     }
 
@@ -338,7 +463,13 @@ public final class LynApp {
                 if (denied != null) return denied;
                 RenderResult out = project.renderPage(pm.route(), pm.params(), path, req.query(), activeUser);
                 if (out.redirectUrl() != null) {
-                    return LynResponse.redirect(out.redirectUrl(), out.redirectStatus());
+                    String loc = out.redirectUrl();
+                    if (!out.redirectExternal() && !isAllowedRedirect(loc, req)) {
+                        System.err.println("[lyn] refused an off-site Page.redirect to " + LynResponse.sanitizeHeaderValue(loc)
+                            + " (use Page.redirectExternal or redirect_hosts); sending / instead");
+                        loc = "/";
+                    }
+                    return LynResponse.redirect(loc, out.redirectStatus());
                 }
                 return LynResponse.html(out.html(), out.status(), out.headers());
             }
@@ -367,6 +498,9 @@ public final class LynApp {
         int status = 0;
         if (ce.auth() != null) {
             status = project.serverRegistry().authStatus(ce.auth(), activeUser);
+        }
+        if (status == 0 && ce.rateLimit() != null) {
+            project.serverRegistry().checkRateLimit("page:" + route.comp(), ce.rateLimit(), req.clientIp());
         }
         if (status == 0 && ce.permissions() != null && !ce.permissions().isEmpty()) {
             for (PermissionAnn p : ce.permissions()) {
@@ -422,7 +556,8 @@ public final class LynApp {
      * a service-only node (lynj serve --service, "service_only": true) also refuses unsigned RPCs.
      */
     private LynResponse checkServiceSignature(LynRequest req) {
-        boolean signed = req.header("x-lyn-service-sig-v2") != null || req.header("x-lyn-service-sig") != null;
+        boolean signed = req.header("x-lyn-service-sig-v3") != null || req.header("x-lyn-service-sig-v2") != null
+            || req.header("x-lyn-service-sig") != null;
         if (!signed && !config.serviceOnly) return null;
         String secret = dev.lyn.service.LynService.serviceSecret();
         if (secret == null) {
@@ -431,7 +566,7 @@ public final class LynApp {
                 : null; // no secret: signatures mean nothing here, the call is an ordinary RPC
         }
         boolean ok;
-        if (req.header("x-lyn-service-sig-v2") != null || config.serviceOnly) {
+        if (req.header("x-lyn-service-sig-v3") != null || req.header("x-lyn-service-sig-v2") != null || config.serviceOnly) {
             ok = dev.lyn.service.LynService.verifyRequest(req, secret, 300);
         } else {
             // Legacy body-only signature (other Lyn ports): checked, though it can't be protected against replay
@@ -502,11 +637,11 @@ public final class LynApp {
             return project.serverRegistry().invokeNamed(
                 entry.name(), entry.target(), entry.method(), entry.params(),
                 entry.auth(), entry.permissions(), entry.rateLimit(),
-                (Map<String, Object>) rawArgs, activeUser, req.remoteAddr, req
+                (Map<String, Object>) rawArgs, activeUser, req.clientIp(), req
             );
         }
         List<Object> positional = rawArgs instanceof List<?> ? (List<Object>) rawArgs : Collections.<Object>emptyList();
-        return project.serverRegistry().invoke(fn, positional, activeUser, req.remoteAddr);
+        return project.serverRegistry().invoke(fn, positional, activeUser, req.clientIp());
     }
 
     private LynResponse handleLive(LynRequest req, Object activeUser) {
@@ -566,7 +701,7 @@ public final class LynApp {
     private LynResponse handleEndpoint(EndpointRoute ep, Map<String, String> params, LynRequest req, Object activeUser) {
         project.serverRegistry().checkAuth(ep.auth(), activeUser);
         project.serverRegistry().checkPermissions(ep.permissions(), activeUser);
-        project.serverRegistry().checkRateLimit("endpoint:" + ep.name(), ep.rateLimit(), req.remoteAddr);
+        project.serverRegistry().checkRateLimit("endpoint:" + ep.name(), ep.rateLimit(), req.clientIp());
         ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), activeUser);
         Object res = ComponentContext.withContext(ctx, () -> {
             Class<?>[] pTypes = ep.method().getParameterTypes();

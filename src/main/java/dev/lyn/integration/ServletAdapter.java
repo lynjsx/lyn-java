@@ -41,7 +41,7 @@ public final class ServletAdapter {
         }
 
         byte[] body = new byte[0];
-        long max = app.config().maxBodyBytes;
+        long max = app.config().bodyLimitFor(path, headers.get("content-type"));
         try {
             String cl = headers.get("content-length");
             if (max > 0 && cl != null && Long.parseLong(cl.trim()) > max) throw new Java8.TooLargeException(max);
@@ -59,6 +59,12 @@ public final class ServletAdapter {
         }
 
         LynRequest lreq = new LynRequest(method, path, qs, headers, body, remoteAddr, user);
+        try {
+            Object sec = invoke(servletReq, "isSecure");
+            lreq.secure = Boolean.TRUE.equals(sec);
+        } catch (Exception ignored) {
+            // not a servlet request with isSecure(): leave it to a trusted proxy's X-Forwarded-Proto
+        }
         LynResponse lres = app.handle(lreq);
 
         invoke(servletRes, "setStatus", new Class<?>[]{ int.class }, new Object[]{ lres.status });

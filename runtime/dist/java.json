@@ -42,7 +42,7 @@
   "range": "range(t,r){const u=Math.trunc(toNum(t)),n=Math.trunc(toNum(r)),o=[];for(let t=u;t<=n;t++)o.push(t);return o}",
   "slice": "slice(t,a,r){if(!Array.isArray(t))return[];const n=t.length,h=Math.max(0,Math.min(n,Math.trunc(toNum(a)))),u=null==r?n:Math.max(h,Math.min(n,Math.trunc(toNum(r))));return t.slice(h,u)}",
   "sortBy": "sortBy(r,t,e){if(!Array.isArray(r))return[];const o=r=>\"number\"==typeof r||\"string\"==typeof r&&\"\"!==r.trim()&&!Number.isNaN(Number(r)),n=!0===e?-1:1;return r.slice().sort((r,e)=>{const s=null==r?null:r[t],u=null==e?null:e[t];let l;if(o(s)&&o(u))l=Number(s)-Number(u);else{const r=toStr(s).toLowerCase(),t=toStr(u).toLowerCase();l=r<t?-1:r>t?1:0}return n*(l<0?-1:l>0?1:0)})}",
-  "withKey": "withKey(t,r,s){const a=isMap(t)?Object.assign({},t):{};return a[toStr(r)]=s,a}",
+  "withKey": "withKey(e,r,t){const o={},a=(e,r)=>Object.defineProperty(o,e,{value:r,writable:!0,enumerable:!0,configurable:!0});if(isMap(e))for(const r of Object.keys(e))a(r,e[r]);return a(toStr(r),t),o}",
   "fieldErrors": "fieldErrors(r){const t=r&&r.data&&r.data.errors,a={};if(!isMap(t))return a;for(const r of Object.keys(t)){const o=t[r];a[r]=Array.isArray(o)?o.length?o[0]:\"\":o}return a}",
   "without": "without:(r,a)=>Array.isArray(r)?r.filter(r=>!jv.eq(r,a)):[]",
   "zIndex": "zIndex:(o,t)=>(({base:0,dropdown:1e3,sticky:1100,overlay:1200,modal:1300,popover:1400,toast:1500,tooltip:1600}[toStr(o||\"base\")]??0)+toNum(t))",
