@@ -155,12 +155,16 @@ public final class BrowserRuntime {
         sb.append("<script src=\"").append(base).append("/lyn.js?v=").append(v).append("\" data-lyn-runtime></script>\n");
 
         Set<String> mods = new HashSet<>(modules != null ? modules : Collections.<String>emptyList());
-        if (spa || dev) mods.add("nav");
-        if (dev) mods.add("hmr");
+        if (dev) {
+            // Load all runtime modules in dev mode so adding live()/call()/context()/state() during HMR works without a full reload
+            mods.addAll(MODULE_ORDER);
+        } else if (spa) {
+            mods.add("nav");
+        }
 
         for (String m : MODULE_ORDER) {
             if (mods.contains(m)) {
-                sb.append("<script src=\"").append(base).append('/').append(m).append(".js?v=").append(v).append("\"></script>\n");
+                sb.append("<script src=\"").append(base).append('/').append(m).append(".js?v=").append(v).append("\" data-lyn-runtime></script>\n");
             }
         }
 
@@ -168,7 +172,7 @@ public final class BrowserRuntime {
         String inline = jvBundle + (compJs != null ? compJs : "");
         if (!inline.isEmpty()) {
             inline = escapeInlineScript(inline);
-            sb.append("<script>\n").append(inline).append("\n</script>\n");
+            sb.append("<script data-lyn-components>\n").append(inline).append("\n</script>\n");
         }
         if (stateHtml != null && !stateHtml.isEmpty()) sb.append(stateHtml);
         return sb.toString();

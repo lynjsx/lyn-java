@@ -1,6 +1,17 @@
-# Lyn Studio, LSP 3.17 & Testing (`LynAppTester`)
+# Hot Module Replacement (HMR), Lyn Studio, LSP 3.17 & Testing (`LynAppTester`)
 
-Lyn Java ships with the same built-in developer experience shared across the LynJSX ecosystem: **Lyn Studio**, a zero-dependency **LSP 3.17 language server**, and **`LynAppTester`**.
+Lyn Java ships with the same built-in developer experience shared across the LynJSX ecosystem: **state-preserving Hot Module Replacement (HMR)**, **Lyn Studio**, a zero-dependency **LSP 3.17 language server**, and **`LynAppTester`**.
+
+## Hot Module Replacement (HMR, `/_lyn/hmr`)
+
+Enabled automatically in development (`"dev": true` in `lyn.json` and not in production), Lyn Java's HMR shares the exact `hmr.js` protocol used across `phpeir` and `lyn-go`:
+
+- **Document markers & runtime loading**: Dev pages emit `<meta name="lyn-hmr" content="/_lyn/hmr">` in `<head>`, tag every external runtime `<script>` with `data-lyn-runtime`, and tag the inline helper + component registration `<script>` with `data-lyn-components`. In dev mode, all runtime modules (`blocks`, `components`, `context`, `server`, `live`, `call`, `nav`, `hmr`) are loaded upfront so adding `state()`, `live()`, `call()`, or `context()` to a page hot-swaps without a full reload.
+- **State-preserving hot-swap**: When `.lynj` files, helper `.java` files under `src/` or `ui/`, or `lyn.json` change, `LynProject` recompiles in-process, atomically swaps the `URLClassLoader`, and `hmr.js` replaces the page body in place while preserving each island's `state()` (matched by component & position), shared `context()`, scroll position, and dispatching a `lyn:hot` event.
+- **CSS-only hot-swap**: Editing any `.css` file under `public/` updates only the `css` fingerprint; `hmr.js` cache-busts local `<link rel="stylesheet">` tags with `?lyn-hmr=<timestamp>` without touching the DOM or resetting state.
+- **Compile error overlay & instant recovery**: `LynProject.hmrFingerprint()` computes `code` and `css` SHA-1 digests purely from file metadata/content (never compiling), and `LynApp` serves `/_lyn/hmr` *before* triggering `reloadIfChanged()`. If a `.lynj` file has a JSX syntax or `javac` type error, `/_lyn/hmr` still returns `200 OK` with the updated `code` hash, while `GET /` returns HTTP `500` (`<title>Lyn error</title>` + `<pre>`) without poisoning dirty tracking. `hmr.js` displays a top error overlay and automatically clears it and swaps the fixed page the moment you save.
+- **SSE push + JSON poll fallback**: `DevServer` upgrades `GET /_lyn/hmr` requests with `Accept: text/event-stream` to a live SSE push stream (`data: {"code":...,"css":...,"version":...}\n\n` on a dedicated daemon pool so open tabs never starve HTTP workers). Plain requests (and Spring Boot / Servlet deployments via `ServletAdapter`) receive a `Cache-Control: no-store` JSON snapshot and `hmr.js` automatically falls back to polling.
+- **Security & `--prod` disablement**: `/_lyn/hmr` enforces the same local-developer checks as Studio (dev mode + non-production env, loopback peer `127.0.0.1`/`::1`, local `Host` header, no `Forwarded`/`X-Forwarded-*`/`X-Real-IP` proxy headers, no cross-site `Sec-Fetch-Site` or off-origin `Origin`). In production (`--prod`, `dev: false`, or `LYN_ENV`/`APP_ENV=production`), `<meta name="lyn-hmr">` and `hmr.js` are never emitted, production pages remain 100% tree-shaken (0 bytes JS on static MPA pages), and `/_lyn/hmr` returns `404`.
 
 ## Lyn Studio (`/_lyn/studio`)
 

@@ -55,7 +55,7 @@ public LynNode TaskList() {
   - `AdminPanel`, `Admin`, `Permissions` (built-in `/_lyn/admin` Application Admin Console with 9 typed renderers, CSV Import/Export, Login + Localhost Admin Picker, SVG-only icons, fixed 9-guide Docs dock, Access Control tab, and granular RBAC Permission Objects)
   - `LynEvents` (synchronous domain event bus)
   - `LynService` (HMAC-SHA256 signed microservices RPC mesh + `lynj serve --split`)
-- **Built-in Tooling**: `lynj` CLI, unified **Lyn Studio (`/_lyn/studio`)** with topbar `Admin` link, **Lyn Admin (`/_lyn/admin`)**, built-in **LSP 3.17** (`lynj lsp`), and fluent **`LynAppTester`**.
+- **Built-in Tooling & State-Preserving HMR**: `lynj` CLI, zero-config **Hot Module Replacement** (`/_lyn/hmr` with SSE push + JSON poll fallback, state/scroll-preserving `.lynj`/`.java` hot-swap, CSS-only hot-swap, live compile error overlay, strictly loopback-only and disabled under `--prod`), unified **Lyn Studio (`/_lyn/studio`)** with topbar `Admin` link, **Lyn Admin (`/_lyn/admin`)**, built-in **LSP 3.17** (`lynj lsp`), and fluent **`LynAppTester`**.
 
 ## Quick Start
 
@@ -109,4 +109,4 @@ For AI coding assistants and LLMs, see [llms.txt](llms.txt).
 | [Queue & Schedule](docs/queue-and-schedule.md) | Durable `LynQueue`, live job progress UI, 5-field `LynSchedule` |
 | [Microservices](docs/microservices.md) | `LynService` HMAC-SHA256 RPC mesh & `--split` |
 | [Spring Boot & Servlet](docs/spring-and-servlet.md) | Zero-dep Thymeleaf/JSP `ViewHelper`, `jakarta.servlet` & `javax.servlet` |
-| [Studio, LSP & Testing](docs/studio-lsp-testing.md) | `/_lyn/studio`, `lynj lsp`, and `LynAppTester` |
+| [Studio, HMR, LSP & Testing](docs/studio-lsp-testing.md) | State-preserving HMR (`/_lyn/hmr`), `/_lyn/studio`, `lynj lsp`, and `LynAppTester` |

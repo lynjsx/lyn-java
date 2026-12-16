@@ -72,6 +72,7 @@ public final class ServerRegistry {
     private volatile AuthChecker authChecker;
 
     public void setAuthChecker(AuthChecker checker) { this.authChecker = checker; }
+    public AuthChecker authChecker() { return this.authChecker; }
 
     public void register(Entry entry) { fns.put(entry.name(), entry); }
     public boolean has(String name) { return fns.containsKey(name); }

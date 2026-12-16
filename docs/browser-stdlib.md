@@ -57,4 +57,4 @@ Inspect the exact helpers and runtime modules emitted for any `.lynj` file via *
 ./bin/lynj compile examples/taskboard/ui/pages/index.lynj --js
 ```
 
-Runtime modules (`blocks.js`, `components.js`, `context.js`, `server.js`, `live.js`, `call.js`, `nav.js`, `hmr.js`) are similarly included **only when used**, keeping static pages at **0 bytes JS**.
+In production, runtime modules (`blocks.js`, `components.js`, `context.js`, `server.js`, `live.js`, `call.js`, `nav.js`) are included **only when used** (`hmr.js` is never loaded), keeping static MPA pages at **0 bytes JS**. In development mode (`dev: true`), all runtime modules plus `hmr.js` are loaded so adding `state()`, `live()`, `call()`, or `context()` during Hot Module Replacement works without a full page reload.

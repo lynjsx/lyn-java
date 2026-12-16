@@ -137,24 +137,33 @@ public final class LynApp {
 
     public LynResponse handle(LynRequest req) {
         long t0 = System.nanoTime();
-        if (config.dev) project.reloadIfChanged();
-
-        Function<LynRequest, LynResponse> chain = this::dispatch;
-        for (int i = middlewares.size() - 1; i >= 0; i--) {
-            final Middleware mw = middlewares.get(i);
-            final Function<LynRequest, LynResponse> nextFn = chain;
-            chain = r -> mw.apply(r, nextFn);
-        }
-
         resolveClient(req, config.trustedProxies);
 
         LynResponse res;
         try {
-            long limit = config.bodyLimitFor(req.path, req.contentType());
-            if (limit > 0 && req.rawBytes.length > limit) {
-                res = LynResponse.json(Java8.linkedMap("ok", false, "error", "Request body too large"), 413);
+            if (req.path.equals("/_lyn/hmr")) {
+                // Handled BEFORE reloadIfChanged() so a broken .lynj still returns 200 with the updated code hash
+                if ((req.method.equals("GET") || req.method.equals("HEAD")) && hmrAllowed(req)) {
+                    res = LynResponse.json(project.hmrFingerprint(), 200, Java8.mapOf("Cache-Control", "no-store"));
+                } else {
+                    res = LynResponse.text("Not found", 404);
+                }
             } else {
-                res = chain.apply(req);
+                long limit = config.bodyLimitFor(req.path, req.contentType());
+                if (limit > 0 && req.rawBytes.length > limit) {
+                    res = LynResponse.json(Java8.linkedMap("ok", false, "error", "Request body too large"), 413);
+                } else {
+                    if (config.hmrEnabled() && !req.path.startsWith("/_lyn/assets/")) {
+                        project.reloadIfChanged();
+                    }
+                    Function<LynRequest, LynResponse> chain = this::dispatch;
+                    for (int i = middlewares.size() - 1; i >= 0; i--) {
+                        final Middleware mw = middlewares.get(i);
+                        final Function<LynRequest, LynResponse> nextFn = chain;
+                        chain = r -> mw.apply(r, nextFn);
+                    }
+                    res = chain.apply(req);
+                }
             }
         } catch (Throwable err) {
             res = handleError(err, req);
@@ -366,6 +375,28 @@ public final class LynApp {
         return isLocalHostHeader(req.header("host"), config.studioHosts);
     }
 
+    /**
+     * HMR answers only a local developer in dev mode (never in production): dev enabled, non-production
+     * environment, loopback peer, local Host header, no proxy headers, and no cross-site Origin / Sec-Fetch-Site.
+     */
+    public boolean hmrAllowed(LynRequest req) {
+        if (!config.hmrEnabled()) return false;
+        if (!isLoopback(req.remoteAddr)) return false;
+        for (String h : PROXY_HEADERS) if (req.header(h) != null) return false;
+        String site = req.header("sec-fetch-site");
+        if (site != null && site.trim().equalsIgnoreCase("cross-site")) return false;
+        String origin = req.header("origin");
+        if (origin != null) {
+            try {
+                java.net.URI o = new java.net.URI(origin.trim());
+                if (o.getHost() == null || !isLocalHostHeader(o.getHost(), config.studioHosts)) return false;
+            } catch (java.net.URISyntaxException e) {
+                return false;
+            }
+        }
+        return isLocalHostHeader(req.header("host"), config.studioHosts);
+    }
+
     /** Host header (port stripped) is localhost, *.localhost, 127.x.x.x, [::1], or listed in {@code extra}. */
     public static boolean isLocalHostHeader(String hostHeader, List<String> extra) {
         if (hostHeader == null) return true; // HTTP/1.0 clients and in-process tests send none
@@ -420,10 +451,6 @@ public final class LynApp {
                 "Content-Type", "application/javascript; charset=utf-8",
                 "Cache-Control", config.dev ? "no-cache" : "public, max-age=31536000, immutable"
             ), js.getBytes(StandardCharsets.UTF_8));
-        }
-
-        if (path.equals("/_lyn/hmr")) {
-            return LynResponse.json(Java8.mapOf("version", project.versionHash()), 200, Java8.mapOf("Cache-Control", "no-store"));
         }
 
         if (path.equals(config.rpcPath)) {
@@ -791,9 +818,9 @@ public final class LynApp {
         }
         String safe = LynProject.escHtml(config.dev ? msg : ("Internal server error (ref " + ref + ")"));
         return LynResponse.html(
-            "<!doctype html><html><body style=\"font-family:system-ui;padding:32px;background:#1e1e1e;color:#f4f4f4\">"
+            "<!doctype html><html><head><title>Lyn error</title></head><body style=\"font-family:system-ui;padding:32px;background:#1e1e1e;color:#f4f4f4\">"
             + "<h1>500 Error</h1><pre style=\"background:#111;padding:16px;border-radius:6px;overflow:auto\">" + safe + "</pre></body></html>",
-            500, Collections.<String, String>emptyMap()
+            500, Java8.mapOf("Cache-Control", "no-store")
         );
     }
 }

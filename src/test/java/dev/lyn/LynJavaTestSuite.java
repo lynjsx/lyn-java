@@ -85,6 +85,9 @@ public final class LynJavaTestSuite {
         test("Common hardening baseline (H-01..H-35): Studio cross-site, token purposes & revocation, COOP/HSTS, JSON limit, request targets, redirects, trusted proxies, page @RateLimit, admin sessions, mesh V3, validation, srcset, private files, outbound", () -> {
             assertions += CommonHardeningTest.runAll();
         });
+        test("Hot Module Replacement (HMR): meta/data-lyn-* tags, loopback/prod guards, fingerprint, hot recompile, error overlay recovery, SSE push & Node hmr.js E2E", () -> {
+            assertions += HmrTest.runAll();
+        });
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }

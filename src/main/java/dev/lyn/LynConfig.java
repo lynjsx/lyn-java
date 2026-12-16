@@ -82,8 +82,14 @@ public final class LynConfig {
         return maxBodyBytes;
     }
 
-    /** Studio is only ever served in dev mode with studio enabled. */
-    public boolean studioEnabled() { return dev && studio; }
+    /** True when running in production (dev disabled or LYN_ENV/APP_ENV=production or --prod). */
+    public boolean isProduction() { return !dev || isProductionEnv(); }
+
+    /** Hot Module Replacement is only ever active in dev mode outside production. */
+    public boolean hmrEnabled() { return dev && !isProductionEnv(); }
+
+    /** Studio is only ever served in dev mode with studio enabled (never in production). */
+    public boolean studioEnabled() { return dev && studio && !isProductionEnv(); }
 
     public LynConfig(Path root, Path uiDir, Path publicDir, Path cacheDir,
                      String title, String navigation, String rpcPath, String livePath,

@@ -34,9 +34,19 @@ lynj serve examples/taskboard \
 
 - `--host`: Bind interface (default `127.0.0.1`).
 - `--port`: TCP port (default `8084`).
-- `--prod`: Production mode: no hot reload, HMR script or Studio, and the process counts as production everywhere (`LYN_APP_SECRET` becomes required for sessions; a warning is printed at start-up when it is missing).
+- `--prod`: Production mode: disables hot reload, `<meta name="lyn-hmr">`, `hmr.js`, `/_lyn/hmr` (returns `404`), and Studio; runtime assets are strictly tree-shaken (0 bytes JS on static MPA pages), and the process counts as production everywhere (`LYN_APP_SECRET` becomes required for sessions; a warning is printed at start-up when it is missing).
 - `--service`: Service-mesh node: every `/_lyn/rpc` call must carry a valid, unreplayed `X-Lyn-Service-Sig-V3`. Needs `LYN_SERVICE_SECRET` (the command exits otherwise). See [Microservices](microservices.md).
 - `--split`: Comma-separated `service=baseUrl` pairs registered into `LynService` for microservice offloading.
+
+## Hot Module Replacement (HMR)
+
+When running `lynj serve` in development mode (without `--prod` and when `LYN_ENV`/`APP_ENV` is not `production`), Lyn Java enables zero-config **Hot Module Replacement** on `/_lyn/hmr`:
+
+- **State-preserving `.lynj` & helper `.java` hot-swap**: Saving a `.lynj` file, a helper `.java` file under `src/` or `ui/`, or `lyn.json` recompiles in-process and swaps the page body in place while preserving interactive island `state()`, shared `context()`, and scroll position.
+- **CSS hot-swap**: Saving any `.css` file under `public/` updates matching `<link rel="stylesheet">` tags in place without reloading the page or resetting island state.
+- **Compile error overlay**: Syntax or `javac` type errors return HTTP `500` with `<title>Lyn error</title>` and the `.lynj` `file:line` diagnostic in `<pre>`, shown as an in-page overlay by `hmr.js`. Because `/_lyn/hmr` computes a stat-based fingerprint without compiling, saving the fix immediately recompiles, dismisses the overlay, and restores state.
+- **SSE push + JSON poll fallback**: Standalone `DevServer` streams `text/event-stream` pushes on `GET /_lyn/hmr` (`Accept: text/event-stream`, ~150 ms change detection); when embedded in Spring Boot / Servlet adapters, `/_lyn/hmr` serves a JSON snapshot (`{"code":...,"css":...,"version":...}` with `Cache-Control: no-store`) and `hmr.js` automatically falls back to polling.
+- **Loopback-only & disabled in production**: `/_lyn/hmr` only answers loopback clients with a local `Host` header and no proxy or cross-site headers. With `--prod`, `dev: false`, or `LYN_ENV=production`, `<meta name="lyn-hmr">` and `hmr.js` are omitted and `/_lyn/hmr` returns `404`.
 
 ## CI / GitHub Actions Diagnostics
 

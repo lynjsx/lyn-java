@@ -201,6 +201,9 @@ public final class LynCli {
         if (app.adminPanel() != null) {
             out.println("  Lyn Admin UI:  " + server.baseUrl() + app.adminPanel().prefix());
         }
+        if (cfg.hmrEnabled()) {
+            out.println("  HMR:           " + server.baseUrl() + "/_lyn/hmr (SSE push + poll fallback)");
+        }
         if (cfg.dev && !LynApp.isLoopback(host)) {
             err.println("WARNING: dev mode (hot reload, Studio, detailed errors) on non-loopback host " + host + "; use --prod to deploy.");
         }

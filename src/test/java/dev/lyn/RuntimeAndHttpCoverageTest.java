@@ -540,7 +540,12 @@ public final class RuntimeAndHttpCoverageTest {
                 ok(t.app() == app, "LynAppTester.app()");
 
                 // /_lyn/hmr
-                t.get("/_lyn/hmr").assertOk().assertJsonPath("version", app.project().versionHash());
+                Map<String, String> hmrFp = app.project().hmrFingerprint();
+                t.get("/_lyn/hmr").assertOk()
+                 .assertHeader("Cache-Control", "no-store")
+                 .assertJsonPath("code", hmrFp.get("code"))
+                 .assertJsonPath("css", hmrFp.get("css"))
+                 .assertJsonPath("version", hmrFp.get("code"));
 
                 // @Route("/custom/{id}") + full HTML <title> replacement & no </body>
                 t.get("/custom/99").assertOk().assertSee("<title>Custom 99</title>");

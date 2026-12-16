@@ -18,7 +18,10 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.*;
 import java.util.stream.Collectors;
@@ -252,10 +255,33 @@ public final class LynProject {
         CompiledPattern(Pattern regex, List<String> names) { this.regex = regex; this.names = names; }
     }
 
+    private static final Set<String> HMR_SKIP_DIRS = new HashSet<>(Arrays.asList(
+        ".git", "node_modules", "target", "build", ".lyn-cache"
+    ));
+    private static final int MAX_HMR_FILES = 5000;
+    private static final long RECENT_MTIME_MS = 2000L;
+    private static final long MAX_RECENT_HASH_BYTES = 2L * 1024L * 1024L;
+
+    private static final class FileDigest {
+        final long mtimeMillis;
+        final int mtimeNanos;
+        final long size;
+        final String sha1;
+
+        FileDigest(long mtimeMillis, int mtimeNanos, long size, String sha1) {
+            this.mtimeMillis = mtimeMillis;
+            this.mtimeNanos = mtimeNanos;
+            this.size = size;
+            this.sha1 = sha1;
+        }
+    }
+
     private final LynConfig config;
     private final LiveHub liveHub = LiveHub.global();
     private volatile ServerRegistry serverReg = new ServerRegistry();
-    private final Map<Path, Long> fileMtimes = new LinkedHashMap<>();
+    private final Map<Path, FileDigest> hmrDigests = new ConcurrentHashMap<>();
+    private volatile String lastBuiltCodeHash = null;
+    private volatile boolean lastBuildFailed = false;
     private final Map<Path, CompiledFile> compiledFiles = new LinkedHashMap<>();
     /** Generated classes this project registered with LynSourceMap (replaced on every rebuild). */
     private final List<String> sourceMapped = new ArrayList<>();
@@ -337,18 +363,123 @@ public final class LynProject {
         return this;
     }
 
-    public synchronized boolean reloadIfChanged() {
-        if (!config.dev) return false;
-        List<Path> found = discoverFiles();
-        boolean changed = found.size() != fileMtimes.size();
-        if (!changed) {
-            for (Path p : found) {
-                long mt = mtime(p);
-                if (!Objects.equals(fileMtimes.get(p), mt)) { changed = true; break; }
+    /**
+     * Fast stat-based HMR fingerprint for development mode. Never invokes the compiler, so editing a
+     * {@code .lynj} file into a syntax or type error still produces a new {@code code} hash.
+     *
+     * @return map containing {@code code}, {@code css}, and {@code version} (equal to {@code code})
+     */
+    public Map<String, String> hmrFingerprint() {
+        String code = hmrCodeFingerprint();
+        String css = hmrCssFingerprint();
+        Map<String, String> out = new LinkedHashMap<>();
+        out.put("code", code);
+        out.put("css", css);
+        out.put("version", code);
+        return out;
+    }
+
+    private String hmrCodeFingerprint() {
+        Set<Path> files = new TreeSet<>();
+        collectByExt(config.uiDir, files, ".lynj", ".java");
+        collectByExt(config.root.resolve("src"), files, ".java");
+        Path lynJson = config.root.resolve("lyn.json").toAbsolutePath().normalize();
+        if (Files.isRegularFile(lynJson)) files.add(lynJson);
+        return digestPaths(files);
+    }
+
+    private String hmrCssFingerprint() {
+        Set<Path> files = new TreeSet<>();
+        collectByExt(config.publicDir, files, ".css");
+        return digestPaths(files);
+    }
+
+    private static void collectByExt(final Path dir, final Set<Path> out, final String... exts) {
+        if (dir == null || !Files.isDirectory(dir)) return;
+        try {
+            Files.walkFileTree(dir, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes attrs) {
+                    if (out.size() >= MAX_HMR_FILES) return FileVisitResult.TERMINATE;
+                    Path name = d.getFileName();
+                    if (!d.equals(dir) && name != null && HMR_SKIP_DIRS.contains(name.toString())) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (out.size() >= MAX_HMR_FILES) return FileVisitResult.TERMINATE;
+                    if (attrs.isRegularFile()) {
+                        String fn = file.getFileName().toString().toLowerCase(Locale.ROOT);
+                        for (String ext : exts) {
+                            if (fn.endsWith(ext)) {
+                                out.add(file.toAbsolutePath().normalize());
+                                break;
+                            }
+                        }
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException ignored) {}
+    }
+
+    private String digestPaths(Set<Path> files) {
+        long nowMs = System.currentTimeMillis();
+        StringBuilder sb = new StringBuilder();
+        for (Path p : files) {
+            try {
+                BasicFileAttributes attrs = Files.readAttributes(p, BasicFileAttributes.class);
+                long mtMs = attrs.lastModifiedTime().toMillis();
+                int mtNs = attrs.lastModifiedTime().toInstant().getNano();
+                long sz = attrs.size();
+                FileDigest cached = hmrDigests.get(p);
+                String contentSha;
+                if (cached != null && cached.mtimeMillis == mtMs && cached.mtimeNanos == mtNs
+                    && cached.size == sz && Math.abs(nowMs - mtMs) > RECENT_MTIME_MS) {
+                    contentSha = cached.sha1;
+                } else {
+                    contentSha = sz <= MAX_RECENT_HASH_BYTES ? sha1FileBytes(p) : "";
+                    hmrDigests.put(p, new FileDigest(mtMs, mtNs, sz, contentSha));
+                }
+                sb.append(displayPath(p)).append('|').append(mtMs).append(':').append(mtNs)
+                  .append('|').append(sz).append('|').append(contentSha).append('\n');
+            } catch (IOException ignored) {
+                sb.append(displayPath(p)).append("|missing\n");
             }
         }
-        if (changed) rebuild();
-        return changed;
+        if (hmrDigests.size() > MAX_HMR_FILES) hmrDigests.clear();
+        return FileCompiler.sha1Hex(sb.toString());
+    }
+
+    private static String sha1FileBytes(Path p) {
+        try {
+            byte[] raw = Files.readAllBytes(p);
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] dig = md.digest(raw);
+            StringBuilder sb = new StringBuilder(dig.length * 2);
+            for (byte b : dig) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    public synchronized boolean reloadIfChanged() {
+        if (!config.hmrEnabled()) return false;
+        String currentCode = hmrCodeFingerprint();
+        if (!lastBuildFailed && currentCode.equals(lastBuiltCodeHash)) {
+            return false;
+        }
+        rebuild();
+        return true;
     }
 
     private List<Path> discoverFiles() {
@@ -363,43 +494,50 @@ public final class LynProject {
         }
     }
 
-    private static long mtime(Path p) {
-        try { return Files.getLastModifiedTime(p).toMillis(); } catch (IOException e) { return 0L; }
-    }
-
     public synchronized void rebuild() {
+        String codeHash = hmrCodeFingerprint();
         List<Path> paths = discoverFiles();
-        for (String fqcn : sourceMapped) LynSourceMap.unregister(fqcn);
-        sourceMapped.clear();
-        fileMtimes.clear();
-        compiledFiles.clear();
-        components.clear();
-        pageRoutes.clear();
-        endpoints.clear();
-        adminOnlyFunctions.clear();
-        notFoundRoute = null;
-        serverReg = new ServerRegistry();
 
         if (paths.isEmpty()) {
+            for (String fqcn : sourceMapped) LynSourceMap.unregister(fqcn);
+            sourceMapped.clear();
+            compiledFiles.clear();
+            components.clear();
+            pageRoutes.clear();
+            endpoints.clear();
+            adminOnlyFunctions.clear();
+            notFoundRoute = null;
+            ServerRegistry emptyReg = new ServerRegistry();
+            emptyReg.setAuthChecker(serverReg.authChecker());
+            serverReg = emptyReg;
             versionHash = BrowserRuntime.version();
+            lastBuiltCodeHash = codeHash;
+            lastBuildFailed = false;
             return;
         }
 
         int buildId = BUILD_SEQ.incrementAndGet();
         Path workDir = BuildDirs.create(buildId);
         List<String> hashes = new ArrayList<>();
+        Map<Path, CompiledFile> newCompiledFiles = new LinkedHashMap<>();
+        Map<String, CompEntry> newComponents = new LinkedHashMap<>();
+        List<PageRoute> newPageRoutes = new ArrayList<>();
+        List<EndpointRoute> newEndpoints = new ArrayList<>();
+        List<AdminFnEntry> newAdminOnly = new ArrayList<>();
+        ServerRegistry newServerReg = new ServerRegistry();
+        newServerReg.setAuthChecker(serverReg.authChecker());
+        PageRoute[] newNotFound = new PageRoute[1];
+        URLClassLoader nextLoader = null;
         boolean built = false;
         try {
             List<File> javaFiles = new ArrayList<>();
             int seq = 0;
 
             for (Path p : paths) {
-                long mt = mtime(p);
-                fileMtimes.put(p, mt);
                 String cls = "F_" + buildId + "_" + (++seq) + "_" + FileCompiler.sha1Hex(p.toString()).substring(0, 8);
                 try {
                     CompiledFile cf = FileCompiler.compileFile(p, cls);
-                    compiledFiles.put(p, cf);
+                    newCompiledFiles.put(p, cf);
                     hashes.add(cf.hash());
                     Path srcOut = workDir.resolve("dev/lyn/compiled/" + cls + ".java");
                     Java8.writeString(srcOut, cf.javaCode());
@@ -409,51 +547,38 @@ public final class LynProject {
                 }
             }
 
-            checkComponentReferences();
+            checkComponentReferences(newCompiledFiles);
 
-            Path projSrc = config.root.resolve("src");
-            if (Files.isDirectory(projSrc)) {
-                try (Stream<Path> s = Files.walk(projSrc)) {
-                    s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".java"))
-                     .forEach(p -> javaFiles.add(p.toFile()));
-                } catch (IOException ignored) {}
-            }
+            Set<Path> helperJava = new TreeSet<>();
+            collectByExt(config.root.resolve("src"), helperJava, ".java");
+            collectByExt(config.uiDir, helperJava, ".java");
+            for (Path hp : helperJava) javaFiles.add(hp.toFile());
 
             Map<String, CompiledFile> byClass = new HashMap<>();
-            for (Map.Entry<Path, CompiledFile> e : compiledFiles.entrySet()) {
-                CompiledFile cf = e.getValue();
+            for (CompiledFile cf : newCompiledFiles.values()) {
                 byClass.put(cf.className(), cf);
-                LynSourceMap.register(cf.fqcn(), cf.file(), displayPath(e.getKey()), cf.lineMap());
-                sourceMapped.add(cf.fqcn());
             }
             compileJavaBatch(javaFiles, workDir, byClass);
 
             try {
-                if (currentLoader != null) {
-                    try { currentLoader.close(); } catch (IOException ignored) {}
-                }
-                currentLoader = new URLClassLoader(new URL[] { workDir.toUri().toURL() }, LynProject.class.getClassLoader());
-                Path previous = currentWorkDir;
-                currentWorkDir = workDir;
-                built = true;
-                if (previous != null && !previous.equals(workDir)) BuildDirs.release(previous);
+                nextLoader = new URLClassLoader(new URL[] { workDir.toUri().toURL() }, LynProject.class.getClassLoader());
 
-                for (Map.Entry<Path, CompiledFile> e : compiledFiles.entrySet()) {
+                for (Map.Entry<Path, CompiledFile> e : newCompiledFiles.entrySet()) {
                     Path path = e.getKey();
                     CompiledFile cf = e.getValue();
-                    Class<?> clazz = currentLoader.loadClass(cf.fqcn());
+                    Class<?> clazz = nextLoader.loadClass(cf.fqcn());
                     Object instance = clazz.getDeclaredConstructor().newInstance();
 
                     for (CompDef cd : cf.analysis().components()) {
                         Method m = clazz.getMethod(cd.name, Map.class);
-                        components.put(cd.name, new CompEntry(
+                        newComponents.put(cd.name, new CompEntry(
                             cd.name, instance, m, cf.jsComponents().getOrDefault(cd.name, ""),
                             cf.meta().get(cd.name), path.toString(), cd.line, cd.route, cd.auth, cd.permissions, cd.params
                         ).rateLimit(cd.rateLimit));
                         if (cd.route != null) {
                             CompiledPattern pat = compilePattern(cd.route.path());
-                            pageRoutes.add(new PageRoute(
-                                cd.route.path(), pat.regex, pat.names, cd.name, layoutsForFile(path), path.toString(), true
+                            newPageRoutes.add(new PageRoute(
+                                cd.route.path(), pat.regex, pat.names, cd.name, layoutsForFile(path, newCompiledFiles), path.toString(), true
                             ));
                         }
                     }
@@ -463,7 +588,7 @@ public final class LynProject {
                         if (m == null) continue;
                         if (fn.route != null) {
                             CompiledPattern pat = compilePattern(fn.route.path());
-                            endpoints.add(new EndpointRoute(
+                            newEndpoints.add(new EndpointRoute(
                                 fn.route.path(), pat.regex, pat.names, fn.route.methods(),
                                 fn.name, instance, m, fn.params, fn.auth, fn.rateLimit,
                                 fn.permissions, fn.admin, fn.docSummary, path.toString(), fn.line
@@ -472,7 +597,7 @@ public final class LynProject {
                         // Admin-only @Admin function with no @Route and no browser JSX callers:
                         // keep exclusively on /_lyn/admin/api/invoke (NEVER exposed on public /_lyn/rpc!)
                         if (fn.admin != null && fn.route == null && (!fn.calledFromHandlers || fn.isPrivate)) {
-                            adminOnlyFunctions.add(new AdminFnEntry(
+                            newAdminOnly.add(new AdminFnEntry(
                                 fn.name, instance, m, fn.params, fn.auth, fn.rateLimit,
                                 fn.permissions, fn.admin, fn.docSummary, path.toString(), fn.line
                             ));
@@ -480,25 +605,66 @@ public final class LynProject {
                         }
                         // private/protected helpers stay server-only: never reachable through /_lyn/rpc
                         if (fn.isPrivate) continue;
-                        serverReg.register(new ServerRegistry.Entry(
+                        newServerReg.register(new ServerRegistry.Entry(
                             fn.name, instance, m, path.toString(), fn.line, fn.params, fn.auth, fn.rateLimit,
                             fn.permissions, fn.admin, fn.docSummary
                         ));
                     }
                 }
+
+                buildFileRoutes(paths, newCompiledFiles, newPageRoutes, newNotFound);
+                newPageRoutes.sort(Comparator.comparingInt((PageRoute r) -> routeWeight(r.pattern())).thenComparing(PageRoute::pattern));
+                newEndpoints.sort(Comparator.comparingInt((EndpointRoute r) -> routeWeight(r.pattern())).thenComparing(EndpointRoute::pattern));
+
+                // Atomic swap after full compilation + class loading succeeded
+                for (String fqcn : sourceMapped) LynSourceMap.unregister(fqcn);
+                sourceMapped.clear();
+                for (Map.Entry<Path, CompiledFile> e : newCompiledFiles.entrySet()) {
+                    CompiledFile cf = e.getValue();
+                    LynSourceMap.register(cf.fqcn(), cf.file(), displayPath(e.getKey()), cf.lineMap());
+                    sourceMapped.add(cf.fqcn());
+                }
+
+                if (currentLoader != null) {
+                    try { currentLoader.close(); } catch (IOException ignored) {}
+                }
+                currentLoader = nextLoader;
+                nextLoader = null;
+                Path previous = currentWorkDir;
+                currentWorkDir = workDir;
+                compiledFiles.clear();
+                compiledFiles.putAll(newCompiledFiles);
+                components.clear();
+                components.putAll(newComponents);
+                pageRoutes.clear();
+                pageRoutes.addAll(newPageRoutes);
+                endpoints.clear();
+                endpoints.addAll(newEndpoints);
+                adminOnlyFunctions.clear();
+                adminOnlyFunctions.addAll(newAdminOnly);
+                notFoundRoute = newNotFound[0];
+                serverReg = newServerReg;
+                versionHash = FileCompiler.sha1Hex(String.join(":", hashes) + ":" + BrowserRuntime.version()).substring(0, 12);
+                lastBuiltCodeHash = codeHash;
+                lastBuildFailed = false;
+                built = true;
+                if (previous != null && !previous.equals(workDir)) BuildDirs.release(previous);
             } catch (RuntimeException re) {
                 throw re;
             } catch (Exception ex) {
                 throw new RuntimeException("Failed loading compiled .lynj classes: " + ex.getMessage(), ex);
             }
         } finally {
-            if (!built) BuildDirs.release(workDir); // a failed build leaves nothing behind
+            if (!built) {
+                if (nextLoader != null) {
+                    try { nextLoader.close(); } catch (IOException ignored) {}
+                }
+                // Never poison dirty tracking on a failed build: next request will retry compiling
+                lastBuildFailed = true;
+                lastBuiltCodeHash = null;
+                BuildDirs.release(workDir); // a failed build leaves nothing behind
+            }
         }
-
-        versionHash = FileCompiler.sha1Hex(String.join(":", hashes) + ":" + BrowserRuntime.version()).substring(0, 12);
-        buildFileRoutes(paths);
-        pageRoutes.sort(Comparator.comparingInt((PageRoute r) -> routeWeight(r.pattern())).thenComparing(PageRoute::pattern));
-        endpoints.sort(Comparator.comparingInt((EndpointRoute r) -> routeWeight(r.pattern())).thenComparing(EndpointRoute::pattern));
     }
 
     /** A .lynj path as stack traces show it: relative to the project root (ui/api/fns.lynj) when inside it. */
@@ -507,15 +673,15 @@ public final class LynProject {
      * when a page renders, so without this check a typo or a component never added builds fine and fails later
      * with "Unknown component" on whichever request reaches it first.
      */
-    private void checkComponentReferences() {
+    private void checkComponentReferences(Map<Path, CompiledFile> compiled) {
         Set<String> defined = new HashSet<>();
-        for (CompiledFile cf : compiledFiles.values()) for (CompDef cd : cf.analysis().components()) defined.add(cd.name);
+        for (CompiledFile cf : compiled.values()) for (CompDef cd : cf.analysis().components()) defined.add(cd.name);
 
         List<CompileError> errors = new ArrayList<>();
-        List<Path> files = new ArrayList<>(compiledFiles.keySet());
+        List<Path> files = new ArrayList<>(compiled.keySet());
         Collections.sort(files);
         for (Path p : files) {
-            CompiledFile cf = compiledFiles.get(p);
+            CompiledFile cf = compiled.get(p);
             Map<String, Integer> unknown = new TreeMap<>(); // "line:name" in source order, once each
             for (dev.lyn.compiler.JsxAst.JsxNode n : cf.analysis().jsxNodes()) collectUnknownComponents(n, defined, unknown);
             if (unknown.isEmpty()) continue;
@@ -613,25 +779,26 @@ public final class LynProject {
         return null;
     }
 
-    private void buildFileRoutes(List<Path> paths) {
+    private void buildFileRoutes(List<Path> paths, Map<Path, CompiledFile> compiled,
+                                 List<PageRoute> outRoutes, PageRoute[] outNotFound) {
         Path pagesDir = config.uiDir.resolve("pages").normalize();
         if (!Files.isDirectory(pagesDir)) return;
 
         Set<String> explicitFiles = new HashSet<>();
-        for (PageRoute pr : pageRoutes) if (pr.explicit()) explicitFiles.add(pr.file());
+        for (PageRoute pr : outRoutes) if (pr.explicit()) explicitFiles.add(pr.file());
 
         for (Path p : paths) {
             if (!p.startsWith(pagesDir)) continue;
             String fileName = p.getFileName().toString();
             String base = fileName.substring(0, fileName.length() - 5);
-            CompiledFile cf = compiledFiles.get(p);
+            CompiledFile cf = compiled.get(p);
             if (cf == null || cf.analysis().components().isEmpty()) continue;
             CompDef lastComp = cf.analysis().components().get(cf.analysis().components().size() - 1);
 
             if (base.equals("layout")) continue;
             if (base.equals("not_found")) {
                 CompiledPattern pat = compilePattern("/*path");
-                notFoundRoute = new PageRoute("/*path", pat.regex, pat.names, lastComp.name, layoutsForFile(p), p.toString(), false);
+                outNotFound[0] = new PageRoute("/*path", pat.regex, pat.names, lastComp.name, layoutsForFile(p, compiled), p.toString(), false);
                 continue;
             }
             if (explicitFiles.contains(p.toString())) continue;
@@ -644,11 +811,11 @@ public final class LynProject {
             url = url.replaceAll("\\[([A-Za-z_]\\w*)\\]", ":$1");
 
             CompiledPattern pat = compilePattern(url);
-            pageRoutes.add(new PageRoute(url, pat.regex, pat.names, lastComp.name, layoutsForFile(p), p.toString(), false));
+            outRoutes.add(new PageRoute(url, pat.regex, pat.names, lastComp.name, layoutsForFile(p, compiled), p.toString(), false));
         }
     }
 
-    private List<String> layoutsForFile(Path file) {
+    private List<String> layoutsForFile(Path file, Map<Path, CompiledFile> compiled) {
         Path pagesDir = config.uiDir.resolve("pages").normalize();
         Path dir = file.getParent().normalize();
         List<String> out = new ArrayList<>();
@@ -666,7 +833,7 @@ public final class LynProject {
         }
         for (Path d : checkDirs) {
             Path lf = d.resolve("layout.lynj").normalize();
-            CompiledFile cf = compiledFiles.get(lf);
+            CompiledFile cf = compiled.get(lf);
             if (cf != null && !cf.analysis().components().isEmpty()) {
                 List<CompDef> cs = cf.analysis().components();
                 out.add(cs.get(cs.size() - 1).name);
@@ -753,7 +920,7 @@ public final class LynProject {
             CompEntry c = components.get(cname);
             if (c != null) compJs.append(c.js());
         }
-        boolean dev = devOverride != null ? devOverride : config.dev;
+        boolean dev = devOverride != null ? devOverride : config.hmrEnabled();
         boolean spa = spaOverride != null ? spaOverride : "spa".equals(config.navigation);
         return BrowserRuntime.runtimeTags(
             ctx.usedModules(), ctx.usedJv(), compJs.toString(),
@@ -764,10 +931,12 @@ public final class LynProject {
     private String injectDocument(String html, ComponentContext ctx, Page.State snap, List<String> layouts) {
         boolean isFullDoc = Pattern.compile("<html\\b", Pattern.CASE_INSENSITIVE).matcher(html).find();
         boolean spa = "spa".equals(config.navigation);
+        boolean hmr = config.hmrEnabled();
 
         List<String> metas = new ArrayList<>();
         metas.add("<meta name=\"lyn-version\" content=\"" + escHtml(versionHash) + "\">");
         if (spa) metas.add("<meta name=\"lyn-navigation\" content=\"spa\">");
+        if (hmr) metas.add("<meta name=\"lyn-hmr\" content=\"/_lyn/hmr\">");
         metas.add("<meta name=\"lyn-rpc\" content=\"" + escHtml(config.rpcPath) + "\">");
         if (!layouts.isEmpty()) metas.add("<meta name=\"lyn-layouts\" content=\"" + escHtml(String.join(",", layouts)) + "\">");
         if (Permissions.isActive() || ctx.user() != null) {
