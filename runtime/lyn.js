@@ -119,8 +119,64 @@
 
   // Keys that would reach an object's prototype when written with obj[key] = v
   const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-  // obj[key] = v as an own data property, never a prototype write ("__proto__" from data stays a plain key)
+  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  // Key order. A Java LinkedHashMap (what mapOf(...), withKey(...) and parsed JSON are on the server) keeps its
+  // keys in the order they were added, but a JS object lists its integer-like keys ('0', '10') first, in ascending
+  // order, then its other keys in the order they were added: mapOf("b", 1, "10", 2, "2", 3) would loop as 2, 10, b.
+  // A map given an integer key out of that order carries its real order in ORDER, a Map of its keys (as strings)
+  // kept by setOwn() and delKey(), and ownKeys() lists them by it. ORDER is a non-enumerable symbol: JSON.stringify,
+  // Object.keys and spreads don't see it, which is why maps are read, copied and serialized here, with ownKeys(),
+  // copyOwn() and toJson().
+  const ORDER = Symbol('lyn.order');
+  const INDEX_KEY = /^(0|[1-9]\d*)$/;
+  /** Whether JS files key k (a string) among an object's integer keys, ahead of the others. */
+  const isIndexKey = (k) => INDEX_KEY.test(k) && (k.length < 10 || Number(k) < 4294967295);
+  const hide = (obj, sym, value) => Object.defineProperty(obj, sym, { value, writable: true, configurable: true, enumerable: false });
+
+  /** An object's own keys (strings), in the order they were added. */
+  function ownKeys(obj) {
+    const order = obj[ORDER];
+    if (!order) return Object.keys(obj);
+    const out = [];
+    for (const k of order.keys()) if (hasOwn(obj, k)) out.push(k);
+    const all = Object.keys(obj);
+    if (all.length !== out.length) {
+      for (const k of all) if (!order.has(k)) out.push(k); // keys written past setOwn() go last
+    }
+    return out;
+  }
+
+  /** Before obj gets the new key k: records where it goes, when JS would put it elsewhere. */
+  function track(obj, k) {
+    let order = obj[ORDER];
+    if (order) {
+      order.delete(k); // one deleted past delKey(): added again, it goes last
+      order.set(k, 1);
+      return;
+    }
+    if (!isIndexKey(k)) return; // a string key goes last in JS too
+    const keys = Object.keys(obj);
+    if (keys.length === 0 || (isIndexKey(keys[keys.length - 1]) && Number(keys[keys.length - 1]) < Number(k))) {
+      if (keys.length < 8) return; // still in JS's order; past a few keys, record the order from now on (it's cheaper than looking each time)
+    }
+    order = new Map();
+    for (const x of keys) order.set(x, 1);
+    order.set(k, 1);
+    hide(obj, ORDER, order);
+  }
+
+  /** delete obj[key] for a map: the key leaves its place in the order too. */
+  function delKey(obj, key) {
+    const order = obj[ORDER];
+    if (order) order.delete(String(key));
+    return delete obj[key];
+  }
+
+  // obj[key] = v as an own data property, never a prototype write ("__proto__" from data stays a plain key). A new
+  // key of a map goes last, as LinkedHashMap.put() puts it (see ORDER).
   function setOwn(obj, key, v) {
+    if (typeof key !== 'symbol' && !Array.isArray(obj) && !hasOwn(obj, key)) track(obj, String(key));
     if (PROTO_KEYS.has(String(key))) {
       Object.defineProperty(obj, key, { value: v, writable: true, enumerable: true, configurable: true });
     } else {
@@ -133,10 +189,108 @@
     if (PROTO_KEYS.has(String(key))) return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
     return obj[key];
   }
-  // Object.assign({}, src) that copies a "__proto__" key as data instead of replacing the copy's prototype
+  // Object.assign({}, src) that copies a "__proto__" key as data instead of replacing the copy's prototype, and
+  // keeps src's key order
   function copyOwn(src) {
     const out = {};
-    if (src && typeof src === 'object') for (const k of Object.keys(src)) setOwn(out, k, src[k]);
+    if (src && typeof src === 'object') {
+      const r = raw(src);
+      const keys = ownKeys(r);
+      if (r[ORDER]) hide(out, ORDER, new Map(keys.map((k) => [k, 1])));
+      for (const k of keys) {
+        if (PROTO_KEYS.has(k)) Object.defineProperty(out, k, { value: r[k], writable: true, enumerable: true, configurable: true });
+        else out[k] = r[k];
+      }
+    }
+    return out;
+  }
+
+  /** A new object with [key, value] pairs, in their order (a key given twice keeps its first place). */
+  function orderedObject(pairs) {
+    const out = {};
+    for (const [k, v] of pairs) setOwn(out, k, v);
+    return out;
+  }
+
+  /** v as JSON, objects' keys in their insertion order (see ORDER). replacer as JSON.stringify's, applied first. */
+  function toJson(v, space, replacer) {
+    return JSON.stringify(v, function (k, x) {
+      if (replacer) x = replacer.call(this, k, x);
+      if (x === null || typeof x !== 'object' || Array.isArray(x)) return x;
+      const r = raw(x);
+      // JSON.stringify lists a proxy's keys from its ownKeys trap
+      return r[ORDER] ? new Proxy(r, { ownKeys: () => ownKeys(r) }) : x;
+    }, space);
+  }
+
+  // JSON.parse files an object's integer keys first, losing the order the server wrote them in. When there may be
+  // such keys, they are marked first (a \u0000 in front, which keeps them strings, so in their place; keys that
+  // already start with \u0000 get one more), then the objects that had them are rebuilt in that order.
+  const INDEX_KEY_IN_JSON = /"(?:0|[1-9]\d*)"\s*:/;
+  /** JSON.parse(text), keeping each object's keys in the order the text has them. */
+  function parseJson(text) {
+    if (typeof text !== 'string' || !INDEX_KEY_IN_JSON.test(text)) return JSON.parse(text);
+    return unmark(JSON.parse(markKeys(text)));
+  }
+
+  /** text with a \u0000 in front of each key that is an integer or starts with \u0000 (a scan: strings are skipped whole). */
+  function markKeys(text) {
+    let out = '';
+    let last = 0;
+    let i = text.indexOf('"');
+    while (i !== -1) {
+      let j = i;
+      for (;;) {
+        j = text.indexOf('"', j + 1);
+        if (j === -1) return text; // not JSON: JSON.parse says so
+        let b = j - 1;
+        while (text.charCodeAt(b) === 92) b--;
+        if ((j - 1 - b) % 2 === 0) break; // after an even number of backslashes: the string's end
+      }
+      let k = j + 1;
+      let c = text.charCodeAt(k);
+      while (c === 32 || c === 10 || c === 13 || c === 9) c = text.charCodeAt(++k);
+      if (c === 58) { // a key
+        const f = text.charCodeAt(i + 1);
+        let mark = false;
+        if (f >= 48 && f <= 57) {
+          mark = f !== 48 || j === i + 2; // digits, without a leading 0
+          for (let p = i + 2; mark && p < j; p++) {
+            const d = text.charCodeAt(p);
+            mark = d >= 48 && d <= 57;
+          }
+        } else if (f === 92) {
+          mark = text.startsWith('\\u0000', i + 1);
+        }
+        if (mark) {
+          out += text.slice(last, i + 1) + '\\u0000';
+          last = i + 1;
+        }
+      }
+      i = text.indexOf('"', j + 1);
+    }
+    return last === 0 ? text : out + text.slice(last);
+  }
+
+  /** parseJson()'s second step: v with its objects' marked keys unmarked, in their order. */
+  function unmark(v) {
+    if (v === null || typeof v !== 'object') return v;
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+        const x = v[i];
+        if (x !== null && typeof x === 'object') v[i] = unmark(x);
+      }
+      return v;
+    }
+    let marks = false;
+    for (const k in v) {
+      if (k.charCodeAt(0) === 0) marks = true;
+      const x = v[k];
+      if (x !== null && typeof x === 'object') v[k] = unmark(x);
+    }
+    if (!marks) return v;
+    const out = {};
+    for (const k of Object.keys(v)) setOwn(out, k.charCodeAt(0) === 0 ? k.slice(1) : k, v[k]);
     return out;
   }
 
@@ -191,7 +345,7 @@
 
     if (attrName === 'style') {
       if (val && typeof val === 'object') {
-        el.setAttribute('style', Object.entries(val)
+        el.setAttribute('style', ownKeys(raw(val)).map((k) => [k, raw(val)[k]])
           .filter(([, v]) => v !== null && v !== undefined && v !== false)
           .map(([k, v]) => k + ':' + php.strval(v)).join(';'));
       } else if (val === null || val === undefined || val === false) {
@@ -207,7 +361,7 @@
       if (Array.isArray(val)) {
         cls = val.filter((v) => php.bool(v)).map(php.strval).join(' ');
       } else if (val && typeof val === 'object') {
-        cls = Object.entries(val).filter(([k, v]) => php.bool(v)).map(([k, v]) => (/^\d+$/.test(k) ? php.strval(v) : k)).join(' ');
+        cls = ownKeys(raw(val)).map((k) => [k, raw(val)[k]]).filter(([k, v]) => php.bool(v)).map(([k, v]) => (/^\d+$/.test(k) ? php.strval(v) : k)).join(' ');
       } else {
         cls = val === null || val === undefined || val === false ? '' : php.strval(val);
       }
@@ -349,12 +503,13 @@
   }
 
   function keysOf(v) {
-    if (Array.isArray(v)) {
+    const r = raw(v);
+    if (Array.isArray(r)) {
       const keys = [];
-      v.forEach((_, i) => keys.push(i));
+      r.forEach((_, i) => keys.push(i));
       return keys;
     }
-    return Object.keys(v).map((k) => (/^(0|-?[1-9]\d*)$/.test(k) ? Number(k) : k));
+    return ownKeys(r).map((k) => (/^(0|-?[1-9]\d*)$/.test(k) ? Number(k) : k));
   }
 
   function valuesOf(v) {
@@ -363,7 +518,7 @@
     if (Array.isArray(r)) {
       return r.length === Object.keys(r).length ? r.slice() : Object.values(r);
     }
-    if (isPlainObject(r)) return Object.values(r);
+    if (isPlainObject(r)) return r[ORDER] ? ownKeys(r).map((k) => r[k]) : Object.values(r);
     return [];
   }
 
@@ -376,7 +531,7 @@
       return out;
     }
     if (isPlainObject(r)) {
-      return Object.keys(r).map((k) => [/^(0|-?[1-9]\d*)$/.test(k) ? Number(k) : k, r[k]]);
+      return ownKeys(r).map((k) => [/^(0|-?[1-9]\d*)$/.test(k) ? Number(k) : k, r[k]]);
     }
     return [];
   }
@@ -385,24 +540,22 @@
     if (!preserveKeys) return entries.map(([, v]) => v);
     const isList = entries.every(([k], i) => k === i);
     if (isList) return entries.map(([, v]) => v);
-    const out = {};
-    for (const [k, v] of entries) out[k] = v;
-    return out;
+    return orderedObject(entries);
   }
 
+  // A number as the server writes it (String.valueOf in Lyn Java's markup): JSON gives the browser the same number
+  // for Java's 2 and 2.0, so a whole number is written as an int; one no long can be (-0, past Long.MAX_VALUE) and
+  // any fraction as Double.toString writes them: 0.30000000000000004, 1.0E-4, 1.25E7, NaN, Infinity
   function formatFloat(v) {
-    if (Number.isNaN(v)) return 'NAN';
-    if (v === Infinity) return 'INF';
-    if (v === -Infinity) return '-INF';
-    // A whole number is written as an int: JSON gives the browser the same number for PHP's 2 and 2.0
-    if (Number.isInteger(v) && Math.abs(v) < 1e21) return String(v);
-    // Other numbers as PHP writes a float (its precision setting, 14): 14 significant digits, so 0.1 + 0.2 is
-    // "0.3", in exponent form below 0.0001 and from 1e14 on ("1.5E-7")
-    const [mant, e] = v.toExponential(13).split('e');
-    const exp = Number(e);
-    if (exp >= -4 && exp < 14) return String(Number(mant + 'e' + exp));
-    const digits = mant.replace(/\.?0+$/, '');
-    return (digits.includes('.') ? digits : digits + '.0') + 'E' + (exp < 0 ? '-' : '+') + Math.abs(exp);
+    if (Number.isNaN(v)) return 'NaN';
+    if (v === Infinity) return 'Infinity';
+    if (v === -Infinity) return '-Infinity';
+    if (Object.is(v, -0)) return '-0.0';
+    const a = Math.abs(v);
+    if (Number.isInteger(v) && a < 9223372036854775808) return String(v);
+    if (a >= 1e-3 && a < 1e7) return String(v);
+    const [m, e] = v.toExponential().split('e');
+    return (m.includes('.') ? m : m + '.0') + 'E' + (e[0] === '+' ? e.slice(1) : e);
   }
 
   function utf8Length(s) {
@@ -488,9 +641,9 @@
     add(a, b) {
       if (typeof a === 'number' && typeof b === 'number') return a + b;
       if (isArrayLike(a) && isArrayLike(b)) {
-        const out = Array.isArray(a) && Array.isArray(b) ? a.slice() : copyOwn(a);
+        const out = Array.isArray(a) && Array.isArray(b) ? a.slice() : orderedObject(entriesOf(a));
         for (const [k, v] of entriesOf(b)) {
-          if (!Object.prototype.hasOwnProperty.call(out, k)) setOwn(out, k, v);
+          if (!hasOwn(out, k)) setOwn(out, k, v);
         }
         return out;
       }
@@ -584,9 +737,13 @@
       }
       if (isPlainObject(v)) {
         const out = {};
-        for (const k in v) {
+        const keys = ownKeys(v);
+        if (v[ORDER]) hide(out, ORDER, new Map(keys.map((k) => [k, 1])));
+        for (const k of keys) {
           const x = v[k];
-          out[k] = x !== null && typeof x === 'object' ? php.copy(x) : x;
+          const y = x !== null && typeof x === 'object' ? php.copy(x) : x;
+          if (PROTO_KEYS.has(k)) Object.defineProperty(out, k, { value: y, writable: true, enumerable: true, configurable: true });
+          else out[k] = y;
         }
         return out;
       }
@@ -647,11 +804,23 @@
         obj.forEach((v, i) => { if (i !== Number(k)) map[i] = v; });
         return map;
       }
-      delete obj[key];
+      const r = raw(obj);
+      if (r !== obj) delete obj[key]; // through state's proxy, which keeps the order and re-renders
+      else delKey(r, key);
       return obj;
     },
     entries: entriesOf,
     values: valuesOf,
+    keys: keysOf,
+    // For the other modules and languages' runtimes: maps in insertion order (see ORDER)
+    ownKeys: (obj) => ownKeys(raw(obj)),
+    // (through state's proxy, whose traps keep the order, so the change re-renders)
+    setKey: (obj, key, value) => { if (raw(obj) !== obj) obj[key] = value; else setOwn(obj, key, value); },
+    delKey: (obj, key) => (raw(obj) !== obj ? delete obj[key] : delKey(obj, key)),
+    object: orderedObject,
+    copyMap: copyOwn,
+    json: toJson,
+    parseJson,
     raise(error) { throw error; },
     unhandledMatch(v) {
       const err = new Error('Unhandled match case ' + JSON.stringify(v));
@@ -664,7 +833,7 @@
   // from runtime/php.js, by calling php.extend() before its components (see Lyn\Runtime\BrowserFunctions).
   // Functions already defined are kept, so pages, hot reloads and navigations can bring them again.
   php.extend = (factory) => {
-    const defs = factory({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, raw, toNumber, typeName, utf8Length, valuesOf });
+    const defs = factory({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, raw, toNumber, typeName, utf8Length, valuesOf, ownKeys, delKey, orderedObject, toJson, parseJson, ORDER, hide, setOwn });
     for (const name of Object.keys(defs)) if (!(name in php)) php[name] = defs[name];
   };
 
@@ -762,14 +931,14 @@
             }
           }
           if (getOwn(t, key) === rawValue && key !== 'length') return true;
-          if (typeof key === 'string' && PROTO_KEYS.has(key)) setOwn(t, key, rawValue); else t[key] = rawValue;
+          if (Array.isArray(t)) t[key] = rawValue; else setOwn(t, key, rawValue); // (a new map key goes last: see ORDER)
           stamp(t, proxies);
           onChange();
           return true;
         },
         deleteProperty(t, key) {
           if (!Object.prototype.hasOwnProperty.call(t, key)) return true;
-          const ok = Reflect.deleteProperty(t, key);
+          const ok = Array.isArray(t) ? Reflect.deleteProperty(t, key) : delKey(t, key);
           stamp(t, proxies);
           onChange();
           return ok;
@@ -808,7 +977,7 @@
     let initial = { state: {}, props: {} };
     if (stateScript) {
       try {
-        initial = JSON.parse(stateScript.textContent);
+        initial = parseJson(stateScript.textContent); // (maps keep the key order the server wrote)
       } catch (err) {
         report(err, compName, 'reading the server state (the island stays static)');
         return;

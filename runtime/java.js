@@ -6,12 +6,102 @@
   function isMap(v) {
     return v !== null && typeof v === 'object' && !Array.isArray(v);
   }
+  function isPlainMap(v) {
+    if (!isMap(v)) return false;
+    const proto = Object.getPrototypeOf(v);
+    return proto === Object.prototype || proto === null;
+  }
+  function mapKeys(m) {
+    // A map's keys in the order the server's LinkedHashMap has them (lyn.js keeps it: see ORDER there)
+    return php.ownKeys ? php.ownKeys(m) : Object.keys(m);
+  }
+  function putKey(m, k, v) {
+    // m[k] = v, a new key going last and a "__proto__" key from data staying data
+    if (php.setKey) php.setKey(m, k, v);
+    else Object.defineProperty(m, k, { value: v, writable: true, enumerable: true, configurable: true });
+    return m;
+  }
+  function numStr(n) {
+    // A number as Java's String.valueOf writes it. JSON gives the browser the same number for Java's 2 and 2.0,
+    // so a whole number is written as an int; one no long can be (-0, past Long.MAX_VALUE) and any fraction are
+    // written as Double.toString writes them: 0.5, 1.0E-4, 1.25E7, NaN, Infinity
+    if (Number.isNaN(n)) return 'NaN';
+    if (n === Infinity) return 'Infinity';
+    if (n === -Infinity) return '-Infinity';
+    if (Object.is(n, -0)) return '-0.0';
+    const a = Math.abs(n);
+    if (Number.isInteger(n) && a < 9223372036854775808) return String(n);
+    if (a >= 1e-3 && a < 1e7) return String(n);
+    const [m, e] = n.toExponential().split('e');
+    return (m.includes('.') ? m : m + '.0') + 'E' + (e[0] === '+' ? e.slice(1) : e);
+  }
+  function javaString(v) {
+    // String.valueOf(v): null is "null", a list [a, b], a map {k=v, k2=v2} (in its key order)
+    if (v === null || v === undefined) return 'null';
+    if (typeof v === 'number') return numStr(v);
+    if (Array.isArray(v)) return '[' + v.map(javaString).join(', ') + ']';
+    if (isPlainMap(v)) return '{' + mapKeys(v).map((k) => k + '=' + javaString(v[k])).join(', ') + '}';
+    return String(v);
+  }
   function toStr(v) {
-    return v === null || v === undefined ? '' : String(v);
+    return v === null || v === undefined ? '' : javaString(v);
+  }
+  function javaTrim(s) {
+    // String.trim(): the characters up to U+0020 (JavaScript's trim() takes Unicode spaces, and no control characters)
+    return s.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
+  }
+  function parseDouble(v) {
+    // Double.parseDouble(str(v)), or null when Java would throw: "1e3", " 2 ", "1.5d", "NaN" and "-Infinity" are
+    // numbers; "0x10", "1_000", "" and "true" are not
+    if (typeof v === 'number') return v;
+    const s = javaTrim(toStr(v));
+    if (!/^[+-]?(?:NaN|Infinity|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fFdD]?)$/.test(s)) return null;
+    return Number(s.replace(/[fFdD]$/, ''));
   }
   function toNum(v) {
-    const n = Number(v);
-    return Number.isNaN(n) ? 0 : n;
+    // num(v): Java's double for v, 0 for anything that isn't one
+    const n = parseDouble(v);
+    return n === null ? 0 : n;
+  }
+  function toIntValue(n) {
+    // (int) n for a double: toward zero, NaN is 0, past int's range the nearest end
+    if (Number.isNaN(n)) return 0;
+    if (n >= 2147483647) return 2147483647;
+    if (n <= -2147483648) return -2147483648;
+    return Math.trunc(n) || 0;
+  }
+  function compareDouble(a, b) {
+    // Double.compare(a, b): NaN after everything, -0.0 before 0.0
+    if (a < b) return -1;
+    if (a > b) return 1;
+    const an = Number.isNaN(a);
+    const bn = Number.isNaN(b);
+    if (an || bn) return an === bn ? 0 : (an ? 1 : -1);
+    return Object.is(a, b) ? 0 : (Object.is(a, -0) ? -1 : 1);
+  }
+  function compareStr(a, b) {
+    // String.compareTo: by UTF-16 code unit, as JavaScript's < compares strings
+    return a < b ? -1 : (a > b ? 1 : 0);
+  }
+  function javaEquals(a, b) {
+    // Objects.equals(a, b): lists item by item, maps by their entries (in any order)
+    if (a === undefined) a = null;
+    if (b === undefined) b = null;
+    if (typeof a === 'number' && typeof b === 'number') return Object.is(a, b);
+    if (a === b) return true;
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (!javaEquals(a[i], b[i])) return false;
+      return true;
+    }
+    if (!isPlainMap(a) || !isPlainMap(b)) return false;
+    const ka = Object.keys(a);
+    if (ka.length !== Object.keys(b).length) return false;
+    for (const k of ka) {
+      if (!Object.prototype.hasOwnProperty.call(b, k) || !javaEquals(a[k], b[k])) return false;
+    }
+    return true;
   }
   function lynPermissions() {
     if (Array.isArray(global.__lyn_permissions)) return global.__lyn_permissions;
@@ -38,15 +128,30 @@
       return toNum(v);
     },
     eq(a, b) {
-      return a === b || (a != null && b != null && String(a) === String(b));
+      // Objects.equals(a, b), or both non-null with the same String.valueOf
+      if (javaEquals(a, b)) return true;
+      return a !== null && a !== undefined && b !== null && b !== undefined && javaString(a) === javaString(b);
     },
     ne(a, b) {
       return !jv.eq(a, b);
     },
     get(obj, key, fallback) {
-      if (obj === null || obj === undefined) return fallback === undefined ? null : fallback;
-      const val = obj[key];
-      return val === undefined ? (fallback === undefined ? null : fallback) : val;
+      // As LynBase.get: a map's key (an own key only, never Object.prototype's), a list's index (a number only),
+      // the fallback for a missing key, a null value and anything else
+      const fb = fallback === undefined ? null : fallback;
+      if (obj === null || obj === undefined || key === null || key === undefined) return fb;
+      let val;
+      if (Array.isArray(obj)) {
+        if (typeof key !== 'number') return fb;
+        const i = toIntValue(key);
+        val = i >= 0 && i < obj.length ? obj[i] : null;
+      } else if (isMap(obj)) {
+        const k = String(key);
+        val = Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : null;
+      } else {
+        return fb;
+      }
+      return val === null || val === undefined ? fb : val;
     },
     size(v) {
       if (Array.isArray(v)) return v.length;
@@ -67,10 +172,10 @@
       return toStr(s).toLowerCase();
     },
     trim(s) {
-      return toStr(s).trim();
+      return javaTrim(toStr(s));
     },
     contains(haystack, needle) {
-      if (Array.isArray(haystack)) return haystack.includes(needle);
+      if (Array.isArray(haystack)) return haystack.some((x) => javaEquals(x, needle)); // (List.contains: equals())
       return toStr(haystack).includes(toStr(needle));
     },
     startsWith(s, prefix) {
@@ -80,7 +185,7 @@
       return toStr(s).endsWith(toStr(suffix));
     },
     join(sep, list) {
-      return Array.isArray(list) ? list.map((x) => (x == null ? '' : String(x))).join(toStr(sep)) : toStr(list);
+      return Array.isArray(list) ? list.map(toStr).join(toStr(sep)) : toStr(list);
     },
     split(s, sep) {
       return toStr(s).split(toStr(sep));
@@ -104,7 +209,7 @@
     sort(arr, cmp) {
       if (!Array.isArray(arr)) return [];
       const copy = arr.slice();
-      return cmp ? copy.sort(cmp) : copy.sort((a, b) => toStr(a).localeCompare(toStr(b)));
+      return cmp ? copy.sort(cmp) : copy.sort((a, b) => compareStr(toStr(a), toStr(b)));
     },
     reverse(arr) {
       return Array.isArray(arr) ? arr.slice().reverse() : Array.from(toStr(arr)).reverse().join('');
@@ -114,10 +219,27 @@
       return Array.isArray(item) ? base.concat(item) : base.concat([item]);
     },
     keys(m) {
-      return isMap(m) ? Object.keys(m) : [];
+      return isMap(m) ? mapKeys(m) : [];
     },
     values(m) {
-      return isMap(m) ? Object.values(m) : [];
+      return isMap(m) ? mapKeys(m).map((k) => m[k]) : [];
+    },
+    key(k) {
+      // A computed key of mapOf(...) / Map.of(...): the String.valueOf the server's map gets
+      return javaString(k);
+    },
+    copyMap(m) {
+      // new HashMap<>(m) / new LinkedHashMap<>(m): a copy with m's keys in their order
+      if (php.copyMap) return php.copyMap(isMap(m) ? m : {});
+      const out = {};
+      if (isMap(m)) for (const k of mapKeys(m)) putKey(out, k, m[k]);
+      return out;
+    },
+    sortedMap(m) {
+      // new TreeMap<>(m): a copy with m's keys sorted, as String.compareTo sorts them
+      const out = {};
+      if (isMap(m)) for (const k of mapKeys(m).sort(compareStr)) putKey(out, k, m[k]);
+      return out;
     },
     min(...args) {
       const flat = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
@@ -134,15 +256,15 @@
       return acc;
     },
     toInt(v) {
-      return Math.trunc(toNum(v));
+      return toIntValue(toNum(v));
     },
     ceilDiv(a, b) {
-      const d = Math.trunc(toNum(b));
-      return d <= 0 ? 0 : Math.ceil(Math.trunc(toNum(a)) / d);
+      const d = toIntValue(toNum(b));
+      return d <= 0 ? 0 : toIntValue(Math.ceil(toIntValue(toNum(a)) / d));
     },
     range(from, to) {
-      const a = Math.trunc(toNum(from));
-      const b = Math.trunc(toNum(to));
+      const a = toIntValue(toNum(from));
+      const b = toIntValue(toNum(to));
       const out = [];
       for (let i = a; i <= b; i++) out.push(i);
       return out;
@@ -150,33 +272,27 @@
     slice(arr, from, to) {
       if (!Array.isArray(arr)) return [];
       const n = arr.length;
-      const a = Math.max(0, Math.min(n, Math.trunc(toNum(from))));
-      const b = to === undefined || to === null ? n : Math.max(a, Math.min(n, Math.trunc(toNum(to))));
+      const a = Math.max(0, Math.min(n, toIntValue(toNum(from))));
+      const b = to === undefined || to === null ? n : Math.max(a, Math.min(n, toIntValue(toNum(to))));
       return arr.slice(a, b);
     },
     sortBy(arr, key, desc) {
       if (!Array.isArray(arr)) return [];
-      const numeric = (v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v))));
+      const numeric = (v) => typeof v === 'number' || (typeof v === 'string' && parseDouble(v) !== null);
       const sign = desc === true ? -1 : 1;
       return arr.slice().sort((x, y) => {
-        const a = x === null || x === undefined ? null : x[key];
-        const b = y === null || y === undefined ? null : y[key];
-        let c;
-        if (numeric(a) && numeric(b)) c = Number(a) - Number(b);
-        else {
-          const sa = toStr(a).toLowerCase();
-          const sb = toStr(b).toLowerCase();
-          c = sa < sb ? -1 : (sa > sb ? 1 : 0);
-        }
-        return sign * (c < 0 ? -1 : (c > 0 ? 1 : 0));
+        const a = jv.get(x, key);
+        const b = jv.get(y, key);
+        const c = numeric(a) && numeric(b) ? compareDouble(toNum(a), toNum(b)) : compareStr(toStr(a).toLowerCase(), toStr(b).toLowerCase());
+        return sign * c;
       });
     },
     withKey(m, key, value) {
+      // A copy in m's key order, the key in its place or last when new (as LinkedHashMap.put), copied as own data
+      // properties: a "__proto__" key from data never replaces the map's prototype
       const out = {};
-      // Copied as own data properties: a "__proto__" key from data never replaces the map's prototype
-      const put = (k, v) => Object.defineProperty(out, k, { value: v, writable: true, enumerable: true, configurable: true });
-      if (isMap(m)) for (const k of Object.keys(m)) put(k, m[k]);
-      put(toStr(key), value);
+      if (isMap(m)) for (const k of mapKeys(m)) putKey(out, k, m[k]);
+      putKey(out, toStr(key), value);
       return out;
     },
     fieldErrors(err) {
@@ -184,9 +300,9 @@
       const errs = err && err.data && err.data.errors;
       const out = {};
       if (!isMap(errs)) return out;
-      for (const k of Object.keys(errs)) {
+      for (const k of mapKeys(errs)) {
         const v = errs[k];
-        out[k] = Array.isArray(v) ? (v.length ? v[0] : '') : v;
+        putKey(out, k, Array.isArray(v) ? (v.length ? v[0] : '') : v);
       }
       return out;
     },

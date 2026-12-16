@@ -88,6 +88,9 @@ public final class LynJavaTestSuite {
         test("CI regressions from Lyn PHP: Live notifications wait for COMMIT (transaction(), SAVEPOINTs, JDBC), cron across DST, Permissions cache per database", () -> {
             assertions += CiRegressionTest.runAll();
         });
+        test("Java/browser parity: map key order and types through mapOf, withKey, state, JSON in and out; equality, String.valueOf, number parsing, known differences", () -> {
+            assertions += ParityTest.runAll();
+        });
         test("Hot Module Replacement (HMR): meta/data-lyn-* tags, loopback/prod guards, fingerprint, hot recompile, error overlay recovery, SSE push & Node hmr.js E2E", () -> {
             assertions += HmrTest.runAll();
         });
@@ -1414,11 +1417,20 @@ public final class LynJavaTestSuite {
         eq("[]", j2j.emitExpr("new java.util.ArrayList<>()"), "Qualified type");
         eq("({})", j2j.emitExpr("new HashMap<String, List<Map<String, Object>>>()"), "Nested generics");
         eq("Array.from((xs) || [])", j2j.emitExpr("new ArrayList<>(xs)"), "List copy");
-        eq("({ ...(m) })", j2j.emitExpr("new LinkedHashMap<>(m)"), "Map copy");
+        eq("__pe.jv.copyMap(m)", j2j.emitExpr("new LinkedHashMap<>(m)"), "Map copy (in m's key order)");
+        eq("__pe.jv.sortedMap(m)", j2j.emitExpr("new TreeMap<>(m)"), "TreeMap copy (keys sorted)");
+        // mapOf: a plain object literal when JS keeps its keys in the order written, else one built in that order
+        eq("({\"1\": 1, \"2\": 2, \"a\": 3})", j2j.emitExpr("mapOf(1, 1, \"2\", 2, \"a\", 3)"), "Keys already in JS's order: a literal");
+        eq("__pe.php.object([[\"b\", 1], [\"10\", 2]])", j2j.emitExpr("mapOf(\"b\", 1, \"10\", 2)"), "An integer key after a string one: built in order");
+        eq("__pe.php.object([[\"a\", 1], [__pe.jv.key(k), 2]])", j2j.emitExpr("mapOf(\"a\", 1, k, 2)"), "A computed key: its String.valueOf");
+        eq("({\"1.5\": 1, \"2.0\": 2, \"null\": 3})", j2j.emitExpr("mapOf(1.5, 1, 2.0, 2, null, 3)"), "Literal keys as String.valueOf writes them");
+        eq("__pe.php.object([[\"__proto__\", 1]])", j2j.emitExpr("mapOf(\"__proto__\", 1)"), "__proto__ can't be a literal's key");
+        eq("[5, 1.5, 2, 1000, 0x1F, 0o10, 1e3]", j2j.emitExpr("listOf(5L, 1.5d, 2f, 1_000, 0x1FL, 010, 1e3)"), "Number literals: suffixes and underscores go, octal is 0o");
         eq("Array.from(new Set(Array.from((xs) || [])))", j2j.emitExpr("new HashSet<>(xs)"), "Set copy de-duplicates");
         eq("new Error(__pe.jv.str(\"bad\"))", j2j.emitExpr("new IllegalArgumentException(\"bad\")"), "Exception -> Error");
         eq("new Date()", j2j.emitExpr("new Date()"), "Browser constructors stay");
-        String probe = "const xs=[1,2,2], m={a:1}; console.log(JSON.stringify([" + j2j.emitExpr("new ArrayList<>(xs)") + ", "
+        String probe = "globalThis.__pe = { jv: eval(require('fs').readFileSync(" + LynJson.quote(Paths.get("runtime/java.js").toAbsolutePath().toString())
+            + ", 'utf8'))({ php: {}, global: {} }) }; const xs=[1,2,2], m={a:1}; console.log(JSON.stringify([" + j2j.emitExpr("new ArrayList<>(xs)") + ", "
             + j2j.emitExpr("new ArrayList<>(16)") + ", " + j2j.emitExpr("new HashSet<>(xs)") + ", " + j2j.emitExpr("new HashMap<>(m)")
             + ", " + j2j.emitExpr("new HashMap<>(16)") + "]));";
         eq("[[1,2,2],[],[1,2],{\"a\":1},{}]", runProcess(Java8.listOf("node", "-e", probe)).trim(), "Translations behave like the Java (capacity args are ignored)");
