@@ -72,9 +72,14 @@ public final class ServerRegistry {
         Class<?>[] pTypes = entry.method().getParameterTypes();
         Object[] callArgs = new Object[pTypes.length];
         List<Object> provided = args != null ? args : Collections.<Object>emptyList();
+        if (provided.size() > pTypes.length) {
+            throw new HttpError(name + "() takes " + pTypes.length + " argument(s), got " + provided.size(), 400);
+        }
+        List<Param> declared = entry.params() != null ? entry.params() : Collections.<Param>emptyList();
         for (int i = 0; i < pTypes.length; i++) {
             Object raw = i < provided.size() ? provided.get(i) : null;
-            callArgs[i] = coerce(raw, pTypes[i]);
+            String pname = i < declared.size() ? declared.get(i).name() : ("arg" + i);
+            callArgs[i] = coerce(raw, pTypes[i], pname);
         }
 
         try {
@@ -144,30 +149,122 @@ public final class ServerRegistry {
 
     int rateKeyCount() { return rateCounts.size(); }
 
-    public static Object coerce(Object raw, Class<?> target) {
+    public static Object coerce(Object raw, Class<?> target) { return coerce(raw, target, "argument"); }
+
+    /**
+     * Converts a JSON/form value to a Java parameter type, strictly: integers must be whole and in range, decimals
+     * finite, booleans a recognised word, and structured values must match the declared type. Anything else is a
+     * 400 naming the parameter (never a silent wrap-around, a toString() of a map, or a 500).
+     */
+    public static Object coerce(Object raw, Class<?> target, String pname) {
         if (raw == null) {
-            if (target == int.class) return 0;
+            if (!target.isPrimitive()) return null;
+            if (target == boolean.class) return false;
+            if (target == char.class) return '\0';
             if (target == long.class) return 0L;
             if (target == double.class) return 0.0;
-            if (target == boolean.class) return false;
-            return null;
+            if (target == float.class) return 0.0f;
+            if (target == short.class) return (short) 0;
+            if (target == byte.class) return (byte) 0;
+            return 0;
         }
-        if (target.isInstance(raw)) return raw;
-        if (target == String.class) return String.valueOf(raw);
-        if (target == int.class || target == Integer.class) {
-            return raw instanceof Number ? ((Number) raw).intValue() : Integer.parseInt(String.valueOf(raw).trim());
+        Class<?> t = box(target);
+        if (t.isInstance(raw) && !(raw instanceof Double && !isFinite((Double) raw))) return raw;
+        try {
+            if (t == String.class) {
+                if (raw instanceof Map<?, ?> || raw instanceof Collection<?>) throw bad(pname, "a string");
+                return String.valueOf(raw);
+            }
+            if (t == Integer.class) return (int) integral(raw, Integer.MIN_VALUE, Integer.MAX_VALUE, pname);
+            if (t == Long.class) return integral(raw, Long.MIN_VALUE, Long.MAX_VALUE, pname);
+            if (t == Short.class) return (short) integral(raw, Short.MIN_VALUE, Short.MAX_VALUE, pname);
+            if (t == Byte.class) return (byte) integral(raw, Byte.MIN_VALUE, Byte.MAX_VALUE, pname);
+            if (t == Double.class) return decimal(raw, pname);
+            if (t == Float.class) {
+                double d = decimal(raw, pname);
+                if (Math.abs(d) > Float.MAX_VALUE) throw bad(pname, "a number in range");
+                return (float) d;
+            }
+            if (t == Boolean.class) {
+                if (raw instanceof Number) {
+                    double d = ((Number) raw).doubleValue();
+                    if (d == 0 || d == 1) return d == 1;
+                    throw bad(pname, "a boolean");
+                }
+                String v = String.valueOf(raw).trim().toLowerCase(Locale.ROOT);
+                if (v.equals("true") || v.equals("1") || v.equals("yes") || v.equals("on")) return true;
+                if (v.equals("false") || v.equals("0") || v.equals("no") || v.equals("off") || v.isEmpty()) return false;
+                throw bad(pname, "a boolean");
+            }
+            if (t == Character.class) {
+                String v = String.valueOf(raw);
+                if (v.length() != 1 || raw instanceof Map<?, ?> || raw instanceof Collection<?>) throw bad(pname, "a single character");
+                return v.charAt(0);
+            }
+            if (t == java.math.BigDecimal.class) {
+                if (raw instanceof Map<?, ?> || raw instanceof Collection<?>) throw bad(pname, "a number");
+                return new java.math.BigDecimal(String.valueOf(raw).trim());
+            }
+            if (t == java.math.BigInteger.class) {
+                if (raw instanceof Map<?, ?> || raw instanceof Collection<?>) throw bad(pname, "an integer");
+                return new java.math.BigDecimal(String.valueOf(raw).trim()).toBigIntegerExact();
+            }
+            if (t.isEnum()) {
+                String v = String.valueOf(raw).trim();
+                for (Object c : t.getEnumConstants()) if (((Enum<?>) c).name().equals(v)) return c;
+                throw bad(pname, "one of " + Arrays.toString(t.getEnumConstants()));
+            }
+        } catch (HttpError e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw bad(pname, "a valid " + target.getSimpleName());
         }
-        if (target == long.class || target == Long.class) {
-            return raw instanceof Number ? ((Number) raw).longValue() : Long.parseLong(String.valueOf(raw).trim());
+        throw bad(pname, "a " + target.getSimpleName());
+    }
+
+    private static HttpError bad(String pname, String expected) {
+        return new HttpError("Invalid value for '" + pname + "': expected " + expected, 400);
+    }
+
+    private static boolean isFinite(double d) { return !Double.isNaN(d) && !Double.isInfinite(d); }
+
+    private static long integral(Object raw, long min, long max, String pname) {
+        if (raw instanceof Map<?, ?> || raw instanceof Collection<?> || raw instanceof Boolean) throw bad(pname, "an integer");
+        java.math.BigDecimal bd;
+        if (raw instanceof Integer || raw instanceof Long || raw instanceof Short || raw instanceof Byte) {
+            bd = java.math.BigDecimal.valueOf(((Number) raw).longValue());
+        } else if (raw instanceof Number) {
+            double d = ((Number) raw).doubleValue();
+            if (!isFinite(d)) throw bad(pname, "an integer");
+            bd = new java.math.BigDecimal(String.valueOf(raw));
+        } else {
+            bd = new java.math.BigDecimal(String.valueOf(raw).trim());
         }
-        if (target == double.class || target == Double.class) {
-            return raw instanceof Number ? ((Number) raw).doubleValue() : Double.parseDouble(String.valueOf(raw).trim());
+        java.math.BigInteger bi;
+        try { bi = bd.toBigIntegerExact(); } catch (ArithmeticException e) { throw bad(pname, "a whole number"); }
+        if (bi.compareTo(java.math.BigInteger.valueOf(min)) < 0 || bi.compareTo(java.math.BigInteger.valueOf(max)) > 0) {
+            throw bad(pname, "an integer between " + min + " and " + max);
         }
-        if (target == boolean.class || target == Boolean.class) {
-            if (raw instanceof Boolean) return raw;
-            String s = String.valueOf(raw).toLowerCase(Locale.ROOT);
-            return s.equals("true") || s.equals("1") || s.equals("yes");
-        }
-        return raw;
+        return bi.longValue();
+    }
+
+    private static double decimal(Object raw, String pname) {
+        if (raw instanceof Map<?, ?> || raw instanceof Collection<?> || raw instanceof Boolean) throw bad(pname, "a number");
+        double d = raw instanceof Number ? ((Number) raw).doubleValue() : Double.parseDouble(String.valueOf(raw).trim());
+        if (!isFinite(d)) throw bad(pname, "a finite number");
+        return d;
+    }
+
+    private static Class<?> box(Class<?> c) {
+        if (!c.isPrimitive()) return c;
+        if (c == int.class) return Integer.class;
+        if (c == long.class) return Long.class;
+        if (c == double.class) return Double.class;
+        if (c == float.class) return Float.class;
+        if (c == boolean.class) return Boolean.class;
+        if (c == short.class) return Short.class;
+        if (c == byte.class) return Byte.class;
+        if (c == char.class) return Character.class;
+        return c;
     }
 }

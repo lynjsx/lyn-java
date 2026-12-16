@@ -33,8 +33,14 @@ public final class LynService {
     }
 
     public static void register(String name, String baseUrl, String secret, String rpcPath) {
-        String sec = secret != null ? secret : System.getenv("LYN_SERVICE_SECRET");
+        String sec = secret != null ? secret : serviceSecret();
         REGISTRY.put(name, new Target(baseUrl.replaceAll("/+$", ""), sec, rpcPath));
+    }
+
+    /** This node's mesh secret: LYN_SERVICE_SECRET from the process environment or a .env loaded by LynEnv. */
+    public static String serviceSecret() {
+        String s = dev.lyn.env.LynEnv.get("LYN_SERVICE_SECRET");
+        return s == null || s.isEmpty() ? null : s;
     }
 
     public static Map<String, String> services() {
@@ -57,20 +63,36 @@ public final class LynService {
         return LynAuth.hmacHex(timestamp + "." + body, secret);
     }
 
+    /** Accepted V2 signatures until their timestamp leaves the window: a captured request can't be replayed. */
+    private static final Map<String, Long> SEEN = new ConcurrentHashMap<>();
+    private static final int MAX_SEEN = 100_000;
+
     /**
      * Verifies a service request on the receiving side: X-Lyn-Service-Sig-V2 over X-Lyn-Service-Ts + body, with the
-     * timestamp within {@code maxSkewSeconds} of now (e.g. 300). Prefer this to {@link #verifySignature}.
+     * timestamp within {@code maxSkewSeconds} of now (e.g. 300), and each signature accepted only once.
+     * Prefer this to {@link #verifySignature}.
      */
     public static boolean verifyRequest(dev.lyn.http.LynRequest req, String secret, long maxSkewSeconds) {
         if (req == null || secret == null || secret.isEmpty()) return false;
+        if (req.serviceVerified != null) return req.serviceVerified;
+        boolean ok = checkV2(req, secret, maxSkewSeconds);
+        req.serviceVerified = ok;
+        return ok;
+    }
+
+    private static boolean checkV2(dev.lyn.http.LynRequest req, String secret, long maxSkewSeconds) {
         String ts = req.header("x-lyn-service-ts");
         String sig = req.header("x-lyn-service-sig-v2");
         if (ts == null || sig == null) return false;
         long t;
         try { t = Long.parseLong(ts.trim()); } catch (NumberFormatException e) { return false; }
         long now = System.currentTimeMillis() / 1000L;
-        if (Math.abs(now - t) > Math.max(1, maxSkewSeconds)) return false;
-        return LynAuth.secureCompare(sig, signV2(ts.trim(), req.rawBody(), secret));
+        long skew = Math.max(1, maxSkewSeconds);
+        if (Math.abs(now - t) > skew) return false;
+        if (!LynAuth.secureCompare(sig, signV2(ts.trim(), req.rawBody(), secret))) return false;
+        if (SEEN.size() > MAX_SEEN) SEEN.values().removeIf(exp -> exp < now);
+        if (SEEN.size() > MAX_SEEN) return false; // flooded with fresh valid signatures: refuse rather than forget
+        return SEEN.putIfAbsent(sig.toLowerCase(java.util.Locale.ROOT), t + skew) == null;
     }
 
     public static Object call(String serviceName, String fnName, List<Object> args) {
@@ -104,5 +126,5 @@ public final class LynService {
         catch (Exception e) { throw new RuntimeException(e); }
     }
 
-    public static void reset() { REGISTRY.clear(); }
+    public static void reset() { REGISTRY.clear(); SEEN.clear(); }
 }

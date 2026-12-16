@@ -32,11 +32,26 @@ LynApp app = LynApp.fromDir(Paths.get("."));
 app.use(LynApp.sessionMiddleware("lyn_session"));
 ```
 
-The signing key is `LynAuth.setSecret(...)`, else `LYN_APP_SECRET` (environment or a `.env` loaded with `LynEnv`). With `LYN_ENV=production` a missing secret is an error, never the built-in development secret. Use at least 32 random bytes.
+The signing key is `LynAuth.setSecret(...)`, else `LYN_APP_SECRET` (environment or a `.env` loaded with `LynEnv`). Use at least 32 random bytes. There is no built-in key:
+
+- in production (`LYN_ENV`/`APP_ENV` = `production` or `prod`, or `lynj serve --prod`) a missing secret is an error when a session is signed or read;
+- elsewhere Lyn uses a random key generated at start-up and warns once, so sessions end when the process restarts.
+
+Tokens must carry the `_exp` that `encodeSession` adds; a token without one is refused.
+
+Set the cookie with `LynAuth.sessionCookie(...)`, which adds `Path=/`, `HttpOnly`, `SameSite=Lax`, `Max-Age` and (when asked) `Secure`:
+
+```java
+String token = LynAuth.encodeSession(mapOf("id", user.get("id")), 7 * 86400);
+LynResponse res = LynResponse.redirect("/", 302);
+res.headers.put("Set-Cookie", LynAuth.sessionCookie("lyn_session", token, 7 * 86400, true));
+// log out:
+res.headers.put("Set-Cookie", LynAuth.clearSessionCookie("lyn_session", true));
+```
 
 ## CSRF Protection
 
-`/_lyn/rpc` is protected automatically: it requires the `X-Lyn-Rpc` header (a cross-site form can't send it), and Lyn refuses RPC and non-GET `@Route` requests that the browser marks `Sec-Fetch-Site: cross-site`. For classic HTML form posts, use a token as well:
+`/_lyn/rpc` is protected automatically: it requires the `X-Lyn-Rpc` header (a cross-site form can't send it), and Lyn refuses RPC and non-GET `@Route` requests that the browser marks `Sec-Fetch-Site: cross-site`. Browsers that don't send Fetch Metadata are judged by `Origin`: one that names another host than the request's `Host` (or `X-Forwarded-Host`), or the opaque `null`, is refused as well. Requests from sibling subdomains (`same-site`) are allowed. For classic HTML form posts, use a token as well:
 
 ```java
 String token = LynAuth.generateCsrfToken();

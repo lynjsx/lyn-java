@@ -78,9 +78,21 @@ Query a secondary named connection with `LynDb.table("events", "pg")`.
 Bind a `LynDb.Model` to a `liveChannel` so every `create`, `updateById`, and `destroy` automatically pushes a real-time event to subscribed `live()` components:
 
 ```java
-LynDb.Model tasks = new LynDb.Model("tasks", "tasks");
+LynDb.Model tasks = new LynDb.Model("tasks", "tasks").fillable("title", "col");
 
 Map<String, Object> created = tasks.create(mapOf("title", "Audit security", "col", "todo"));
 tasks.updateById(created.get("id"), mapOf("col", "done"));
 tasks.destroy(created.get("id"));
 ```
+
+### Mass assignment
+
+`create` and `updateById` usually receive a map straight from the browser (an RPC argument or a form). If that map could set any column, a user could send `{"title":"x","role":"admin"}`. A model is therefore closed until you say which columns it accepts:
+
+- `fillable("title", "col")`: only these columns can be written (an allow-list; recommended).
+- `guarded("role", "owner_id")`: every column except these.
+- `guarded()` with no columns: every column, for models that never see client input.
+
+A model with neither refuses to write (`IllegalStateException`). A key that isn't fillable, is guarded (in any letter case), or isn't a plain identifier (`is_admin;--`) is refused with a `400`; it is never silently dropped or rewritten. Set server-owned columns yourself after `create`, or with `LynDb.table(...)`, which is a developer API and isn't filtered.
+
+Table and column names passed to the query builder must be plain identifiers (`[A-Za-z_][A-Za-z0-9_]*`). Anything else throws, rather than being rewritten to a different column.

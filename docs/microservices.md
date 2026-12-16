@@ -24,14 +24,24 @@ Every outbound request carries:
 
 ## Verifying Signatures on Worker Services
 
-Attach a middleware on the receiving service to enforce HMAC-SHA256 authentication on `/_lyn/rpc`:
+Start a worker as a **service node** and Lyn verifies every call itself:
+
+```bash
+LYN_SERVICE_SECRET=shared-secret ./bin/lynj serve ./services/billing --port 9001 --service
+```
+
+`--service` (or `"service_only": true` in `lyn.json`) makes `/_lyn/rpc` refuse any call without a valid `X-Lyn-Service-Sig-V2` (`401`). Each signature is accepted once, so a captured request can't be replayed. The node won't start without `LYN_SERVICE_SECRET` (process environment or `.env`).
+
+On any node that has `LYN_SERVICE_SECRET`, a request that carries a signature is checked even without `--service`. A bad or replayed signature gets `401`. Calls from other Lyn ports that send only the legacy `X-Lyn-Service-Sig` are checked against the body (legacy signatures can't be protected against replay). Unsigned browser RPC is unaffected on such nodes.
+
+You can also check signatures yourself in middleware, for example on a node that serves both browsers and services:
 
 ```java
 String secret = LynEnv.require("LYN_SERVICE_SECRET");
 
 app.use((req, next) -> {
     if (req.path.equals("/_lyn/rpc")) {
-        // V2: signature + timestamp within 5 minutes, so captured requests can't be replayed later
+        // V2: signature + timestamp within 5 minutes, each signature accepted once (no replays)
         if (!LynService.verifyRequest(req, secret, 300)) {
             return LynResponse.json(mapOf("ok", false, "error", "Invalid service signature"), 401);
         }
@@ -47,8 +57,9 @@ app.use((req, next) -> {
 Launch a primary gateway instance wired to split backend instances in one command:
 
 ```bash
-# Terminal 1: dedicated billing worker
-./bin/lynj serve ./services/billing --port 9001
+# Terminal 1: dedicated billing worker (refuses unsigned calls)
+LYN_SERVICE_SECRET=shared-secret \
+  ./bin/lynj serve ./services/billing --port 9001 --service
 
 # Terminal 2: primary app routing billing calls to port 9001
 LYN_SERVICE_SECRET=shared-secret \

@@ -104,6 +104,9 @@ public abstract class LynBase {
         if (val == null || "html".equals(name)) return "";
         String attr = "className".equals(name) ? "class" : ("htmlFor".equals(name) ? "for" : name);
         if (attr == null || !ATTR_NAME.matcher(attr).matches()) return "";
+        String lowerName = attr.toLowerCase(Locale.ROOT);
+        // Expression values never become inline handlers or iframe documents (the compiler refuses these too)
+        if (lowerName.startsWith("on") || lowerName.equals("srcdoc")) return "";
         if (BOOL_ATTRS.contains(attr.toLowerCase(Locale.ROOT))) {
             return truthy(val) ? (" " + attr) : "";
         }
@@ -129,7 +132,14 @@ public abstract class LynBase {
     @SuppressWarnings("unchecked")
     protected static <T> T _prop(Map<String, Object> props, String name, T defVal, Class<?> target) {
         if (props == null || !props.containsKey(name)) return defVal;
-        return (T) ServerRegistry.coerce(props.get(name), target);
+        Object raw = props.get(name);
+        try {
+            return (T) ServerRegistry.coerce(raw, target, name);
+        } catch (dev.lyn.LynErrors.HttpError e) {
+            // Props come from the app's own templates: keep the lenient string conversion they always had
+            if (target == String.class) return (T) String.valueOf(raw);
+            throw e;
+        }
     }
 
     protected static Map<String, Object> _mapOf(Object... kv) {

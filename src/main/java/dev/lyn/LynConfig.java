@@ -30,6 +30,15 @@ public final class LynConfig {
     public boolean csrf = true;
     /** Where anonymous users are redirected for @Auth pages (null: respond 401). */
     public String loginPath = null;
+    /** Extra Host names Studio answers to besides localhost/127.x/[::1] (e.g. a dev container name). */
+    public List<String> studioHosts = new ArrayList<>();
+    /** Service-only node: every RPC must carry a valid X-Lyn-Service-Sig-V2 (see LynService). */
+    public boolean serviceOnly = false;
+
+    private static volatile boolean forcedProduction = false;
+
+    /** Marks this process as production (lynj serve --prod): no dev secret, no dev mode defaults. */
+    public static void markProduction() { forcedProduction = true; }
 
     public LynConfig(Path root) {
         this.root = root.toAbsolutePath().normalize();
@@ -42,9 +51,14 @@ public final class LynConfig {
         }
     }
 
-    /** True when LYN_ENV (process environment or a loaded .env) is "production". */
+    /** True when LYN_ENV or APP_ENV (process environment or a loaded .env) is "production"/"prod", or after markProduction(). */
     public static boolean isProductionEnv() {
-        return "production".equalsIgnoreCase(LynEnv.get("LYN_ENV"));
+        if (forcedProduction) return true;
+        for (String key : new String[] { "LYN_ENV", "APP_ENV" }) {
+            String v = LynEnv.get(key);
+            if (v != null && (v.trim().equalsIgnoreCase("production") || v.trim().equalsIgnoreCase("prod"))) return true;
+        }
+        return false;
     }
 
     /** Studio is only ever served in dev mode with studio enabled. */
@@ -99,6 +113,12 @@ public final class LynConfig {
                 if (m.get("csrf") instanceof Boolean) cfg.csrf = (Boolean) m.get("csrf");
                 if (m.get("login_path") instanceof String) cfg.loginPath = (String) m.get("login_path");
                 if (m.get("loginPath") instanceof String) cfg.loginPath = (String) m.get("loginPath");
+                Object sh = m.containsKey("studio_hosts") ? m.get("studio_hosts") : m.get("studioHosts");
+                if (sh instanceof List<?>) {
+                    for (Object h : (List<?>) sh) if (h instanceof String) cfg.studioHosts.add(((String) h).trim().toLowerCase(Locale.ROOT));
+                }
+                if (m.get("service_only") instanceof Boolean) cfg.serviceOnly = (Boolean) m.get("service_only");
+                if (m.get("serviceOnly") instanceof Boolean) cfg.serviceOnly = (Boolean) m.get("serviceOnly");
             } catch (Exception ignored) {}
         }
         // LYN_ENV=production always wins over lyn.json: no dev mode, no Studio.

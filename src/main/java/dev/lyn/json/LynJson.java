@@ -113,10 +113,14 @@ public final class LynJson {
         return v instanceof List<?> ? (List<Object>) v : new ArrayList<Object>();
     }
 
+    /** Deepest nesting of objects/arrays accepted: deeper input is an error, never a StackOverflowError. */
+    public static final int MAX_DEPTH = 256;
+
     private static final class Parser {
         private final String s;
         private final int len;
         private int pos = 0;
+        private int depth = 0;
 
         Parser(String s) {
             this.s = s;
@@ -127,7 +131,12 @@ public final class LynJson {
             skipWs();
             Object v = parseVal();
             skipWs();
+            if (pos < len) throw new IllegalArgumentException("Unexpected data after JSON value at " + pos);
             return v;
+        }
+
+        private void enter() {
+            if (++depth > MAX_DEPTH) throw new IllegalArgumentException("JSON nested deeper than " + MAX_DEPTH);
         }
 
         private void skipWs() {
@@ -160,9 +169,10 @@ public final class LynJson {
 
         private Map<String, Object> parseObj() {
             pos++;
+            enter();
             Map<String, Object> map = new LinkedHashMap<>();
             skipWs();
-            if (pos < len && s.charAt(pos) == '}') { pos++; return map; }
+            if (pos < len && s.charAt(pos) == '}') { pos++; depth--; return map; }
             while (pos < len) {
                 skipWs();
                 String k = parseStr();
@@ -173,7 +183,7 @@ public final class LynJson {
                 map.put(k, v);
                 skipWs();
                 if (pos < len && s.charAt(pos) == ',') { pos++; continue; }
-                if (pos < len && s.charAt(pos) == '}') { pos++; return map; }
+                if (pos < len && s.charAt(pos) == '}') { pos++; depth--; return map; }
                 throw new IllegalArgumentException("Expected ',' or '}' at " + pos);
             }
             throw new IllegalArgumentException("Unclosed JSON object");
@@ -181,21 +191,22 @@ public final class LynJson {
 
         private List<Object> parseArr() {
             pos++;
+            enter();
             List<Object> list = new ArrayList<>();
             skipWs();
-            if (pos < len && s.charAt(pos) == ']') { pos++; return list; }
+            if (pos < len && s.charAt(pos) == ']') { pos++; depth--; return list; }
             while (pos < len) {
                 list.add(parseVal());
                 skipWs();
                 if (pos < len && s.charAt(pos) == ',') { pos++; continue; }
-                if (pos < len && s.charAt(pos) == ']') { pos++; return list; }
+                if (pos < len && s.charAt(pos) == ']') { pos++; depth--; return list; }
                 throw new IllegalArgumentException("Expected ',' or ']' at " + pos);
             }
             throw new IllegalArgumentException("Unclosed JSON array");
         }
 
         private String parseStr() {
-            if (s.charAt(pos) != '"') throw new IllegalArgumentException("Expected '\"' at " + pos);
+            if (pos >= len || s.charAt(pos) != '"') throw new IllegalArgumentException("Expected '\"' at " + pos);
             pos++;
             StringBuilder sb = new StringBuilder();
             while (pos < len) {
@@ -214,7 +225,11 @@ public final class LynJson {
                         case 'r': sb.append('\r'); break;
                         case 't': sb.append('\t'); break;
                         case 'u':
+                            if (pos + 4 > len) throw new IllegalArgumentException("Bad \\u escape at " + pos);
                             String hex = s.substring(pos, pos + 4);
+                            for (int k = 0; k < 4; k++) {
+                                if (Character.digit(hex.charAt(k), 16) < 0) throw new IllegalArgumentException("Bad \\u escape at " + pos);
+                            }
                             sb.append((char) Integer.parseInt(hex, 16));
                             pos += 4;
                             break;
@@ -229,24 +244,26 @@ public final class LynJson {
             throw new IllegalArgumentException("Unterminated JSON string");
         }
 
+        private static boolean isAsciiDigit(char c) { return c >= '0' && c <= '9'; }
+
         private Number parseNum() {
             int start = pos;
             if (s.charAt(pos) == '-') pos++;
-            while (pos < len && Character.isDigit(s.charAt(pos))) pos++;
+            while (pos < len && isAsciiDigit(s.charAt(pos))) pos++;
             boolean isFloat = false;
             if (pos < len && s.charAt(pos) == '.') {
                 isFloat = true;
                 pos++;
-                while (pos < len && Character.isDigit(s.charAt(pos))) pos++;
+                while (pos < len && isAsciiDigit(s.charAt(pos))) pos++;
             }
             if (pos < len && (s.charAt(pos) == 'e' || s.charAt(pos) == 'E')) {
                 isFloat = true;
                 pos++;
                 if (pos < len && (s.charAt(pos) == '+' || s.charAt(pos) == '-')) pos++;
-                while (pos < len && Character.isDigit(s.charAt(pos))) pos++;
+                while (pos < len && isAsciiDigit(s.charAt(pos))) pos++;
             }
             String num = s.substring(start, pos);
-            if (num.isEmpty()) throw new IllegalArgumentException("Invalid number at " + start);
+            if (num.isEmpty() || num.equals("-")) throw new IllegalArgumentException("Invalid number at " + start);
             if (isFloat) return Double.parseDouble(num);
             long lv = Long.parseLong(num);
             return (lv >= Integer.MIN_VALUE && lv <= Integer.MAX_VALUE) ? (int) lv : lv;

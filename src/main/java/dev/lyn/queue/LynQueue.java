@@ -49,6 +49,7 @@ public final class LynQueue {
     }
 
     public static final class Manager {
+        private static final java.security.SecureRandom ID_RNG = new java.security.SecureRandom();
         private final Path storageDir;
         private final Map<String, HandlerSpec> handlers = new LinkedHashMap<>();
         private final Map<String, Map<String, Object>> jobs = new LinkedHashMap<>();
@@ -67,7 +68,12 @@ public final class LynQueue {
         }
 
         public synchronized String dispatch(String name, Map<String, Object> payload, long delaySeconds) {
-            String id = "job_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+            // 128 random bits: "job:<id>" is a live channel, so the id is the capability to read the job's progress
+            byte[] rnd = new byte[16];
+            ID_RNG.nextBytes(rnd);
+            StringBuilder hex = new StringBuilder("job_");
+            for (byte b : rnd) hex.append(Character.forDigit((b >> 4) & 0xf, 16)).append(Character.forDigit(b & 0xf, 16));
+            String id = hex.toString();
             HandlerSpec spec = handlers.get(name);
             long now = System.currentTimeMillis();
             Map<String, Object> rec = new LinkedHashMap<>();

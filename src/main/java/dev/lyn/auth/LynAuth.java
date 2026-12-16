@@ -32,12 +32,14 @@ public final class LynAuth {
 
     public static void setSecret(String s) { SECRET = s; }
 
-    private static final String DEV_SECRET = "lyn-dev-secret-change-in-production";
+    private static volatile String devSecret;
     private static volatile boolean warnedDefault, warnedShort;
 
     /**
      * The HMAC key for sessions: setSecret(), else LYN_APP_SECRET (process env or a .env loaded by LynEnv).
-     * In production (LYN_ENV=production) a missing secret is an error — never a guessable default.
+     * In production (LYN_ENV/APP_ENV=production, or lynj serve --prod) a missing secret is an error. Elsewhere a
+     * random per-process key is used: never a key anyone can read in the source, at the cost of sessions not
+     * surviving a restart until a secret is configured.
      */
     public static String secret() {
         String s = SECRET;
@@ -50,14 +52,24 @@ public final class LynAuth {
             return s;
         }
         if (dev.lyn.LynConfig.isProductionEnv()) {
-            throw new IllegalStateException("LYN_APP_SECRET must be set in production (LYN_ENV=production): "
-                + "refusing to sign or verify sessions with the built-in development secret");
+            throw new IllegalStateException("LYN_APP_SECRET must be set in production: refusing to sign or verify sessions without it");
+        }
+        String d = devSecret;
+        if (d == null) {
+            synchronized (LynAuth.class) {
+                if (devSecret == null) {
+                    byte[] b = new byte[32];
+                    RNG.nextBytes(b);
+                    devSecret = hex(b);
+                }
+                d = devSecret;
+            }
         }
         if (!warnedDefault) {
             warnedDefault = true;
-            System.err.println("[lyn] WARNING: LYN_APP_SECRET is not set; using the insecure development secret.");
+            System.err.println("[lyn] WARNING: LYN_APP_SECRET is not set; using a random per-process key (sessions end on restart).");
         }
-        return DEV_SECRET;
+        return d;
     }
 
     /** OWASP (2023) guidance for PBKDF2-HMAC-SHA256. */
@@ -120,13 +132,32 @@ public final class LynAuth {
         try {
             String json = new String(Base64.getUrlDecoder().decode(b64), StandardCharsets.UTF_8);
             Map<String, Object> parsed = LynJson.parseObject(json);
-            if (parsed.get("_exp") instanceof Number && (System.currentTimeMillis() / 1000L) > ((Number) parsed.get("_exp")).longValue()) {
-                return null;
-            }
+            // Every token encodeSession() makes has _exp: one without it would never expire, so it isn't a session
+            if (!(parsed.get("_exp") instanceof Number)) return null;
+            if ((System.currentTimeMillis() / 1000L) > ((Number) parsed.get("_exp")).longValue()) return null;
             return parsed;
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private static final java.util.regex.Pattern COOKIE_NAME = java.util.regex.Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
+
+    /**
+     * A Set-Cookie header value for a session token: {@code Path=/; HttpOnly; SameSite=Lax}, {@code Max-Age}, and
+     * {@code Secure} when {@code secure} (always, behind HTTPS). Use it with
+     * {@code new LynResponse(...).headers.put("Set-Cookie", LynAuth.sessionCookie("lyn_session", token, ttl, true))}.
+     */
+    public static String sessionCookie(String name, String token, long maxAgeSeconds, boolean secure) {
+        if (name == null || !COOKIE_NAME.matcher(name).matches()) throw new IllegalArgumentException("Invalid cookie name");
+        if (token == null || !token.matches("[A-Za-z0-9_.-]*")) throw new IllegalArgumentException("Invalid session token");
+        return name + "=" + token + "; Path=/; Max-Age=" + Math.max(0, maxAgeSeconds) + "; HttpOnly; SameSite=Lax"
+            + (secure ? "; Secure" : "");
+    }
+
+    /** A Set-Cookie header value that removes the session cookie (log out). */
+    public static String clearSessionCookie(String name, boolean secure) {
+        return sessionCookie(name, "", 0, secure);
     }
 
     public static String generateCsrfToken() {

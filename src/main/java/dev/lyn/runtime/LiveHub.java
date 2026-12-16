@@ -46,7 +46,14 @@ public final class LiveHub {
         return this;
     }
 
+    /**
+     * Framework channels that list other users' data (every queued job): never subscribable over /_lyn/live
+     * unless the app names them in allow(...) explicitly, even when every other channel is open.
+     */
+    public static final Set<String> RESERVED = Collections.unmodifiableSet(new HashSet<>(Arrays.asList("jobs")));
+
     public synchronized boolean isAllowed(String channel) {
+        if (RESERVED.contains(channel)) return allowed.contains(channel);
         if (allowAll || allowed.contains(channel)) return true;
         int idx = channel.indexOf(':');
         if (idx > 0) {

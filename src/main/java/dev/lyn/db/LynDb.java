@@ -112,8 +112,17 @@ public final class LynDb {
             return first.length() > 300 ? first.substring(0, 300) + "…" : first;
         }
 
+        private static final java.util.regex.Pattern IDENT = java.util.regex.Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,127}");
+
+        /**
+         * Quotes a table/column name. Only plain identifiers are accepted: anything else is an error, never silently
+         * rewritten (stripping characters let "is_admin;--" address the is_admin column).
+         */
         public String quoteIdent(String name) {
-            return "\"" + name.replaceAll("[^A-Za-z0-9_]", "") + "\"";
+            if (name == null || !IDENT.matcher(name).matches()) {
+                throw new IllegalArgumentException("Invalid SQL identifier: " + (name == null ? "null" : LynDb.preview(name)));
+            }
+            return "\"" + name + "\"";
         }
 
         /**
@@ -367,10 +376,29 @@ public final class LynDb {
     public static final class Model {
         private final String tableName;
         private final String liveChannel;
+        private Set<String> fillable;
+        private Set<String> guarded;
+        private boolean unguarded;
 
         public Model(String tableName, String liveChannel) {
             this.tableName = tableName;
             this.liveChannel = liveChannel;
+        }
+
+        /** Columns create()/updateById() may write (an allow-list). Required unless guarded() opts out. */
+        public Model fillable(String... columns) {
+            this.fillable = new LinkedHashSet<>(Arrays.asList(columns));
+            return this;
+        }
+
+        /**
+         * Columns create()/updateById() must never write. {@code guarded()} with no columns means "everything is
+         * assignable": only for models that never receive client input.
+         */
+        public Model guarded(String... columns) {
+            this.guarded = new LinkedHashSet<>(Arrays.asList(columns));
+            this.unguarded = columns.length == 0;
+            return this;
         }
 
         public Query query() { return LynDb.table(tableName); }
@@ -378,15 +406,48 @@ public final class LynDb {
         public Map<String, Object> find(Object id) { return query().where("id", id).first(); }
 
         public Map<String, Object> create(Map<String, Object> attrs) {
-            Long id = query().insert(attrs);
+            Long id = query().insert(assignable(attrs));
             notifyChange("create", id);
             return id != null ? find(id) : attrs;
         }
 
         public Map<String, Object> updateById(Object id, Map<String, Object> attrs) {
-            query().where("id", id).update(attrs);
+            query().where("id", id).update(assignable(attrs));
             notifyChange("update", id);
             return find(id);
+        }
+
+        /**
+         * Mass-assignment guard: closed by default. Every key must be a plain column name, listed in fillable (when
+         * set) and not guarded. Violations throw instead of being dropped, so a bug or an attack is visible.
+         */
+        Map<String, Object> assignable(Map<String, Object> attrs) {
+            if (fillable == null && guarded == null) {
+                throw new IllegalStateException("Model '" + tableName + "' has no fillable(...) columns: declare them, "
+                    + "or call guarded() to allow every column (see docs/database.md, Mass assignment)");
+            }
+            Map<String, Object> out = new LinkedHashMap<>();
+            if (attrs == null) return out;
+            for (Map.Entry<String, Object> e : attrs.entrySet()) {
+                String col = e.getKey();
+                if (col == null || !Conn.IDENT.matcher(col).matches()) {
+                    throw new dev.lyn.LynErrors.HttpError("Invalid column name for " + tableName + ": " + preview(String.valueOf(col)), 400);
+                }
+                if (guarded != null && !unguarded && containsIgnoreCase(guarded, col)) {
+                    throw new dev.lyn.LynErrors.HttpError("Column '" + col + "' of " + tableName + " is guarded", 400);
+                }
+                if (fillable != null && !containsIgnoreCase(fillable, col)) {
+                    throw new dev.lyn.LynErrors.HttpError("Column '" + col + "' of " + tableName + " is not fillable", 400);
+                }
+                out.put(col, e.getValue());
+            }
+            if (out.isEmpty()) throw new dev.lyn.LynErrors.HttpError("No columns to write for " + tableName, 400);
+            return out;
+        }
+
+        private static boolean containsIgnoreCase(Set<String> set, String col) {
+            for (String c : set) if (c.equalsIgnoreCase(col)) return true;
+            return false;
         }
 
         public boolean destroy(Object id) {
@@ -403,6 +464,11 @@ public final class LynDb {
                 LiveHub.global().notify(liveChannel, p);
             }
         }
+    }
+
+    static String preview(String s) {
+        String t = s.replaceAll("[\\x00-\\x1f\\x7f]", "?");
+        return t.length() > 64 ? t.substring(0, 64) + "…" : t;
     }
 
     public static final class Migrator {

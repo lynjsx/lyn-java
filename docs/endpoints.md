@@ -37,6 +37,15 @@ public LynResponse createTaskEndpoint(LynRequest req) {
 2. Named path parameters (`:id`, `*slug`) from `@Route`, coerced automatically to `String`, `int`, `long`, `double`, or `boolean`.
 3. Query parameters, JSON body fields, or form fields matching the parameter name.
 
+Conversion is strict, for endpoints and RPC alike:
+- integers must be whole and fit the type (`4294967297` is not silently turned into `1` for an `int`);
+- decimals must be finite;
+- booleans accept `true/false/1/0/yes/no/on/off`;
+- a `char` needs exactly one character;
+- maps and lists only bind to `Map`/`List` parameters.
+
+A value that doesn't fit gets `400` with a message naming the parameter, and so does an RPC call with more arguments than the function declares. Unexpected server errors return `500` with `"error": "Internal server error"` and a `"ref"` that matches the stack trace Lyn writes to stderr.
+
 ## Validation (`validate()`)
 
 `validate(data, rules)` checks every rule and throws `LynErrors.ValidationError` (automatically serialized to HTTP `422` with `{"ok": false, "error": "Validation failed", "errors": {...}}`):

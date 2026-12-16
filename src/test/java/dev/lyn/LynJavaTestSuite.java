@@ -56,6 +56,7 @@ public final class LynJavaTestSuite {
         test("CLI (new, check, list, cache, clear) & LSP 3.17 (diagnostics, symbols, hover, completion)", LynJavaTestSuite::testCliAndLsp);
         test("Live JDK HttpServer + Real Node.js Hydration & HTML5 Drag-and-Drop E2E", LynJavaTestSuite::testLiveServerAndNodeDnD);
         test("Security hardening (feedback #1): Studio, RPC/CSRF, @Auth, limits, escaping, DB, mail, live", LynJavaTestSuite::testSecurityHardening);
+        test("Security hardening (feedback #2): Studio hosts, secrets, mass assignment, live, attrs, mesh, coercion, uploads", LynJavaTestSuite::testSecurityHardening2);
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }
@@ -337,7 +338,7 @@ public final class LynJavaTestSuite {
         eq(1, firstRun.size(), "First migration runs 001_items");
         eq(0, new LynDb.Migrator().run(migs).size(), "Second migration is idempotent");
 
-        LynDb.Model items = new LynDb.Model("items", "items");
+        LynDb.Model items = new LynDb.Model("items", "items").fillable("name", "score");
         long beforeCursor = LiveHub.global().cursor();
         Map<String, Object> a = items.create(Java8.linkedMap("name", "Alpha", "score", 10));
         items.create(Java8.linkedMap("name", "Beta", "score", 20));
@@ -849,6 +850,260 @@ public final class LynJavaTestSuite {
             if (alive) Thread.sleep(100);
         }
         ok(!alive, "DevServer.stop() shuts its worker threads down");
+    }
+
+    /** Exposes the protected SSR attribute renderer to the tests. */
+    private static final class AttrProbe extends dev.lyn.runtime.LynBase {
+        static String render(String name, Object val) { return _renderAttr(name, val); }
+    }
+
+    private static void withEnv(String content, ThrowingRunnable body) throws Exception {
+        Path envFile = Files.createTempFile("lynj-env2-", ".env");
+        Java8.writeString(envFile, content);
+        LynEnv.load(envFile, true);
+        try { body.run(); } finally { LynEnv.clear(); }
+    }
+
+    @FunctionalInterface
+    private interface ThrowingRunnable { void run() throws Exception; }
+
+    @SuppressWarnings("unchecked")
+    private static void testSecurityHardening2() throws Exception {
+        Path tmp = Files.createTempDirectory("lynj-sec2-");
+        Files.createDirectories(tmp.resolve("ui/api"));
+        Files.createDirectories(tmp.resolve("public"));
+        Java8.writeString(tmp.resolve("lyn.json"), "{\"navigation\":\"mpa\",\"studio_hosts\":[\"devbox.internal\"]}");
+        Java8.writeString(tmp.resolve("ui/api/fns.lynj"), String.join("\n",
+            "public Map<String, Object> echoInt(int n) { return mapOf(\"n\", n); }",
+            "public Map<String, Object> types(float f, short s, char c, boolean b, long l) { return mapOf(\"f\", f, \"s\", s, \"c\", String.valueOf(c), \"b\", b, \"l\", l); }",
+            "public Map<String, Object> boom() { throw new IllegalStateException(\"internal detail\"); }",
+            "@Route(value = \"/api/delete\", methods = {\"POST\"})",
+            "public Map<String, Object> deleteEp() { return mapOf(\"deleted\", true); }"));
+        Java8.writeString(tmp.resolve("public/logo.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>");
+        LynApp app = LynApp.fromDir(tmp); // dev mode (the default)
+        Map<String, String> none = Collections.<String, String>emptyMap();
+
+        // R2-01: Studio needs a local Host and no proxy headers (DNS rebinding, same-host reverse proxy)
+        eq(404, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "attacker.example:8084"), null, "127.0.0.1")).status, "Studio refuses a foreign Host");
+        eq(404, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "X-Forwarded-For", "203.0.113.9"), null, "127.0.0.1")).status, "Studio refuses proxied requests");
+        eq(200, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084"), null, "127.0.0.1")).status, "Studio serves localhost");
+        eq(200, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "devbox.internal:8084"), null, "127.0.0.1")).status, "studio_hosts entries are allowed");
+        ok(LynApp.isLocalHostHeader("127.0.0.1:8084", null) && LynApp.isLocalHostHeader("[::1]:8084", null)
+            && LynApp.isLocalHostHeader("app.localhost", null) && !LynApp.isLocalHostHeader("127.0.0.1.evil.example", null)
+            && !LynApp.isLocalHostHeader("localhost.evil.example:80", null), "Local Host header detection");
+
+        // R2-12: env redaction covers URL credentials and PASS/PWD names
+        withEnv("SPRING_DATASOURCE_URL=postgres://app:hunter2@db/app\nLYN_DB_PASS=hunter3\nLYN_REGION=eu\n", () -> {
+            String ov = app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost"), null, "127.0.0.1")).body();
+            ok(ov.contains("SPRING_DATASOURCE_URL") && !ov.contains("hunter2") && !ov.contains("hunter3") && ov.contains("\"eu\""), "Studio env redaction");
+        });
+
+        // R2-02: no built-in development secret; production refuses to run without one
+        LynAuth.setSecret(null);
+        String devKey = LynAuth.secret();
+        ok(devKey.length() == 64 && !devKey.contains("lyn-dev"), "Unconfigured dev secret is random");
+        String b64 = Base64.getUrlEncoder().withoutPadding().encodeToString("{\"id\":1,\"role\":\"admin\",\"_exp\":9999999999}".getBytes(StandardCharsets.UTF_8));
+        ok(LynAuth.decodeSession(b64 + "." + LynAuth.hmacHex(b64, "lyn-dev-secret-change-in-production")) == null, "Old published dev secret no longer signs sessions");
+        withEnv("APP_ENV=prod\n", () -> {
+            ok(LynConfig.isProductionEnv(), "APP_ENV=prod counts as production");
+            try { LynAuth.secret(); ok(false, "Production without LYN_APP_SECRET must throw"); } catch (IllegalStateException expected) { /* ok */ }
+        });
+
+        // R2-13: sessions need _exp; cookie helper flags
+        LynAuth.setSecret("0123456789abcdef0123456789abcdef");
+        String noExp = Base64.getUrlEncoder().withoutPadding().encodeToString("{\"id\":1}".getBytes(StandardCharsets.UTF_8));
+        ok(LynAuth.decodeSession(noExp + "." + LynAuth.hmacHex(noExp, LynAuth.secret())) == null, "Token without _exp refused");
+        ok(LynAuth.decodeSession(LynAuth.encodeSession(Java8.linkedMap("id", 1), 60)) != null, "Normal sessions still decode");
+        eq("lyn_session=abc.def; Path=/; Max-Age=60; HttpOnly; SameSite=Lax; Secure", LynAuth.sessionCookie("lyn_session", "abc.def", 60, true), "Session cookie flags");
+        ok(LynAuth.clearSessionCookie("lyn_session", false).contains("Max-Age=0"), "Clear cookie expires it");
+        try { LynAuth.sessionCookie("x", "a;b", 1, true); ok(false, "Cookie value injection must be refused"); } catch (IllegalArgumentException expected) { /* ok */ }
+        LynAuth.setSecret(null);
+
+        // R2-03: mass assignment
+        LynDb.reset();
+        Path dbFile = Files.createTempDirectory("lynj-sec2-db-").resolve("m.sqlite");
+        LynDb.register("default", () -> new LynDb.Conn(dbFile.toString(), false, null));
+        new LynDb.Migrator().run(Java8.stringMap("001", "CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, is_admin INTEGER DEFAULT 0);"));
+        try { new LynDb.Model("users", null).create(Java8.linkedMap("name", "x")); ok(false, "Model without fillable must refuse writes"); }
+        catch (IllegalStateException expected) { /* ok */ }
+        LynDb.Model users = new LynDb.Model("users", null).fillable("name");
+        for (String key : new String[] { "is_admin", "IS_ADMIN", "is_admin;--", " is_admin" }) {
+            try { users.create(Java8.linkedMap("name", "eve", key, 1)); ok(false, "Mass assignment of " + key + " must be refused"); }
+            catch (LynErrors.HttpError e) { eq(400, e.status, "Mass assignment is a 400"); }
+        }
+        eq(0, LynDb.table("users").count(), "Refused writes store nothing");
+        Map<String, Object> eve = users.create(Java8.linkedMap("name", "eve"));
+        eq(0, ((Number) eve.get("is_admin")).intValue(), "Fillable columns are written");
+        LynDb.Model guarded = new LynDb.Model("users", null).guarded("is_admin");
+        try { guarded.updateById(eve.get("id"), Java8.linkedMap("Is_Admin", 1)); ok(false, "Guarded column (any case) must be refused"); }
+        catch (LynErrors.HttpError expected) { /* ok */ }
+        new LynDb.Model("users", null).guarded().updateById(eve.get("id"), Java8.linkedMap("is_admin", 1));
+        eq(1, ((Number) users.find(eve.get("id")).get("is_admin")).intValue(), "guarded() opts out explicitly");
+        try { LynDb.table("users").where("is_admin;--", 1).count(); ok(false, "Identifiers are never rewritten"); }
+        catch (IllegalArgumentException expected) { /* ok */ }
+
+        // R2-04: queue progress isn't listed on a public channel; ids are 128-bit
+        LiveHub.resetGlobal();
+        LynApp liveApp = LynApp.fromDir(tmp);
+        LynQueue.reset();
+        LynQueue.define("export", 1, (p, j) -> Java8.linkedMap("download", "private-report.csv"));
+        String jid = LynQueue.dispatch("export", Collections.<String, Object>emptyMap());
+        LynQueue.workAll();
+        ok(jid.matches("job_[0-9a-f]{32}"), "Job ids are 128-bit");
+        eq(403, liveApp.handle(new LynRequest("GET", "/_lyn/live", "channels=jobs", none, null, "203.0.113.9")).status, "The jobs channel is reserved");
+        ok(liveApp.handle(new LynRequest("GET", "/_lyn/live", "channels=job:" + jid, none, null, "203.0.113.9")).body().contains("private-report"), "job:<id> still works for whoever has the id");
+        LiveHub hub = new LiveHub();
+        ok(!hub.isAllowed("jobs") && hub.isAllowed("tasks"), "Reserved channels stay closed while others are open");
+        ok(hub.allow("jobs").isAllowed("jobs"), "allow(\"jobs\") opens it explicitly");
+        LynQueue.reset();
+        LiveHub.resetGlobal();
+
+        // R2-05: on* / srcdoc with expression values
+        for (String jsx : new String[] { "<a onclick={u}>x</a>", "<div OnMouseOver={u}>x</div>", "<iframe srcdoc={u}></iframe>" }) {
+            try {
+                FileCompiler.compileSource("public LynNode X() { String u = \"\"; return (" + jsx + "); }", "x.lynj", "F_sec2_attr");
+                ok(false, "Must be a compile error: " + jsx);
+            } catch (LynErrors.CompileError expected) { /* ok */ }
+        }
+        FileCompiler.compileSource("public LynNode Y() { return (<iframe srcdoc=\"<p>static</p>\"></iframe>); }", "y.lynj", "F_sec2_lit");
+        eq("", AttrProbe.render("onclick", "alert(1)"), "SSR drops computed on* attributes");
+        eq("", AttrProbe.render("srcdoc", "<script>"), "SSR drops computed srcdoc");
+        eq(" title=\"x\"", AttrProbe.render("title", "x"), "Other attributes render");
+
+        // R2-06 (+ R2-05 on the client): Node runtime checks against the shipped dist build
+        ProcessBuilder pb = new ProcessBuilder("node", Paths.get("test/node_security_test.mjs").toAbsolutePath().toString(),
+            Paths.get("runtime/dist/lyn.js").toAbsolutePath().toString());
+        pb.redirectErrorStream(true);
+        Process proc = pb.start();
+        String nodeOut = new String(Java8.readAllBytes(proc.getInputStream()), StandardCharsets.UTF_8);
+        ok(proc.waitFor() == 0 && nodeOut.contains("NODE RUNTIME SECURITY CHECKS PASSED"), "Node runtime security checks:\n" + nodeOut);
+
+        // R2-07: service mesh verification and replay protection
+        LynService.reset();
+        String body = "{\"fn\":\"echoInt\",\"args\":[7]}";
+        String ts = String.valueOf(System.currentTimeMillis() / 1000L);
+        Map<String, String> signed = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1",
+            "X-Lyn-Service-Ts", ts, "X-Lyn-Service-Sig-V2", LynService.signV2(ts, body, "mesh-secret"));
+        withEnv("LYN_SERVICE_SECRET=mesh-secret\n", () -> {
+            app.config().serviceOnly = true;
+            Map<String, String> rpcH = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1");
+            eq(401, app.handle(new LynRequest("POST", "/_lyn/rpc", "", rpcH, body.getBytes(StandardCharsets.UTF_8), "10.0.0.2")).status, "Service node refuses unsigned RPC");
+            eq(200, app.handle(new LynRequest("POST", "/_lyn/rpc", "", signed, body.getBytes(StandardCharsets.UTF_8), "10.0.0.2")).status, "Signed RPC accepted");
+            eq(401, app.handle(new LynRequest("POST", "/_lyn/rpc", "", signed, body.getBytes(StandardCharsets.UTF_8), "10.0.0.2")).status, "Replayed signed RPC refused");
+            app.config().serviceOnly = false;
+            Map<String, String> badSig = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1", "X-Lyn-Service-Sig", "00");
+            eq(401, app.handle(new LynRequest("POST", "/_lyn/rpc", "", badSig, body.getBytes(StandardCharsets.UTF_8), "10.0.0.2")).status, "A bad legacy signature is refused");
+            Map<String, String> legacy = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1", "X-Lyn-Service-Sig", LynService.sign(body, "mesh-secret"));
+            eq(200, app.handle(new LynRequest("POST", "/_lyn/rpc", "", legacy, body.getBytes(StandardCharsets.UTF_8), "10.0.0.2")).status, "A valid legacy signature (other ports) passes");
+            eq(200, app.handle(new LynRequest("POST", "/_lyn/rpc", "", rpcH, body.getBytes(StandardCharsets.UTF_8), "10.0.0.2")).status, "Browser RPC unaffected on a non-service node");
+            eq("mesh-secret", LynService.serviceSecret(), "Service secret read through LynEnv (.env)");
+        });
+        LynService.reset();
+
+        // R2-08: Origin fallback when Fetch Metadata is missing
+        Map<String, String> form = Java8.mapOf("Host", "app.example.com", "Content-Type", "application/x-www-form-urlencoded", "Origin", "https://evil.example");
+        eq(403, app.handle(new LynRequest("POST", "/api/delete", "", form, "a=1".getBytes(StandardCharsets.UTF_8), "203.0.113.9")).status, "Cross-site Origin refused");
+        eq(403, app.handle(new LynRequest("POST", "/api/delete", "", Java8.mapOf("Host", "app.example.com", "Origin", "null"), new byte[0], "203.0.113.9")).status, "Opaque Origin refused");
+        eq(200, app.handle(new LynRequest("POST", "/api/delete", "", Java8.mapOf("Host", "app.example.com", "Origin", "https://app.example.com"), new byte[0], "203.0.113.9")).status, "Same-origin POST allowed");
+        eq(200, app.handle(new LynRequest("POST", "/api/delete", "", Java8.mapOf("Host", "app.example.com"), new byte[0], "203.0.113.9")).status, "Non-browser POST allowed");
+
+        // R2-09: strict coercion
+        LynAppTester t = new LynAppTester(app);
+        t.rpc("echoInt", "abc").assertStatus(400);
+        t.rpc("echoInt", 4294967297L).assertStatus(400);
+        t.rpc("echoInt", 2.5).assertStatus(400);
+        t.rpc("echoInt", 1, 2).assertStatus(400);
+        t.rpc("echoInt", Java8.linkedMap("x", 1)).assertStatus(400);
+        t.rpc("echoInt", "42").assertOk().assertJsonPath("result.n", 42);
+        t.rpc("types", 1.5, 7, "z", "yes", "9007199254740993").assertOk().assertJsonPath("result.c", "z").assertJsonPath("result.b", true);
+        t.rpc("types", 1.5, 70000, "z", true, 1).assertStatus(400);
+        t.rpc("types", 1.5, 7, "zz", true, 1).assertStatus(400);
+        t.rpc("types", 1.5, 7, "z", "maybe", 1).assertStatus(400);
+
+        // R2-10: JSON depth and trailing data
+        StringBuilder deep = new StringBuilder();
+        for (int i = 0; i < 300; i++) deep.append('[');
+        try { LynJson.parse(deep.toString()); ok(false, "Deep JSON must be refused"); } catch (IllegalArgumentException expected) { /* ok */ }
+        StringBuilder okDepth = new StringBuilder();
+        for (int i = 0; i < 100; i++) okDepth.append('[');
+        for (int i = 0; i < 100; i++) okDepth.append(']');
+        ok(LynJson.parse(okDepth.toString()) instanceof List, "Reasonable nesting still parses");
+        for (String bad : new String[] { "{\"a\":1} x", "\"\\u12\"", "-", "[1,]x" }) {
+            try { LynJson.parse(bad); ok(false, "Malformed JSON must be refused: " + bad); } catch (RuntimeException expected) { /* ok */ }
+        }
+
+        // R2-16: unexpected errors are masked but carry a reference that is logged
+        app.config().dev = false;
+        LynAppTester.Result boom = new LynAppTester(app).rpc("boom").assertStatus(500);
+        ok(!boom.body().contains("internal detail") && String.valueOf(boom.jsonMap().get("ref")).matches("[0-9a-f]{1,12}"), "500 carries a log reference, not the message");
+
+        // R2-11: uploads and static SVG
+        byte[] png = new byte[] { (byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0 };
+        UploadedFile realPng = new UploadedFile("avatar", "me.png", "image/png", png);
+        eq("image/png", realPng.detectedType(), "PNG sniffed");
+        ok(realPng.safeName().matches("[0-9a-f]{32}\\.png"), "safeName is random with the detected extension");
+        realPng.validate(1000, "image/png", "image/jpeg");
+        UploadedFile fake = new UploadedFile("avatar", "me.png", "image/png", "<html><script>alert(1)</script>".getBytes(StandardCharsets.UTF_8));
+        eq("text/html", fake.detectedType(), "HTML sniffed");
+        ok(fake.safeName().endsWith(".html"), "safeName follows the bytes, not the claim");
+        try { fake.validate(1000, "image/*"); ok(false, "HTML posing as PNG must be refused"); } catch (LynErrors.ValidationError e) { eq(422, e.status, "Upload validation is a 422"); }
+        UploadedFile svg = new UploadedFile("logo", "x.svg", "image/svg+xml", "<svg onload=alert(1)>".getBytes(StandardCharsets.UTF_8));
+        try { svg.validate(1000, "image/*"); ok(false, "SVG needs an exact allow"); } catch (LynErrors.ValidationError expected) { /* ok */ }
+        svg.validate(1000, "image/svg+xml");
+        try { realPng.validate(5, "image/png"); ok(false, "Size limit"); } catch (LynErrors.ValidationError expected) { /* ok */ }
+        new LynAppTester(app).get("/logo.svg").assertOk().assertHeader("Content-Security-Policy", "sandbox");
+
+        // R2-14: storage symlinks
+        Path root = Files.createTempDirectory("lynj-sec2-disk-");
+        Path outside = Files.createTempDirectory("lynj-sec2-out-");
+        boolean linked = false;
+        try { Files.createSymbolicLink(root.resolve("link"), outside); linked = true; } catch (Exception ignored) {}
+        LynStorage.LocalDisk disk = new LynStorage.LocalDisk(root, "/u");
+        if (linked) {
+            try { disk.put("link/pwned.txt", "x"); ok(false, "Writes through a symlink must be refused"); } catch (IllegalArgumentException expected) { /* ok */ }
+            ok(!Files.exists(outside.resolve("pwned.txt")), "Nothing written outside the root");
+        }
+        disk.put("a/b.txt", "ok");
+        eq("ok", new String(disk.get("a/b.txt"), StandardCharsets.UTF_8), "Normal nested keys still work");
+
+        // R2-15: STARTTLS required when asked; AUTH PLAIN to a loopback relay
+        java.net.ServerSocket smtp = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress());
+        StringBuilder wire = new StringBuilder();
+        Thread th = new Thread(() -> {
+            for (int conn = 0; conn < 2; conn++) {
+                try (java.net.Socket c = smtp.accept()) {
+                    BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
+                    OutputStream out = c.getOutputStream();
+                    out.write("220 test\r\n".getBytes(StandardCharsets.UTF_8));
+                    String line;
+                    boolean data = false;
+                    while ((line = in.readLine()) != null) {
+                        wire.append(line).append('\n');
+                        if (data) { if (line.equals(".")) { data = false; out.write("250 queued\r\n".getBytes(StandardCharsets.UTF_8)); } continue; }
+                        if (line.startsWith("EHLO")) out.write("250-test\r\n250 AUTH PLAIN\r\n".getBytes(StandardCharsets.UTF_8));
+                        else if (line.startsWith("AUTH")) out.write("235 ok\r\n".getBytes(StandardCharsets.UTF_8));
+                        else if (line.startsWith("DATA")) { data = true; out.write("354 go\r\n".getBytes(StandardCharsets.UTF_8)); }
+                        else if (line.startsWith("QUIT")) { out.write("221 bye\r\n".getBytes(StandardCharsets.UTF_8)); break; }
+                        else out.write("250 ok\r\n".getBytes(StandardCharsets.UTF_8));
+                    }
+                } catch (IOException ignored) {}
+            }
+        });
+        th.start();
+        try {
+            new LynMail.SmtpDriver("127.0.0.1", smtp.getLocalPort(), "test").startTls().auth("u", "p")
+                .deliver(new LynMail.Message("a@example.com", "b@example.com", "Hi", null, "x"));
+            ok(false, "startTls() must fail when the server doesn't offer STARTTLS");
+        } catch (RuntimeException e) {
+            ok(e.getMessage().contains("STARTTLS"), "No plaintext fallback: " + e.getMessage());
+        }
+        new LynMail.SmtpDriver("127.0.0.1", smtp.getLocalPort(), "test").auth("u", "p")
+            .deliver(new LynMail.Message("a@example.com", "b@example.com", "Hi", null, "x"));
+        th.join(5000);
+        smtp.close();
+        String w = wire.toString();
+        ok(!w.substring(0, w.indexOf("EHLO", 1) > 0 ? w.indexOf("EHLO", 1) : w.length()).contains("AUTH"), "No credentials sent when STARTTLS is missing");
+        ok(w.contains("AUTH PLAIN " + Base64.getEncoder().encodeToString("\0u\0p".getBytes(StandardCharsets.UTF_8))), "AUTH PLAIN to a loopback relay");
     }
 
 }

@@ -17,6 +17,8 @@ public final class LynRequest {
     public final String remoteAddr;
     public Object user;
     public Map<String, String> routeParams = new LinkedHashMap<>();
+    /** Outcome of LynService.verifyRequest for this request (null: not checked yet), so middleware and app agree. */
+    public Boolean serviceVerified;
 
     private static final Pattern BOUNDARY_RE = Pattern.compile("boundary=(?:\"([^\"]+)\"|([^\\s;]+))", Pattern.CASE_INSENSITIVE);
     private static final Pattern NAME_RE = Pattern.compile("\\bname=\"([^\"]+)\"");

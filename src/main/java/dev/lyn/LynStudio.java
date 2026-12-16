@@ -23,7 +23,10 @@ import java.util.regex.Pattern;
  * across Lyn PHP, Lyn Rails, Lyn Go, Lyn Perl, and Lyn Java (Java 8+).
  */
 public final class LynStudio {
-    private static final Pattern SECRET_RE = Pattern.compile("(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH|PRIVATE|DSN|DATABASE_URL)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SECRET_RE = Pattern.compile(
+        "(?:SECRET|TOKEN|PASS|PWD|KEY|CREDENTIAL|AUTH|PRIVATE|DSN|DATABASE_URL|SALT|SIGN|COOKIE|SESSION|CERT)", Pattern.CASE_INSENSITIVE);
+    /** scheme://user:password@host: credentials embedded in any URL-shaped value. */
+    private static final Pattern URL_CREDENTIALS = Pattern.compile("(?i)([a-z][a-z0-9+.-]*://)[^/\\s@]*@");
 
     private final LynProject project;
     private final RequestProfiler profiler;
@@ -71,9 +74,15 @@ public final class LynStudio {
             if (!(k.startsWith("LYN_") || k.startsWith("SPRING_") || k.startsWith("JAVA") || k.equals("PORT") || k.equals("HOST") || k.equals("APP_ENV"))) {
                 continue;
             }
-            out.put(k, SECRET_RE.matcher(k).find() ? "•••••••• (redacted)" : e.getValue());
+            out.put(k, SECRET_RE.matcher(k).find() ? "•••••••• (redacted)" : redactValue(e.getValue()));
         }
         return out;
+    }
+
+    /** Masks URL credentials in a value whose name looked harmless (SPRING_DATASOURCE_URL=postgres://u:p@db/x). */
+    static String redactValue(String v) {
+        if (v == null) return null;
+        return URL_CREDENTIALS.matcher(v).replaceAll("$1••••••••@");
     }
 
     private String relPath(String file) {

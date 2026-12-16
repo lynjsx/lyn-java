@@ -56,7 +56,8 @@ In a `.lynj` endpoint:
 public Map<String, Object> uploadFile(LynRequest req) {
     UploadedFile f = req.file("file");
     if (f == null) throw new LynErrors.HttpError("No file provided", 400);
-    String key = "attachments/" + System.currentTimeMillis() + "_" + f.safeFilename();
+    f.validate(5_000_000, "image/png", "image/jpeg", "application/pdf"); // 422 otherwise
+    String key = "attachments/" + f.safeName(); // random name, extension from the real content
     LynStorage.disk("local").put(key, f.bytes);
     return mapOf("ok", true, "filename", f.filename, "size", f.bytes.length, "key", key);
 }
@@ -72,5 +73,9 @@ LynCall up = call("/api/upload", mapOf("method", "POST", "lazy", true));
 
 ## Upload Safety
 
+- `UploadedFile.contentType` is what the client claims. `detectedType()` reads the file's magic bytes instead (PNG, JPEG, GIF, WebP, PDF, ZIP, MP4, and HTML/SVG/XML markup), and `validate(maxBytes, allowedTypes...)` checks the claim and the bytes against your allow-list (`"image/*"` works): a script named `avatar.png` is refused with `422`. HTML, SVG and XML run script when opened from your origin, so they pass only when listed by exact name.
+- `safeName()` returns a random file name with the extension of the detected type. Prefer it for anything you store under `public/` or serve back.
+- SVG files served from `public/` get a `Content-Security-Policy` with `sandbox`, so scripts inside them don't run.
+- `LocalDisk` refuses keys that resolve through a symbolic link to a place outside its root.
 - `UploadedFile.filename` is the raw name the client sent. Use `safeFilename()` (basename only; no `../`, control characters or leading dots; at most 200 chars) when building keys or paths, or `file.saveInto(dir)`, which uses it and refuses to write outside `dir`.
 - Request bodies are capped by `max_body_bytes` in `lyn.json` (default 10 MiB). Larger uploads get `413`. Raise the cap for apps that accept big files.

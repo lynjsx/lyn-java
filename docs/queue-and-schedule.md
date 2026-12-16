@@ -28,7 +28,9 @@ String delayedId = LynQueue.dispatch("send_digest", mapOf("orgId", 7), 60);
 
 ## Live Progress in `.lynj` UI
 
-Every `job.progress(percent, message)` call persists the snapshot and publishes a `LiveHub` notification on `"job:" + jobId` and `"jobs"`:
+Every `job.progress(percent, message)` call persists the snapshot and publishes a `LiveHub` notification on `"job:" + jobId` and `"jobs"`.
+
+Job ids are 128-bit random values (`job_` + 32 hex characters), so the `job:<id>` channel can only be read by whoever was given the id: return it only to the user who dispatched the job. The `"jobs"` channel lists every job, so browsers can't subscribe to it unless you open it explicitly with `liveHub().allow("jobs")` (add `authorize(...)` to limit it to admins). For extra safety on shared ids, add an `authorize` check for `job:*` channels.
 
 ```java
 public Map<String, Object> pollJob(String id) {

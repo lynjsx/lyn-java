@@ -59,6 +59,8 @@ app.project().liveHub().authorize((channel, user) ->
     !channel.startsWith("user:") || channel.equals("user:" + ((Map<?, ?>) user).get("id")));
 ```
 
+The framework's `"jobs"` channel (every queued job, see [Queue](queue-and-schedule.md)) is reserved: it is refused over `/_lyn/live` even when all other channels are open, until you name it in `allow("jobs")`.
+
 A request must name its channels: `GET /_lyn/live` without `channels` returns no events, never all channels. A request may name at most 50 channels, and a malformed `cursor` gives `400`.
 
 ## Protocol Details (`/_lyn/live`)

@@ -178,7 +178,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     const ns = svg || tag === 'svg';
     const el = ns ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
     const attrs = node[1];
-    for (const name in attrs) applyAttr(el, name, attrs[name]);
+    for (const name in attrs) applyAttr(el, name, attrs[name], true); // literal template attributes
     for (let i = 2; i < node.length; i++) el.appendChild(build(node[i], ns && tag !== 'foreignObject'));
     return el;
   }

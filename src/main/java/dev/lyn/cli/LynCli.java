@@ -142,6 +142,7 @@ public final class LynCli {
         String host = "127.0.0.1";
         int port = 8084;
         boolean forceProd = false;
+        boolean serviceOnly = false;
         String splitSpec = null;
 
         for (int i = 0; i < args.length; i++) {
@@ -151,15 +152,26 @@ public final class LynCli {
             else if (a.equals("--host") && i + 1 < args.length) host = args[++i];
             else if (a.startsWith("--host=")) host = a.substring(7);
             else if (a.equals("--prod")) forceProd = true;
+            else if (a.equals("--service")) serviceOnly = true;
             else if (a.equals("--split") && i + 1 < args.length) splitSpec = args[++i];
             else if (a.startsWith("--split=")) splitSpec = a.substring(8);
             else if (!a.startsWith("-")) dir = Paths.get(a);
         }
 
+        if (forceProd) LynConfig.markProduction(); // before load(): --prod means production everywhere (secrets, Studio)
         LynConfig cfg = LynConfig.load(dir);
         if (forceProd) {
             cfg.dev = false;
             cfg.studio = false; // Studio is a development tool: never served by --prod
+            String appSecret = dev.lyn.env.LynEnv.get("LYN_APP_SECRET");
+            if (appSecret == null || appSecret.isEmpty()) {
+                err.println("WARNING: LYN_APP_SECRET is not set: signing or reading sessions will fail in production.");
+            }
+        }
+        if (serviceOnly) cfg.serviceOnly = true;
+        if (cfg.serviceOnly && LynService.serviceSecret() == null) {
+            err.println("A service node (--service / \"service_only\": true) needs LYN_SERVICE_SECRET to verify callers.");
+            return 1;
         }
 
         if (splitSpec != null && !Java8.isBlank(splitSpec)) {
@@ -336,7 +348,7 @@ public final class LynCli {
             "",
             "Usage:",
             "  lynj new <name>                       Scaffold a new .lynj project",
-            "  lynj serve [dir] [--port 8084] [--host 127.0.0.1] [--prod] [--split=svc=url,...]",
+            "  lynj serve [dir] [--port 8084] [--host 127.0.0.1] [--prod] [--service] [--split=svc=url,...]",
             "  lynj check [dir] [--format text|json|github]",
             "  lynj list [dir] [--json]              List pages, endpoints & server RPCs",
             "  lynj compile <file.lynj> [--js]       Print compiled Java SSR or JS island code",

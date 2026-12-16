@@ -40,6 +40,7 @@ public LynNode SearchBox() {
 
 - Initial values are evaluated in Java during SSR and serialized into `<script type="application/json" data-pe-state="i1">`.
 - Mutations inside `onClick`, `onInput`, `onChange`, `onSubmit`, `onDrop`, etc. compile to fine-grained DOM updates (text markers `<!--pe:t:N-->`, attribute bindings, and vnode blocks `<!--pe:b:N-->`).
+- Event handlers are always camelCase props (`onClick={...}`). An expression on a lowercase `on*` attribute (`onclick={user.bio}`) or on `srcdoc` is a compile error, because it would turn data into inline script or a same-origin document. Computed values for these attributes are also dropped at render time, on the server and in the browser. Literal values written in the source (`srcdoc="<p>Hi</p>"`) are unaffected.
 - **Effectively final in SSR**: Because event handlers only emit to JavaScript, state variables stay effectively final inside Java SSR lambdas (`filter(tasks, t -> ...)`).
 
 ## Derived Variables

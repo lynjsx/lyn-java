@@ -81,3 +81,5 @@ onClick={() -> {
 ```
 
 Read the current URL path reactively with `Page.path()`.
+
+`navigate()` and the reactive `Page.redirect(...)` in the browser only go to `http:`/`https:` URLs (relative paths included). A `javascript:`, `data:` or `vbscript:` URL is refused and reported in the console, so redirecting to a user-supplied `next` can't run script. For a user-supplied destination on the server, prefer `Page.redirectLocal(next)`, which also keeps it on your site.

@@ -49,11 +49,15 @@ LynMail.use(new LynMail.LogDriver());
 
 ```java
 LynMail.use(new LynMail.SmtpDriver(
-    LynEnv.get("SMTP_HOST", "127.0.0.1"),
-    LynEnv.getInt("SMTP_PORT", 1025),
+    LynEnv.get("SMTP_HOST", "smtp.example.com"),
+    LynEnv.getInt("SMTP_PORT", 587),
     LynEnv.get("SMTP_DOMAIN", "example.com")
-));
+).startTls().auth(LynEnv.require("SMTP_USER"), LynEnv.require("SMTP_PASSWORD")));
 ```
+
+- `startTls()` (port 587) upgrades the connection. A server that doesn't offer STARTTLS is an error, never a silent plaintext fallback. `implicitTls()` (port 465) uses TLS from the first byte.
+- Certificates are checked against the JDK trust store, including the host name. For a private CA, pass `sslSocketFactory(...)`.
+- `auth(user, password)` sends `AUTH PLAIN` only over TLS, or to a loopback relay (`127.0.0.1`, `localhost`) such as a local Postfix or Mailpit.
 
 Combine with `LynQueue` to send emails asynchronously without blocking HTTP responses.
 

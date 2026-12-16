@@ -415,7 +415,10 @@ public final class Analyzer {
     private void walkJsxServerCalls(JsxNode node, CompDef comp, Map<String, FnDef> fnByName, List<JsxNode> jsx) {
         if (node instanceof Element) {
             Element el = (Element) node;
-            for (Attr a : el.attrs()) if (a.name().matches("on[A-Z].*") && a.kind().equals("expr")) scanServerCalls(a.value(), comp, fnByName);
+            for (Attr a : el.attrs()) {
+                checkUnsafeAttr(el, a, comp);
+                if (a.name().matches("on[A-Z].*") && a.kind().equals("expr")) scanServerCalls(a.value(), comp, fnByName);
+            }
             for (JsxNode c : el.children()) walkJsxServerCalls(c, comp, fnByName, jsx);
         } else if (node instanceof Component) {
             Component cp = (Component) node;
@@ -428,6 +431,24 @@ public final class Analyzer {
             Expr ex = (Expr) node;
             Matcher m = JSX_REF.matcher(ex.code());
             while (m.find()) walkJsxServerCalls(jsx.get(Integer.parseInt(m.group(1))), comp, fnByName, jsx);
+        }
+    }
+
+    /**
+     * A data value must never become an inline event handler or a same-origin iframe document: an expression on a
+     * lowercase on* attribute (onclick={...}) or on srcdoc is a compile error. Events are camelCase (onClick={...}).
+     */
+    private void checkUnsafeAttr(Element el, Attr a, CompDef comp) {
+        if (!a.kind().equals("expr")) return;
+        String lower = a.name().toLowerCase(Locale.ROOT);
+        if (lower.startsWith("on") && !a.name().matches("on[A-Z].*")) {
+            throw new CompileError("<" + el.tag() + " " + a.name() + "={...}> in <" + comp.name + "> would put data into an inline script; "
+                + "use the camelCase event prop (on" + (a.name().length() > 2 ? Character.toUpperCase(a.name().charAt(2)) + a.name().substring(3) : "Click")
+                + "={...}) for a handler", file, comp.line, 1);
+        }
+        if (lower.equals("srcdoc")) {
+            throw new CompileError("<" + el.tag() + " srcdoc={...}> in <" + comp.name + "> would render data as a same-origin document; "
+                + "use a literal srcdoc=\"...\" or a sandboxed src URL", file, comp.line, 1);
         }
     }
 

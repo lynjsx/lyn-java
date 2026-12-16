@@ -106,10 +106,18 @@
     return value;
   }
 
-  function applyAttr(el, name, val) {
+  // trusted: the value was written literally in the component source (static template), not computed from data
+  function applyAttr(el, name, val, trusted) {
     const attrName = name === 'className' ? 'class' : (name === 'htmlFor' ? 'for' : name);
     const lower = attrName.toLowerCase();
     if (!/^[A-Za-z_:][-A-Za-z0-9_:.]*$/.test(attrName)) return;
+
+    // Data never becomes an inline event handler or a same-origin iframe document
+    if (!trusted && (lower.indexOf('on') === 0 || lower === 'srcdoc')) {
+      if (val === null || val === undefined || val === false) el.removeAttribute(attrName);
+      else report(new Error('refused a computed value for ' + attrName + ' (use a camelCase event prop)'), null, 'attribute ' + attrName);
+      return;
+    }
 
     // html={...}: trusted HTML as the element's content
     if (attrName === 'html') {
@@ -1041,6 +1049,11 @@
       const opts = options || {};
       const here = new URL(global.location.href);
       const url = new URL(href, here.href);
+      // Only web URLs: javascript:/data:/vbscript: would run script in this page (Page.redirect of user data)
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        report(new Error('refused to navigate to a ' + url.protocol + ' URL'), null, 'navigate');
+        return;
+      }
       if (opts.shallow && !opts.reload && url.origin === here.origin && global.history) {
         const state = Object.assign({}, global.history.state || {}, { lyn: true, shallow: true });
         if (opts.replace) global.history.replaceState(state, '', url.href);

@@ -8,12 +8,12 @@ Enabled automatically in development (`"studio": true` in `lyn.json`), Lyn Studi
 
 Studio is a development tool and exposes your routes, environment and RPC playground, so it is locked down:
 - it is served only in dev mode. `LYN_ENV=production` and `lynj serve --prod` turn it off, whatever `lyn.json` says;
-- only loopback clients (`127.0.0.1`, `::1`) can open it. Set `"studio_remote": true` for a dev container you reach over the network;
+- only a local developer can open it: the connection must come from loopback (`127.0.0.1`, `::1`), the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (this blocks DNS-rebinding pages), and the request must not carry proxy headers (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`), because a reverse proxy on the same machine makes every visitor look local. Add other dev host names to `"studio_hosts"`, or set `"studio_remote": true` for a dev container you reach over the network (that lifts all three checks);
 - its actions (`POST`) require the `X-Lyn-Studio: 1` header the Studio UI sends, and cross-site requests are refused (in tests, use `LynAppTester.studioPost(...)`).
 
 The tabs:
 
-1. **Overview**: Host Java version, `.lynj` counts, static vs interactive component breakdown, live cursor, and **redacted environment variables** (`*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*KEY*`, `*DSN*` automatically masked).
+1. **Overview**: Host Java version, `.lynj` counts, static vs interactive component breakdown, live cursor, and **redacted environment variables** (names containing `SECRET`, `TOKEN`, `PASS`, `PWD`, `KEY`, `AUTH`, `DSN`, `SALT`, `SESSION`, … are masked, and so are credentials inside any URL value, such as `postgres://user:••••@db`).
 2. **Routes & RPC**: Inspect every file-based & `@Route` page, JSON endpoint, and test server functions live inside the **RPC Playground**.
 3. **Live Hub**: Monitor channels/events and broadcast test notifications directly to open browser tabs.
 4. **Jobs & Queue**: Inspect `LynQueue` counts (`queued`, `running`, `completed`, `failed`), live percentages, and recent job messages.

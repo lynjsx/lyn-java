@@ -135,11 +135,39 @@ public final class LynApp {
             || a.startsWith("::ffff:127.");
     }
 
-    /** Browser-reported cross-site request (Fetch Metadata). Non-browser clients don't send it. */
+    /**
+     * Cross-site request: the browser's Fetch Metadata says so, or (browsers without it) the Origin header names
+     * another host than the request's own Host / X-Forwarded-Host, or is the opaque "null". Non-browser clients send
+     * neither header and are not affected.
+     */
     private boolean isCrossSite(LynRequest req) {
         if (!config.csrf) return false;
         String site = req.header("sec-fetch-site");
-        return site != null && site.trim().equalsIgnoreCase("cross-site");
+        if (site != null) return site.trim().equalsIgnoreCase("cross-site");
+        String origin = req.header("origin");
+        if (origin == null) return false;
+        origin = origin.trim();
+        if (origin.equalsIgnoreCase("null")) return true;
+        String originHost;
+        try {
+            java.net.URI u = new java.net.URI(origin);
+            if (u.getHost() == null) return true;
+            originHost = u.getHost().toLowerCase(Locale.ROOT) + (u.getPort() > 0 ? ":" + u.getPort() : "");
+        } catch (java.net.URISyntaxException e) {
+            return true;
+        }
+        boolean sawHost = false;
+        for (String h : new String[] { req.header("x-forwarded-host"), req.header("host") }) {
+            if (h == null) continue;
+            sawHost = true;
+            String first = h.split(",")[0].trim().toLowerCase(Locale.ROOT);
+            if (first.equals(originHost) || stripDefaultPort(first).equals(stripDefaultPort(originHost))) return false;
+        }
+        return sawHost; // no Host to compare against (in-process calls): can't tell, don't refuse
+    }
+
+    private static String stripDefaultPort(String hostPort) {
+        return hostPort.endsWith(":80") || hostPort.endsWith(":443") ? hostPort.substring(0, hostPort.lastIndexOf(':')) : hostPort;
     }
 
     private static boolean isSafeMethod(String m) {
@@ -150,8 +178,36 @@ public final class LynApp {
         return LynResponse.json(Java8.linkedMap("ok", false, "error", msg), 403);
     }
 
+    private static final String[] PROXY_HEADERS = { "forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip" };
+
+    /**
+     * Studio answers only a local developer: dev mode, a loopback socket, a local Host name (DNS rebinding sends
+     * the attacker's name) and no proxy headers (a proxy on the same host makes every client look local).
+     * {@code studio_remote} lifts all three.
+     */
     private boolean studioAllowed(LynRequest req) {
-        return config.studioEnabled() && (config.studioRemote || isLoopback(req.remoteAddr));
+        if (!config.studioEnabled()) return false;
+        if (config.studioRemote) return true;
+        if (!isLoopback(req.remoteAddr)) return false;
+        for (String h : PROXY_HEADERS) if (req.header(h) != null) return false;
+        return isLocalHostHeader(req.header("host"), config.studioHosts);
+    }
+
+    /** Host header (port stripped) is localhost, *.localhost, 127.x.x.x, [::1], or listed in {@code extra}. */
+    public static boolean isLocalHostHeader(String hostHeader, List<String> extra) {
+        if (hostHeader == null) return true; // HTTP/1.0 clients and in-process tests send none
+        String h = hostHeader.trim().toLowerCase(Locale.ROOT);
+        if (h.startsWith("[")) {
+            int end = h.indexOf(']');
+            h = end > 0 ? h.substring(1, end) : h;
+        } else {
+            int colon = h.lastIndexOf(':');
+            if (colon >= 0 && h.indexOf(':') == colon) h = h.substring(0, colon);
+        }
+        if (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+        if (h.equals("localhost") || h.endsWith(".localhost") || h.equals("::1") || h.equals("0:0:0:0:0:0:0:1")) return true;
+        if (h.matches("127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}")) return true;
+        return extra != null && extra.contains(h);
     }
 
     private LynResponse dispatch(LynRequest req) {
@@ -201,6 +257,8 @@ public final class LynApp {
                     return forbidden("RPC requests require the X-Lyn-Rpc header from the same site");
                 }
             }
+            LynResponse meshDenied = checkServiceSignature(req);
+            if (meshDenied != null) return meshDenied;
             return handleRpc(req);
         }
 
@@ -267,6 +325,44 @@ public final class LynApp {
         return "Internal server error";
     }
 
+    private static final java.security.SecureRandom REF_RNG = new java.security.SecureRandom();
+
+    /**
+     * Logs an unexpected error (method, path, stack trace; never the body) to stderr and returns a short reference
+     * the client also gets, so a user's report can be matched to the log line.
+     */
+    static String logUnexpected(Throwable err, LynRequest req) {
+        String ref = Long.toHexString(REF_RNG.nextLong() & 0xffffffffffffL);
+        java.io.StringWriter sw = new java.io.StringWriter();
+        err.printStackTrace(new java.io.PrintWriter(sw));
+        System.err.println("[lyn] error ref=" + ref + " " + req.method + " " + LynResponse.sanitizeHeaderValue(req.path) + "\n" + sw);
+        return ref;
+    }
+
+    /**
+     * Service mesh: a node with LYN_SERVICE_SECRET checks every signature it is sent (a bad or replayed one is 401);
+     * a service-only node (lynj serve --service, "service_only": true) also refuses unsigned RPCs.
+     */
+    private LynResponse checkServiceSignature(LynRequest req) {
+        boolean signed = req.header("x-lyn-service-sig-v2") != null || req.header("x-lyn-service-sig") != null;
+        if (!signed && !config.serviceOnly) return null;
+        String secret = dev.lyn.service.LynService.serviceSecret();
+        if (secret == null) {
+            return config.serviceOnly
+                ? LynResponse.json(Java8.linkedMap("ok", false, "error", "Service node has no LYN_SERVICE_SECRET"), 503)
+                : null; // no secret: signatures mean nothing here, the call is an ordinary RPC
+        }
+        boolean ok;
+        if (req.header("x-lyn-service-sig-v2") != null || config.serviceOnly) {
+            ok = dev.lyn.service.LynService.verifyRequest(req, secret, 300);
+        } else {
+            // Legacy body-only signature (other Lyn ports): checked, though it can't be protected against replay
+            ok = dev.lyn.service.LynService.verifySignature(req.rawBody(), req.header("x-lyn-service-sig"), secret);
+        }
+        if (!ok) return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid or replayed service signature"), 401);
+        return null;
+    }
+
     private static final int MAX_BATCH = 50;
     private static final int MAX_LIVE_CHANNELS = 50;
 
@@ -299,6 +395,7 @@ public final class LynApp {
                     results.add(ok);
                 } catch (Throwable err) {
                     Map<String, Object> fail = Java8.linkedMap("ok", false, "error", publicErrorMessage(err));
+                    if (!(err instanceof HttpError) && !(err instanceof ValidationError)) fail.put("ref", logUnexpected(err, req));
                     if (err instanceof HttpError) fail.put("status", ((HttpError) err).status);
                     if (err instanceof ValidationError) {
                         fail.put("status", 422);
@@ -387,9 +484,9 @@ public final class LynApp {
                 if (pTypes[i] == LynRequest.class || pname.equals("req") || pname.equals("request")) {
                     callArgs[i] = req;
                 } else if (params.containsKey(pname)) {
-                    callArgs[i] = ServerRegistry.coerce(params.get(pname), pTypes[i]);
+                    callArgs[i] = ServerRegistry.coerce(params.get(pname), pTypes[i], pname);
                 } else {
-                    callArgs[i] = ServerRegistry.coerce(req.param(pname), pTypes[i]);
+                    callArgs[i] = ServerRegistry.coerce(req.param(pname), pTypes[i], pname);
                 }
             }
             try {
@@ -425,10 +522,13 @@ public final class LynApp {
             int dot = fn.lastIndexOf('.');
             String ext = dot > 0 ? fn.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
             String ct = MIME.getOrDefault(ext, "application/octet-stream");
-            return new LynResponse(200, Java8.mapOf(
+            LynResponse res = new LynResponse(200, Java8.mapOf(
                 "Content-Type", ct,
                 "Cache-Control", config.dev ? "no-cache" : "public, max-age=3600"
             ), bytes);
+            // An SVG opened directly runs its scripts with this origin: serve it as a sandboxed, script-less image
+            if (ext.equals("svg")) res.headers.put("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox");
+            return res;
         } catch (IOException e) {
             return null;
         }
@@ -444,12 +544,13 @@ public final class LynApp {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", he.getMessage()), he.status);
         }
         String msg = err.getMessage() != null ? err.getMessage() : err.toString();
+        String ref = logUnexpected(err, req);
         String accept = req.header("accept");
         boolean isApi = req.path.startsWith("/_lyn/") || (accept != null && accept.toLowerCase(Locale.ROOT).contains("json"));
         if (isApi) {
-            return LynResponse.json(Java8.linkedMap("ok", false, "error", config.dev ? msg : "Internal server error"), 500);
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", config.dev ? msg : "Internal server error", "ref", ref), 500);
         }
-        String safe = LynProject.escHtml(config.dev ? msg : "Internal server error");
+        String safe = LynProject.escHtml(config.dev ? msg : ("Internal server error (ref " + ref + ")"));
         return LynResponse.html(
             "<!doctype html><html><body style=\"font-family:system-ui;padding:32px;background:#1e1e1e;color:#f4f4f4\">"
             + "<h1>500 Error</h1><pre style=\"background:#111;padding:16px;border-radius:6px;overflow:auto\">" + safe + "</pre></body></html>",

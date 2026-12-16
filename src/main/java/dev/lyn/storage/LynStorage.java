@@ -55,6 +55,18 @@ public final class LynStorage {
             }
             Path full = root.resolve(clean).normalize();
             if (!full.startsWith(root)) throw new IllegalArgumentException("Path escapes storage root");
+            // Symlinks inside the root must not lead outside it: check the real path of the deepest existing part
+            try {
+                Path realRoot = root.toRealPath();
+                if (!full.equals(root) && Files.isSymbolicLink(full)) throw new IllegalArgumentException("Path is a symbolic link");
+                Path existing = full;
+                while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) existing = existing.getParent();
+                if (existing != null && !existing.toRealPath().startsWith(realRoot)) {
+                    throw new IllegalArgumentException("Path escapes storage root");
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
             return full;
         }
 

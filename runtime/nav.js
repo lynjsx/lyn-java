@@ -242,6 +242,11 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
   async function navigate(href, options) {
     const opts = options || {};
     const url = new URL(href, global.location.href);
+    // Only web URLs: javascript:/data:/vbscript: would run script in this page
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      if (typeof console !== 'undefined' && console.error) console.error('[Lyn] refused to navigate to a ' + url.protocol + ' URL');
+      return;
+    }
     if (opts.shallow && !opts.reload && url.origin === global.location.origin) {
       if (!emit('lyn:navigate', { url: url.href, shallow: true }, true)) return;
       ++nav.seq;
