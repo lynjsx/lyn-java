@@ -50,6 +50,8 @@ public final class JavaToJs {
 
     private static final Set<String> CALL_SLOTS = Java8.setOf("data", "status", "error", "loading", "progress");
     private static final List<String> PAGE_METHODS = Java8.listOf("title", "head", "redirect");
+    private static final Set<String> RESERVED_LOOP_NAMES = Java8.setOf("s", "p", "e");
+    private static final Set<String> RESERVED_HANDLER_NAMES = Java8.setOf("s", "p");
 
     private final List<JsxNode> jsxNodes;
     private final Set<String> stateVars;
@@ -58,6 +60,7 @@ public final class JavaToJs {
     private final Map<String, Integer> callVars;
     private final Set<String> serverFns;
     private final Set<String> locals = new HashSet<>();
+    private final Map<String, String> localAliases = new HashMap<>();
     private final Set<String> usedJv = new LinkedHashSet<>();
     private final Set<String> usedModules = new LinkedHashSet<>();
     private boolean needsAsync = false;
@@ -110,7 +113,7 @@ public final class JavaToJs {
         boolean prevAsync = needsAsync;
         needsAsync = false;
 
-        String paramName = defaultParam;
+        List<String> rawParams = new ArrayList<>();
         String bodyRaw = code;
         int arrow = findLambdaArrow(code);
         if (arrow >= 0) {
@@ -118,14 +121,36 @@ public final class JavaToJs {
             String rhs = code.substring(arrow + 2).trim();
             if (lhs.startsWith("(") && lhs.endsWith(")")) lhs = lhs.substring(1, lhs.length() - 1).trim();
             if (!lhs.isEmpty()) {
-                int sp = lhs.lastIndexOf(' ');
-                paramName = sp >= 0 ? lhs.substring(sp + 1).trim() : lhs;
+                for (String part : lhs.split(",")) {
+                    String t = part.trim();
+                    if (t.isEmpty()) continue;
+                    int sp = t.lastIndexOf(' ');
+                    rawParams.add(sp >= 0 ? t.substring(sp + 1).trim() : t);
+                }
             }
             bodyRaw = rhs;
         }
 
         Set<String> saved = new HashSet<>(locals);
-        locals.add(paramName);
+        Map<String, String> savedAliases = new HashMap<>(localAliases);
+        List<String> jsParams = new ArrayList<>();
+        if (rawParams.isEmpty()) {
+            locals.add(defaultParam);
+            localAliases.remove(defaultParam);
+            jsParams.add(defaultParam);
+        } else {
+            for (String pn : rawParams) {
+                locals.add(pn);
+                if (RESERVED_HANDLER_NAMES.contains(pn)) {
+                    String alias = "__hp_" + pn;
+                    localAliases.put(pn, alias);
+                    jsParams.add(alias);
+                } else {
+                    localAliases.remove(pn);
+                    jsParams.add(pn);
+                }
+            }
+        }
         String bodyJs;
         if (bodyRaw.startsWith("{") && bodyRaw.endsWith("}")) {
             String inner = bodyRaw.substring(1, bodyRaw.length() - 1);
@@ -136,11 +161,13 @@ public final class JavaToJs {
         }
         locals.clear();
         locals.addAll(saved);
+        localAliases.clear();
+        localAliases.putAll(savedAliases);
 
         boolean wasAsync = needsAsync;
         needsAsync = prevAsync || wasAsync;
         String prefix = wasAsync ? "async " : "";
-        return new HandlerOut(prefix + "(s, p, " + paramName + ") => { " + bodyJs + " }", wasAsync);
+        return new HandlerOut(prefix + "(s, p, " + String.join(", ", jsParams) + ") => { " + bodyJs + " }", wasAsync);
     }
 
     public String emitBlockBody(String raw, boolean returnLast) {
@@ -302,7 +329,19 @@ public final class JavaToJs {
             }
         }
         Set<String> saved = new HashSet<>(locals);
-        locals.addAll(params);
+        Map<String, String> savedAliases = new HashMap<>(localAliases);
+        List<String> jsParams = new ArrayList<>();
+        for (String pn : params) {
+            locals.add(pn);
+            if (RESERVED_LOOP_NAMES.contains(pn)) {
+                String alias = "__lv_" + pn;
+                localAliases.put(pn, alias);
+                jsParams.add(alias);
+            } else {
+                localAliases.remove(pn);
+                jsParams.add(pn);
+            }
+        }
         String bodyJs;
         if (rhs.startsWith("{") && rhs.endsWith("}")) {
             bodyJs = "{ " + emitBlockBody(rhs.substring(1, rhs.length() - 1), true) + " }";
@@ -311,7 +350,9 @@ public final class JavaToJs {
         }
         locals.clear();
         locals.addAll(saved);
-        return "(" + String.join(", ", params) + ") => " + bodyJs;
+        localAliases.clear();
+        localAliases.putAll(savedAliases);
+        return "(" + String.join(", ", jsParams) + ") => " + bodyJs;
     }
 
     private String transpileTokens(String code) {
@@ -602,6 +643,7 @@ public final class JavaToJs {
 
     private String resolveVar(String word) {
         if (word.equals("true") || word.equals("false") || word.equals("null")) return word;
+        if (localAliases.containsKey(word)) return localAliases.get(word);
         if (locals.contains(word)) return word;
         if (stateVars.contains(word)) return "s." + word;
         // computed once per update (and again after a state change) however many bindings read it: see __pe.d

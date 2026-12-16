@@ -286,6 +286,10 @@ public final class CompilerCoverageTest {
             Collections.<String>emptySet(), Collections.<String, Integer>emptyMap(), Java8.setOf("srv"));
         JavaToJs.HandlerOut ho = j2j.emitHandler("() -> { srv(); }", "e");
         ok(ho.isAsync(), "HandlerOut.isAsync() true");
+        JavaToJs.HandlerOut multiHo = j2j.emitHandler("(int empId, String deptId, int p) -> { n = empId + p; }", "e");
+        ok(multiHo.code().contains("(s, p, empId, deptId, __hp_p) =>"), "multi-param handler preserves all params and aliases reserved p");
+        String lamShadow = j2j.emitExpr("map(items, p -> __lyn_jsx__(0))");
+        ok(lamShadow.contains("(__lv_p) =>"), "lambda param named p aliased to __lv_p to avoid shadowing handler (s, p, e)");
         String inlineJsx = j2j.emitExpr("1 + __lyn_jsx__(0)");
         ok(inlineJsx.contains("\"hello\""), "inline __lyn_jsx__ in transpileTokens");
 
