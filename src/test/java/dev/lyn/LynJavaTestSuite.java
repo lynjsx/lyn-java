@@ -67,6 +67,21 @@ public final class LynJavaTestSuite {
         test("Granular RBAC & Permission Objects: wildcards, OR, in-memory + SQLite CRUD, SSR/JS 4 forms, Node runtime, discovery & /api/rbac* live SSR", () -> {
             assertions += PermissionsRbacTest.runAll();
         });
+        test("Batteries deep coverage: RedisStore, LynService, JDBC LynDb, LynAuth, S3Disk, SmtpDriver TLS, Queue, Schedule, Env, Json, Java8", () -> {
+            assertions += BatteriesCoverageTest.runAll();
+        });
+        test("Compiler deep coverage: JsxParser, JsxAst, Analyzer, JavaEmitter, JavaToJs, JsEmitter", () -> {
+            assertions += CompilerCoverageTest.runAll();
+        });
+        test("Runtime, HTTP, Project & Adapters deep coverage: LynBase, ServerRegistry, LynApp, LynProject, DevServer, Servlet/Spring", () -> {
+            assertions += RuntimeAndHttpCoverageTest.runAll();
+        });
+        test("CLI, LSP 3.17 stdio & UiKit deep coverage: all subcommands, serve/queue/schedule, JSON-RPC framing, UiKit bundles", () -> {
+            assertions += CliLspUiCoverageTest.runAll();
+        });
+        test("AdminPanel, AdminRegistry, AdminGroups & Permissions deep coverage: discovery, invoke, auth backends, RBAC memory+DB+POJOs", () -> {
+            assertions += AdminAndPermissionsCoverageTest.runAll();
+        });
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }
