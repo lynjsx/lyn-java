@@ -1,0 +1,112 @@
+# Lyn Java (.lynj · v0.1.0)
+
+> Version: v0.1.0 · Canonical: https://lynjsx.com/java/llms.txt · Pinned: https://lynjsx.com/java/v0.1.0/llms.txt
+> Zero-dependency full-stack JSX-in-Java framework (`.lynj`, Java 8 through latest JDK - Java 8, 11, 17, 21, 27+). Compiles `.lynj` files in-process via `javax.tools.JavaCompiler` to Java 8 bytecode with zero Maven/Gradle runtime dependencies and no Node.js required. Components are capitalized methods returning `LynNode` (0 bytes of JS when static); reactive state and handlers compile to tree-shaken ES2020 JS (`__pe.jv`); public lowercase methods called from handlers become typed RPCs at `POST /_lyn/rpc`. Runs standalone (JDK `HttpServer`) or in Spring Boot 2/3 (`javax.servlet` & `jakarta.servlet`), with built-in Lyn Studio (`/_lyn/studio`), Application Admin Console (`/_lyn/admin`), and Granular RBAC.
+
+## Install & Verification Loop
+
+Maven coordinate: `io.lynjsx:lyn-java:0.1.0` (requires a JDK for `ToolProvider.getSystemJavaCompiler()`). CLI via `./bin/lynj` or `java -cp lyn-java-0.1.0.jar dev.lyn.cli.LynCli`:
+
+```bash
+mvn package -DskipTests                               # build target/lyn-java-0.1.0.jar (Java 8 bytecode)
+./bin/lynj new my-app && cd my-app                    # scaffold .lynj project
+./bin/lynj check . --format json                      # verify .lynj JSX, javac types, tags & browser handlers (also --format github)
+./bin/lynj list .                                     # list discovered pages, @Route endpoints, and RPC methods
+./bin/lynj compile ui/pages/index.lynj --js           # inspect generated Java 8+ class or tree-shaken ES2020 JS
+./bin/lynj serve . --port 8084                        # JDK HttpServer + HMR + /_lyn/studio + /_lyn/admin (add --prod for prod)
+```
+
+Test apps in-process with `dev.lyn.testing.LynAppTester` (`get`, `rpc`, `actingAs`, `postMultipart`, `studioPost` - works with JUnit 4/5, TestNG, or plain Java `main`). Project config (`lyn.json`): `{"title": "My App", "ui": "ui", "public": "public", "cache": ".lyn-cache", "navigation": "spa", "dev": true, "studio": true}` (optional: `max_body_bytes` default 10 MiB, `login_path`, `csrf`, `studio_hosts`, `studio_remote`, `service_only`).
+
+## Writing `.lynj` Files
+
+```java
+// ui/pages/index.lynj
+public Map<String, Object> saveNote(String text) {    // public lowercase = server RPC (POST /_lyn/rpc)
+    validate(mapOf("text", text), stringMap("text", "required|min:2|max:140"));
+    return mapOf("saved", upper(trim(text)));
+}
+
+public LynNode Index() {                              // capitalized returning LynNode = component; in ui/pages/ = /
+    String draft = state("");                         // reactive state at top level of component
+    String status = state("");
+    int chars = size(draft);                          // derived local (recomputes automatically in browser)
+    Page.title("Notes (" + chars + ")");
+
+    return (
+        <main>
+            <input value={draft} onInput={e -> { draft = e.target.value; }} />
+            <button onClick={() -> {
+                Map<String, Object> res = saveNote(draft);
+                status = str(get(res, "saved"));
+                draft = "";
+            }}>Save ({chars})</button>
+            {truthy(status) ? (<p>{status}</p>) : null}
+        </main>
+    );
+}
+```
+
+## Core Rules
+
+- **Components vs Server Functions**: Capitalized `public LynNode Name(...)` is a component rendered `<Name prop={...} />` (0 bytes JS if no `state`/`context`/`live`/`call`/reactive `Page.*`/`on*`). Every `public` lowercase method is callable from browsers over `POST /_lyn/rpc`; declare server-only helpers `private` or `protected` (calling them from browser handlers is a compile error). Works identically on Java 8 through JDK 27+ (`mapOf`, `stringMap`, `listOf`, `get`, `eq`, `size`, `map`, `filter`; `var` is resolved to concrete Java 8 types).
+- **State, Context, Live & Call**: Declare `T x = state(init)`, `T c = context("key", init)`, `T rows = live("ch", fetch())` (or channel-inferred `live(fetch())`), and `LynCall u = call(urlOrLambda, opts)` (`.data`, `.status`, `.error`, `.loading`, `.progress` 0-100% XHR upload, `.run(...)`) at component top level. Mutate state/context only in event handlers; derived locals recompute once per update; zero `async`/`await` on server RPC calls; `fieldErrors(err)` extracts 422 field errors in `catch`.
+- **Browser Stdlib (`__pe.jv`) & UI**: Use tree-shaken helpers (`map`, `filter`, `find`, `any`, `count`, `size`/`len`, `get`, `concat`, `sortBy`, `slice`, `range`, `withKey`, `without`, `str`, `num`, `toInt`, `ceilDiv`, `truthy`, `eq`/`ne`, `upper`/`lower`/`trim`, `contains`, `join`, `split`, `Math.*`, `zIndex`/`zIndexNext`/`zIndexRelease`). HTML5 DnD (`onDragStart`/`onDrop`) compiles natively.
+- **Pages, Layouts & SPA**: `ui/pages/index.lynj` -> `/`, `[id].lynj` -> `/:id`, `[...slug].lynj` -> `/*slug`, `layout.lynj` (`props.get("children")`), `not_found.lynj`, explicit `@Route("/projects/:slug")`. Reactive `Page.title`/`meta`/`head`/`path`/`status`/`header`/`redirect`/`redirectLocal`; `navigate(url, mapOf("shallow", true))` updates URL without reloading.
+- **Endpoints, Validation & Uploads**: `@Route(value = "/api/...", methods = {"POST"})` binds `LynRequest`, path `:param`, query/JSON/form params strictly (bad type -> 400), and `UploadedFile` (`req.file("file")` or param). `validate(data, rules)` throws HTTP 422 `LynErrors.ValidationError`; use `LynErrors.HttpError(msg, status)` for HTTP errors. `UploadedFile.validate(maxBytes, allowedTypes...)`, `safeName()`, `safeFilename()`, `saveInto(dir)`; `LynStorage.LocalDisk` and pure-Java AWS SigV4 `LynStorage.S3Disk` (S3/R2/MinIO).
+- **Full-Stack Batteries (0 Deps)**: `LynEnv` (`.env`), `LynDb` (SQLite3 + any JDBC `java.sql.Connection`, `register`, opt-in WAL, `table`, `Model` with `liveChannel`, `Migrator`), `LynCache` (`MemoryStore`/`FileStore`/pure-Java RESP2 `RedisStore`), `LynQueue` (disk-durable, `job.progress`, `jobProgress`, `lynj queue:work`), `LynSchedule` (5-field cron, `lynj schedule:run`), `LynMail` (`ArrayDriver`/`LogDriver`/TCP `SmtpDriver` `startTls()`/`implicitTls()`, `.lynj` `project.renderFragment`), `LynAuth` (JCA `PBKDF2WithHmacSHA256`, HMAC-SHA256 sessions, CSRF, OAuth 2.0 PKCE S256, `@Auth`, `@RateLimit`, `app.use(...)`), `LiveHub` (`allow`, `authorize`, `liveNotify`, SSE + ETag 304), `LynEvents`, `LynService` (`X-Lyn-Service-Sig-V2`, `lynj serve --service` / `--split=...`), pre-built UI Kit (`DataTable`, `VirtualList`, `Pagination`, `CrudPanel`, `lynj ui:add|export|install`).
+- **Spring Boot, Servlet, Studio & LSP**: `SpringBootAdapter` and `ServletAdapter` use reflection (zero compile-time Spring/Servlet deps) to run on both Spring Boot 2 (`javax.servlet`, Java 8+) and Spring Boot 3 (`jakarta.servlet`), with `ViewHelper` for Thymeleaf/JSP. Ships with Lyn Studio at `/_lyn/studio` (topbar `Admin` link), `.lynj`-mapped stack traces & `javac` diagnostics, built-in LSP 3.17 (`lynj lsp`), and `LynAppTester`.
+
+## Application Admin Console (`/_lyn/admin`) & Granular RBAC
+
+- **Enable & Production Guard**: Auto-enabled in dev (`lynj serve` or `config.dev = true`). Configure via `app.admin(AdminPanel.config().title("Acme Admin").ability("admin").authenticate(...).guard(...).allowedHosts("admin.acme.com").builtInLogin(true))`. Fail-closed in production (`LYN_ENV`/`APP_ENV=production` or `lynj serve --prod`): calling `app.admin()` without `ability`, `guard`, `authenticate`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` throws `IllegalStateException`.
+- **Auth & Localhost Quick Sign-In**: Built-in login (`GET /_lyn/admin/login`, `POST /_lyn/admin/api/login` rate-limited 10/60s, HMAC-SHA256 `HttpOnly` cookie `lyn_admin_session`, `POST /_lyn/admin/api/logout`). On loopback (`127.0.0.1`/`::1`) in dev, shows **Localhost Dev Quick Admin Sign-In** (`POST /_lyn/admin/api/dev-login`) listing only admin-role accounts (`admin`, `super`, `superadmin`, `super_admin`, `owner`); returns 403 in production.
+- **9 Typed Renderers & Discovery**: Annotate `@Route` endpoints, RPCs, or admin-only `.lynj` methods (`POST /_lyn/admin/api/invoke`, never exposed on `/_lyn/rpc`) with `@Admin(group = ..., type = Admin.*, title = ..., columns = {...}, fields = {@Admin.Field(...)}, confirm = ..., danger = ..., ability = ..., hidden = ...)`, configure groups with `AdminGroups.group(name, icon, order, desc)`, or register Java handlers with `AdminRegistry.register(AdminRegistry.item(...))`. Convention discovery picks up `/admin*`, `/api/admin*`, `admin_*`/`admin[A-Z]*`, and `@Auth("...admin...")`. Renderers: `Admin.STATS` (`"stats"`), `Admin.TABLE` (`"table"`), `Admin.CHART` (`"chart"`), `Admin.LOG` (`"log"`), `Admin.DETAIL` (`"detail"`), `Admin.FORM` (`"form"`), `Admin.IMPORT` (`"import"`), `Admin.ACTION` (`"action"`), `Admin.CUSTOM` (`"custom"`).
+- **CSV Import/Export & Built-in Docs**: `Admin.IMPORT` (`UploadedFile file, boolean dryRun = false`, `columns = {...}`) provides drag-and-drop CSV upload, Paste CSV RFC-4180 preview, Download Template CSV, and pairs an **Import CSV** shortcut beside **Export CSV** on sibling `Admin.TABLE` cards. Uses SVG-only icons (zero emojis), a fixed bottom 9-guide `Documentation` dock on every tab, and contextual `Tab Docs` panels.
+- **Granular RBAC & Permission Objects (`dev.lyn.Permission`, `dev.lyn.Permissions`)**: Auto-discovered from `.lynj` into `/_lyn/admin#rbac` (Roles, User Groups, Permission Objects, Access Inspector):
+  - **JSX tags**: `<div permission="tasks.delete">...</div>` and `<BillingPanel permission="billing.view" plan={plan} />` (omitted in SSR + browser; `permission` attribute stripped from DOM HTML).
+  - **Repeatable `@Permission` annotation**: `@Permission(value = "billing.view", label = "...", group = "...", fallback = "UpgradeNotice")` on components, pages, `@Route` endpoints, and RPCs (401/403 on endpoints & RPCs).
+  - **Runtime checks & hydration**: `isAllowed("key")` / `is_allowed("key")` in top component bodies, inline JSX, and Java methods; pages inject `<meta name="lyn-permissions" content='[...]'>` (merged on SPA nav) for reactive `__pe.jv.is_allowed(...)`.
+  - **Programmatic Roles & Groups**: `Permissions.ensureTables()` (7 SQL tables when `LynDb` connected; thread-safe in-memory fallback), `Permissions.define(...)`, `Permissions.createRole(...)`, `Permissions.createUserGroup(...)`, `Permissions.allowed(...)`, `Permissions.allowedAll(...)`, `Permissions.inspectUser(id)`. Supports wildcards (`*`, `tasks.*`, `billing:*`) and OR lists (`tasks.edit|tasks.manage`).
+  - **`LynAuth` gate delegation**: `LynAuth.can(ability)` / `LynAuth.authorize(ability)` runs explicit `LynAuth.defineGate(ability, pred)` first, then delegates seamlessly to `Permissions.allowed(ability, user)`.
+
+## Security Defaults
+
+- **Secrets & sessions**: `LYN_APP_SECRET` (or `LynAuth.setSecret(...)`) is required in production (`--prod`, `LYN_ENV=production`, or `APP_ENV=production`); session tokens without `_exp` are refused.
+- **CSRF & bodies**: `/_lyn/rpc` requires `X-Lyn-Rpc: 1`; RPC and non-GET `@Route` requests marked `Sec-Fetch-Site: cross-site` or with mismatched `Origin` receive 403. Request bodies over `max_body_bytes` (default 10 MiB) receive 413.
+- **Data & uploads**: `LynDb.Model` is closed until `.fillable(...)` or `.guarded(...)` is called (`IllegalStateException` otherwise), and query identifiers must match `[A-Za-z_][A-Za-z0-9_]*`. `UploadedFile.validate(...)` checks magic bytes (`detectedType()`) and blocks HTML/SVG/XML unless named explicitly; `LocalDisk` blocks symlink escapes; SVGs served from `public/` carry `Content-Security-Policy: sandbox`.
+- **Navigation & markup**: `navigate()` and reactive `Page.redirect` refuse `javascript:`/`data:`/`vbscript:` URLs (use `Page.redirectLocal(next)` for user-supplied redirect targets); expressions on lowercase `on*` attributes or `srcdoc` are compile errors.
+- **Studio, Admin, Live & Mesh**: `/_lyn/studio` is dev + loopback-only (`X-Lyn-Studio: 1`). `/_lyn/admin/api/*` enforces `X-Lyn-Admin: 1`, same-origin checks, `allowedHosts`/`LYN_ADMIN_HOSTS`, `Cache-Control: no-store`, and `frame-ancestors 'none'`. `--service` nodes require `LYN_SERVICE_SECRET` + replay-protected `X-Lyn-Service-Sig-V2`. The `"jobs"` live channel is reserved until explicitly opened with `liveHub().allow("jobs")`.
+
+## Common Mistakes (Don'ts)
+
+- Always use the `.lynj` file extension for Lyn Java components, pages, and routes.
+- Mark server-only helper methods `private` or `protected` - every `public` lowercase top-level method in a `.lynj` file is callable from browsers via `/_lyn/rpc`.
+- Never use Java primitive casts (`(int) x`) or arbitrary `new CustomClass()` inside browser handlers - use `toInt(x)` and `__pe.jv` helpers (`lynj check` catches browser-incompatible Java).
+- Never use lowercase `onclick={expr}` or dynamic `srcdoc={expr}` - use camelCase `onClick={...}` and `rawHtml(...)`.
+- Never call `state()`, `context()`, `live()`, or `call()` inside `if`/`for`/lambdas; replace state maps/lists (`withKey`, `concat`, `without`) instead of mutating in place.
+
+## Docs
+
+Web documentation: https://lynjsx.com/java/docs
+
+- [Getting Started](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/getting-started.md): JDK 8-latest requirements, Maven/JAR install, `lyn.json`, project layout
+- [Common Snippets](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/snippets.md): copy-pasteable `.lynj` and Java 8+ patterns
+- [CLI Reference](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/cli.md): `lynj new|serve|check|list|compile|cache|clear|queue:work|schedule:run|ui:*|lsp`
+- [Components & State](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/components.md): static vs islands, `state()`, derived locals, `call()`, `fieldErrors()`, `zIndex*`, `permission="..."`
+- [Pre-built UI Components](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/ui-components.md): `DataTable`, `VirtualList`, `Pagination`, `CrudPanel`, `lynj ui:add|export|install`
+- [Pages, Layouts & SPA](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/pages.md): file routing, `[id].lynj`, `[...slug].lynj`, `layout.lynj`, reactive `Page.*`, `navigate()`
+- [Shared Context](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/context.md): cross-island `context()` sharing
+- [Browser Stdlib (__pe.jv)](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/browser-stdlib.md): tree-shaken Java helpers with SSR + browser parity
+- [HTTP Endpoints, Validation & RPCs](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/endpoints.md): `@Route`, strict param coercion, `validate()`, `@Auth`, `@RateLimit`, `private` helpers, batch RPC
+- [Database, Query Builder & ORM](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/database.md): `LynDb`, SQLite3 + JDBC, lazy `register`, `Model` mass assignment, `Migrator`
+- [Caching](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/cache.md): `LynCache` `MemoryStore`, `FileStore`, pure-Java TCP RESP2 `RedisStore`
+- [File Uploads & Cloud Storage](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/uploads-and-storage.md): `UploadedFile` magic-byte validation, `LocalDisk`, pure-Java AWS SigV4 `S3Disk`
+- [Mail](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/mail.md): `LynMail`, `ArrayDriver`, `LogDriver`, TCP `SmtpDriver` STARTTLS/implicitTls, `.lynj` HTML emails
+- [Auth, Sessions, CSRF, OAuth 2.0 & RBAC](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/auth-and-middleware.md): `LynAuth` PBKDF2, HMAC sessions, CSRF, OAuth PKCE, `app.use(...)`, `LynAuth.can`, `Permissions`
+- [Admin Console (/_lyn/admin) & Granular RBAC](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/admin.md): `@Admin`, `AdminGroups`, `AdminRegistry`, 9 typed renderers, CSV Import/Export, Login + Localhost Picker, Permission Objects, Roles & Groups
+- [Realtime Live Hub](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/live.md): `live()`, `liveNotify()`, `LiveHub.allow()`/`authorize()`, SSE + ETag 304
+- [Durable Job Queue & Cron Scheduler](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/queue-and-schedule.md): `LynQueue`, `job.progress()`, `jobProgress()`, `LynSchedule` 5-field cron
+- [Microservices & Domain Events](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/microservices.md): `LynService`, `X-Lyn-Service-Sig-V2`, `--service`/`--split`, `LynEvents`
+- [Spring Boot & Servlet Integration](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/spring-and-servlet.md): reflection-based `SpringBootAdapter` & `ServletAdapter` (`javax.servlet` & `jakarta.servlet`), `ViewHelper`
+- [Studio, LSP 3.17 & LynAppTester](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/studio-lsp-testing.md): `/_lyn/studio`, loopback guard, `lynj lsp`, `.lynj` source maps, `LynAppTester`

@@ -17,7 +17,8 @@ public final class JavaToJs {
         "upper", "lower", "trim", "contains", "startsWith", "endsWith", "join", "split",
         "map", "filter", "find", "any", "count", "sort", "reverse", "concat",
         "keys", "values", "min", "max", "sum", "zIndex", "zIndexNext", "zIndexRelease",
-        "toInt", "ceilDiv", "range", "slice", "sortBy", "withKey", "without", "fieldErrors"
+        "toInt", "ceilDiv", "range", "slice", "sortBy", "withKey", "without", "fieldErrors",
+        "is_allowed", "isAllowed"
     );
 
     private static final Map<String, String> HTML_ENTITIES = Java8.stringMap(
@@ -444,6 +445,18 @@ public final class JavaToJs {
                     continue;
                 }
 
+                // `Permissions.allowed(k)` -> `__pe.jv.is_allowed(k)`
+                if (word.equals("Permissions") && code.startsWith(".allowed(", i)) {
+                    usedJv.add("is_allowed");
+                    int[] pEnd = new int[1];
+                    String inner = Analyzer.readParens(code, i + 8, pEnd);
+                    List<String> args = Analyzer.splitArgs(inner);
+                    String kJs = args.isEmpty() ? "\"\"" : emitExpr(args.get(0));
+                    out.append("__pe.jv.is_allowed(").append(kJs).append(')');
+                    i = pEnd[0];
+                    continue;
+                }
+
                 // `String.valueOf(x)` -> `__pe.jv.str(x)`
                 if (word.equals("String") && code.startsWith(".valueOf(", i)) {
                     usedJv.add("str");
@@ -526,6 +539,10 @@ public final class JavaToJs {
                         needsAsync = true;
                         out.append("await __lyn.callServer(").append(LynJson.quote(word)).append(", [")
                            .append(String.join(", ", aJs)).append("])");
+                    } else if (word.equals("isAllowed") || word.equals("is_allowed")) {
+                        usedJv.add("is_allowed");
+                        String kJs = aJs.isEmpty() ? "\"\"" : aJs.get(0);
+                        out.append("__pe.jv.is_allowed(").append(kJs).append(')');
                     } else if (JV_FUNCS.contains(word)) {
                         usedJv.add(word);
                         out.append("__pe.jv.").append(word).append('(').append(String.join(", ", aJs)).append(')');
@@ -609,8 +626,14 @@ public final class JavaToJs {
         }
         if (node instanceof Element) {
             Element el = (Element) node;
+            String permJs = null;
             List<String> pairs = new ArrayList<>();
             for (Attr a : el.attrs()) {
+                if (a.name().equals("permission")) {
+                    if (a.kind().equals("string")) permJs = LynJson.quote(a.value());
+                    else if (a.kind().equals("expr")) permJs = emitExpr(a.value());
+                    continue;
+                }
                 String k = LynJson.quote(a.name());
                 String v;
                 if (a.name().matches("on[A-Z].*")) {
@@ -631,13 +654,24 @@ public final class JavaToJs {
             args.add(LynJson.quote(el.tag()));
             args.add(attrsJs);
             for (JsxNode c : el.children()) args.add(emitJsxVnode(c));
-            return "__pe.h(" + String.join(", ", args) + ")";
+            String vnode = "__pe.h(" + String.join(", ", args) + ")";
+            if (permJs != null) {
+                usedJv.add("is_allowed");
+                return "(__pe.jv.is_allowed(" + permJs + ") ? " + vnode + " : null)";
+            }
+            return vnode;
         }
         if (node instanceof Component) {
             Component cp = (Component) node;
             usedModules.add("components");
+            String permJs = null;
             List<String> pairs = new ArrayList<>();
             for (Attr a : cp.attrs()) {
+                if (a.name().equals("permission")) {
+                    if (a.kind().equals("string")) permJs = LynJson.quote(a.value());
+                    else if (a.kind().equals("expr")) permJs = emitExpr(a.value());
+                    continue;
+                }
                 String k = LynJson.quote(a.name());
                 String v = a.kind().equals("string") ? LynJson.quote(a.value())
                     : a.kind().equals("bool") ? "true"
@@ -649,7 +683,12 @@ public final class JavaToJs {
                 for (JsxNode c : cp.children()) kids.add(emitJsxVnode(c));
                 pairs.add("\"children\": __pe.frag(" + String.join(", ", kids) + ")");
             }
-            return "__pe.comp(" + LynJson.quote(cp.name()) + ", { " + String.join(", ", pairs) + " })";
+            String vnode = "__pe.comp(" + LynJson.quote(cp.name()) + ", { " + String.join(", ", pairs) + " })";
+            if (permJs != null) {
+                usedJv.add("is_allowed");
+                return "(__pe.jv.is_allowed(" + permJs + ") ? " + vnode + " : null)";
+            }
+            return vnode;
         }
         return "null";
     }

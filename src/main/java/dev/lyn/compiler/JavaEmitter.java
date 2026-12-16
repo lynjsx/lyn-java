@@ -134,6 +134,8 @@ public final class JavaEmitter {
         mark(sb, 0, false);
         sb.append("package dev.lyn.compiled;\n\n");
         sb.append("import java.util.*;\n");
+        sb.append("import dev.lyn.*;\n");
+        sb.append("import dev.lyn.admin.*;\n");
         sb.append("import dev.lyn.util.Java8;\n");
         sb.append("import dev.lyn.runtime.*;\n");
         sb.append("import dev.lyn.http.*;\n");
@@ -321,7 +323,8 @@ public final class JavaEmitter {
         if (expr == null) return "Object";
         String t = expr.trim();
         if (t.startsWith("\"") && t.endsWith("\"")) return "String";
-        if (t.equals("true") || t.equals("false")) return "boolean";
+        if (t.equals("true") || t.equals("false")
+            || t.startsWith("isAllowed(") || t.startsWith("is_allowed(") || t.startsWith("Permissions.allowed(")) return "boolean";
         if (t.matches("-?\\d+")) return "int";
         if (t.matches("-?\\d+[lL]")) return "long";
         if (t.matches("-?\\d+\\.\\d+[dD]?")) return "double";
@@ -403,11 +406,17 @@ public final class JavaEmitter {
         }
         if (node instanceof Element) {
             Element el = (Element) node;
+            String permExpr = null;
             List<String> parts = new ArrayList<>();
             parts.add(LynJson.quote("<" + el.tag()));
             String htmlAttr = null;
             for (Attr a : el.attrs()) {
                 if (a.name().matches("on[A-Z].*")) continue;
+                if (a.name().equals("permission")) {
+                    if (a.kind().equals("string")) permExpr = LynJson.quote(a.value());
+                    else if (a.kind().equals("expr")) permExpr = replaceStaticJsx(a.value());
+                    continue;
+                }
                 if (a.name().equals("html")) {
                     htmlAttr = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
                     continue;
@@ -429,7 +438,8 @@ public final class JavaEmitter {
                 }
                 parts.add(LynJson.quote("</" + el.tag() + ">"));
             }
-            return "rawHtml(" + String.join(" + ", parts) + ")";
+            String rendered = "rawHtml(" + String.join(" + ", parts) + ")";
+            return permExpr != null ? ("(isAllowed(str(" + permExpr + ")) ? " + rendered + " : rawHtml(\"\"))") : rendered;
         }
         if (node instanceof Component) {
             return emitComponentCall((Component) node, null, null, false);
@@ -470,6 +480,13 @@ public final class JavaEmitter {
         }
         if (node instanceof Element) {
             Element el = (Element) node;
+            String permExpr = null;
+            for (Attr a : el.attrs()) {
+                if (a.name().equals("permission")) {
+                    if (a.kind().equals("string")) permExpr = LynJson.quote(a.value());
+                    else if (a.kind().equals("expr")) permExpr = replaceStaticJsx(a.value());
+                }
+            }
             List<String> parts = new ArrayList<>();
             parts.add(LynJson.quote("<" + el.tag()));
             if (isRoot && !plan.rootTagged) {
@@ -480,6 +497,7 @@ public final class JavaEmitter {
             List<Attr> evAttrs = new ArrayList<>();
             List<Attr> reactAttrs = new ArrayList<>();
             for (Attr a : el.attrs()) {
+                if (a.name().equals("permission")) continue;
                 if (a.name().matches("on[A-Z].*")) evAttrs.add(a);
                 else if (a.kind().equals("expr") && exprReactive(a.value(), reactive)) reactAttrs.add(a);
             }
@@ -497,6 +515,7 @@ public final class JavaEmitter {
 
             String htmlAttr = null;
             for (Attr a : el.attrs()) {
+                if (a.name().equals("permission")) continue;
                 if (a.name().matches("on[A-Z].*")) continue;
                 if (a.name().equals("html")) {
                     htmlAttr = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
@@ -519,7 +538,8 @@ public final class JavaEmitter {
                 }
                 parts.add(LynJson.quote("</" + el.tag() + ">"));
             }
-            return "rawHtml(" + String.join(" + ", parts) + ")";
+            String rendered = "rawHtml(" + String.join(" + ", parts) + ")";
+            return permExpr != null ? ("(isAllowed(str(" + permExpr + ")) ? " + rendered + " : rawHtml(\"\"))") : rendered;
         }
         if (node instanceof Component) {
             return emitComponentCall((Component) node, plan, reactive, true);
@@ -528,8 +548,14 @@ public final class JavaEmitter {
     }
 
     private String emitComponentCall(Component cp, BindingPlan plan, Set<String> reactive, boolean interactive) {
+        String permExpr = null;
         List<String> kv = new ArrayList<>();
         for (Attr a : cp.attrs()) {
+            if (a.name().equals("permission")) {
+                if (a.kind().equals("string")) permExpr = LynJson.quote(a.value());
+                else if (a.kind().equals("expr")) permExpr = replaceStaticJsx(a.value());
+                continue;
+            }
             String k = LynJson.quote(a.name());
             String v = a.kind().equals("bool") ? "Boolean.TRUE"
                 : a.kind().equals("string") ? LynJson.quote(a.value())
@@ -543,11 +569,12 @@ public final class JavaEmitter {
             }
             kv.add("\"children\", rawHtml(" + String.join(" + ", kids) + ")");
         }
-        return "renderComponent(" + LynJson.quote(cp.name()) + ", _mapOf(" + String.join(", ", kv) + "))";
+        String rendered = "renderComponent(" + LynJson.quote(cp.name()) + ", _mapOf(" + String.join(", ", kv) + "))";
+        return permExpr != null ? ("(isAllowed(str(" + permExpr + ")) ? " + rendered + " : rawHtml(\"\"))") : rendered;
     }
 
     private boolean exprReactive(String code, Set<String> reactive) {
-        if (code.contains("Page.path")) return true;
+        if (code.contains("Page.path") || code.contains("isAllowed(") || code.contains("is_allowed(") || code.contains("Permissions.allowed(")) return true;
         if (Analyzer.readsAny(code, reactive)) return true;
         Matcher m = JSX_REF.matcher(code);
         while (m.find()) {

@@ -3,8 +3,10 @@ package dev.lyn.http;
 import dev.lyn.*;
 import dev.lyn.LynErrors.*;
 import dev.lyn.LynProject.*;
+import dev.lyn.admin.AdminPanel;
 import dev.lyn.auth.LynAuth;
 import dev.lyn.compiler.Analyzer.Param;
+import dev.lyn.compiler.Analyzer.PermissionAnn;
 import dev.lyn.json.LynJson;
 import dev.lyn.runtime.*;
 import dev.lyn.util.Java8;
@@ -47,6 +49,7 @@ public final class LynApp {
     private final LynProject project;
     private final LynStudio.RequestProfiler profiler = new LynStudio.RequestProfiler();
     private final LynStudio studio;
+    private volatile AdminPanel adminPanel;
     private final List<Middleware> middlewares = new ArrayList<>();
 
     public LynApp(LynConfig config) {
@@ -57,6 +60,14 @@ public final class LynApp {
         this.config = config;
         this.project = project;
         this.studio = new LynStudio(project, profiler);
+        if (config.dev && !LynConfig.isProductionEnv()) {
+            this.adminPanel = new AdminPanel(project, AdminPanel.config()
+                .title("Lyn Admin")
+                .allowLoopbackDev(true)
+                .rpcPath(config.rpcPath)
+                .studioUrl(() -> config.studioEnabled() ? "/_lyn/studio" : null)
+            );
+        }
     }
 
     public static LynApp fromDir(Path dir) {
@@ -66,6 +77,42 @@ public final class LynApp {
     public LynConfig config() { return config; }
     public LynProject project() { return project; }
     public LynStudio studio() { return studio; }
+    public AdminPanel adminPanel() { return adminPanel; }
+
+    /**
+     * Enables or reconfigures the Application Admin Console at {@code /_lyn/admin}.
+     * In production, at least one of guard, ability, authenticate, or LYN_ADMIN_PASSWORD(_HASH)
+     * MUST be configured (fail-closed).
+     */
+    public LynApp admin() {
+        return admin(AdminPanel.config());
+    }
+
+    public LynApp admin(String ability, String title) {
+        return admin(AdminPanel.config().ability(ability).title(title));
+    }
+
+    public LynApp admin(AdminPanel.Config cfg) {
+        AdminPanel.Config c = cfg != null ? cfg : AdminPanel.config();
+        boolean hasExplicitAuth = c.guard() != null || c.ability() != null || c.authenticate() != null || AdminPanel.hasEnvCredentials();
+        if (!hasExplicitAuth && LynConfig.isProductionEnv()) {
+            throw new IllegalStateException(
+                "Unguarded Lyn Admin (app.admin() without guard, ability, authenticate, or LYN_ADMIN_PASSWORD) is refused in production"
+            );
+        }
+        if (!hasExplicitAuth) {
+            c.allowLoopbackDev(true);
+        }
+        c.rpcPath(config.rpcPath);
+        c.studioUrl(() -> config.studioEnabled() ? "/_lyn/studio" : null);
+        this.adminPanel = new AdminPanel(project, c);
+        return this;
+    }
+
+    public LynApp disableAdmin() {
+        this.adminPanel = null;
+        return this;
+    }
 
     public LynApp use(Middleware mw) {
         middlewares.add(mw);
@@ -112,7 +159,8 @@ public final class LynApp {
         res = hardenResponse(res);
 
         double ms = (System.nanoTime() - t0) / 1_000_000.0;
-        if (!req.path.startsWith("/_lyn/studio") && !req.path.startsWith("/_lyn/assets") && !req.path.equals("/_lyn/hmr")) {
+        if (!req.path.startsWith("/_lyn/studio") && !req.path.startsWith("/_lyn/admin")
+            && !req.path.startsWith("/_lyn/assets") && !req.path.equals("/_lyn/hmr")) {
             profiler.record(req.method, req.path, res.status, ms);
         }
         return res;
@@ -226,6 +274,10 @@ public final class LynApp {
             return LynResponse.json(h);
         }
 
+        if (adminPanel != null && adminPanel.handles(path)) {
+            return adminPanel.handle(req);
+        }
+
         if ((path.equals("/_lyn/studio") || path.startsWith("/_lyn/studio/")) && studioAllowed(req)) {
             if (!isSafeMethod(method)) {
                 if (isCrossSite(req) || !"1".equals(req.header("x-lyn-studio"))) {
@@ -259,18 +311,18 @@ public final class LynApp {
             }
             LynResponse meshDenied = checkServiceSignature(req);
             if (meshDenied != null) return meshDenied;
-            return handleRpc(req);
+            return handleRpc(req, effectiveUser(req));
         }
 
         if (path.equals(config.livePath)) {
-            return handleLive(req);
+            return handleLive(req, effectiveUser(req));
         }
 
         Match<EndpointRoute> epMatch = project.matchEndpoint(method, path);
         if (epMatch != null) {
             if (!isSafeMethod(method) && isCrossSite(req)) return forbidden("Cross-site request refused");
             req.routeParams = epMatch.params();
-            return handleEndpoint(epMatch.route(), epMatch.params(), req);
+            return handleEndpoint(epMatch.route(), epMatch.params(), req, effectiveUser(req));
         }
 
         if (method.equals("GET") || method.equals("HEAD")) {
@@ -281,9 +333,10 @@ public final class LynApp {
         if (method.equals("GET") || method.equals("HEAD")) {
             Match<PageRoute> pm = project.matchPage(path);
             if (pm != null) {
-                LynResponse denied = checkPageAuth(pm.route(), req);
+                Object activeUser = effectiveUser(req);
+                LynResponse denied = checkPageAuth(pm.route(), req, activeUser);
                 if (denied != null) return denied;
-                RenderResult out = project.renderPage(pm.route(), pm.params(), path, req.query(), req.user);
+                RenderResult out = project.renderPage(pm.route(), pm.params(), path, req.query(), activeUser);
                 if (out.redirectUrl() != null) {
                     return LynResponse.redirect(out.redirectUrl(), out.redirectStatus());
                 }
@@ -292,17 +345,39 @@ public final class LynApp {
         }
 
         if (project.notFoundRoute() != null) {
-            RenderResult out = project.renderPage(project.notFoundRoute(), Java8.mapOf("path", path), path, req.query(), req.user);
+            RenderResult out = project.renderPage(project.notFoundRoute(), Java8.mapOf("path", path), path, req.query(), effectiveUser(req));
             return LynResponse.html(out.html(), 404, out.headers());
         }
         return LynResponse.html("<h1>404 Not Found</h1><p>No route matches <code>" + LynProject.escHtml(path) + "</code></p>", 404, Collections.<String, String>emptyMap());
     }
 
-    /** Enforces @Auth on the page component: login redirect / 401 for guests, 403 for missing abilities. */
-    private LynResponse checkPageAuth(PageRoute route, LynRequest req) {
+    private Object effectiveUser(LynRequest req) {
+        if (req.user != null) return req.user;
+        if (adminPanel != null) {
+            Map<String, Object> adminUser = adminPanel.resolveAdminSessionUser(req);
+            if (adminUser != null) return adminUser;
+        }
+        return LynAuth.user();
+    }
+
+    /** Enforces @Auth and @Permission on the page component: login redirect / 401 for guests, 403 for missing abilities. */
+    private LynResponse checkPageAuth(PageRoute route, LynRequest req, Object activeUser) {
         CompEntry ce = project.components().get(route.comp());
-        if (ce == null || ce.auth() == null) return null;
-        int status = project.serverRegistry().authStatus(ce.auth(), req.user);
+        if (ce == null) return null;
+        int status = 0;
+        if (ce.auth() != null) {
+            status = project.serverRegistry().authStatus(ce.auth(), activeUser);
+        }
+        if (status == 0 && ce.permissions() != null && !ce.permissions().isEmpty()) {
+            for (PermissionAnn p : ce.permissions()) {
+                if (!p.enforce()) continue;
+                if (p.fallback() != null && !p.fallback().isEmpty()) continue;
+                if (!Permissions.allowed(p.key(), activeUser)) {
+                    status = activeUser == null ? 401 : 403;
+                    break;
+                }
+            }
+        }
         if (status == 0) return null;
         if (status == 401 && config.loginPath != null && !config.loginPath.isEmpty()) {
             String next = req.path + (req.queryString.isEmpty() ? "" : "?" + req.queryString);
@@ -370,13 +445,13 @@ public final class LynApp {
     private static final int MAX_LIVE_CHANNELS = 50;
 
     @SuppressWarnings("unchecked")
-    private LynResponse handleRpc(LynRequest req) {
+    private LynResponse handleRpc(LynRequest req, Object activeUser) {
         Map<String, Object> payload = req.jsonMap();
         if (payload.isEmpty() || (!payload.containsKey("fn") && !(payload.get("batch") instanceof List<?>))) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid JSON body"), 400);
         }
 
-        ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), req.user);
+        ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), activeUser);
 
         if (payload.get("batch") instanceof List<?>) {
             List<?> batch = (List<?>) payload.get("batch");
@@ -388,10 +463,9 @@ public final class LynApp {
                 if (!(item instanceof Map<?, ?>)) continue;
                 Map<?, ?> cm = (Map<?, ?>) item;
                 String fn = String.valueOf(cm.get("fn"));
-                List<Object> args = cm.get("args") instanceof List<?> ? (List<Object>) cm.get("args") : Collections.<Object>emptyList();
+                Object rawArgs = cm.get("args");
                 try {
-                    Object res = ComponentContext.withContext(ctx, () ->
-                        project.serverRegistry().invoke(fn, args, req.user, req.remoteAddr));
+                    Object res = ComponentContext.withContext(ctx, () -> invokeRpcPayload(fn, rawArgs, activeUser, req));
                     Map<String, Object> ok = new LinkedHashMap<>();
                     ok.put("ok", true);
                     ok.put("result", res);
@@ -412,16 +486,30 @@ public final class LynApp {
         }
 
         String fn = String.valueOf(payload.get("fn"));
-        List<Object> args = payload.get("args") instanceof List<?> ? (List<Object>) payload.get("args") : Collections.<Object>emptyList();
-        Object result = ComponentContext.withContext(ctx, () ->
-            project.serverRegistry().invoke(fn, args, req.user, req.remoteAddr));
+        Object rawArgs = payload.get("args");
+        Object result = ComponentContext.withContext(ctx, () -> invokeRpcPayload(fn, rawArgs, activeUser, req));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", true);
         out.put("result", result);
         return LynResponse.json(out);
     }
 
-    private LynResponse handleLive(LynRequest req) {
+    @SuppressWarnings("unchecked")
+    private Object invokeRpcPayload(String fn, Object rawArgs, Object activeUser, LynRequest req) {
+        if (rawArgs instanceof Map<?, ?>) {
+            ServerRegistry.Entry entry = project.serverRegistry().get(fn);
+            if (entry == null) throw new HttpError("Unknown server function: " + fn, 404);
+            return project.serverRegistry().invokeNamed(
+                entry.name(), entry.target(), entry.method(), entry.params(),
+                entry.auth(), entry.permissions(), entry.rateLimit(),
+                (Map<String, Object>) rawArgs, activeUser, req.remoteAddr, req
+            );
+        }
+        List<Object> positional = rawArgs instanceof List<?> ? (List<Object>) rawArgs : Collections.<Object>emptyList();
+        return project.serverRegistry().invoke(fn, positional, activeUser, req.remoteAddr);
+    }
+
+    private LynResponse handleLive(LynRequest req, Object activeUser) {
         LiveHub hub = project.liveHub();
         String chRaw = req.query("channels");
         if (chRaw == null) chRaw = req.query("channel");
@@ -430,7 +518,7 @@ public final class LynApp {
             for (String ch : chRaw.split(",")) {
                 String t = ch.trim();
                 if (t.isEmpty()) continue;
-                if (!hub.isAllowed(t) || !hub.isAuthorized(t, req.user)) {
+                if (!hub.isAllowed(t) || !hub.isAuthorized(t, activeUser)) {
                     return LynResponse.json(Java8.linkedMap("ok", false, "error", "Channel '" + t + "' is not allowed"), 403);
                 }
                 if (!channels.contains(t)) channels.add(t);
@@ -475,22 +563,30 @@ public final class LynApp {
         );
     }
 
-    private LynResponse handleEndpoint(EndpointRoute ep, Map<String, String> params, LynRequest req) {
-        project.serverRegistry().checkAuth(ep.auth(), req.user);
+    private LynResponse handleEndpoint(EndpointRoute ep, Map<String, String> params, LynRequest req, Object activeUser) {
+        project.serverRegistry().checkAuth(ep.auth(), activeUser);
+        project.serverRegistry().checkPermissions(ep.permissions(), activeUser);
         project.serverRegistry().checkRateLimit("endpoint:" + ep.name(), ep.rateLimit(), req.remoteAddr);
-        ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), req.user);
+        ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), activeUser);
         Object res = ComponentContext.withContext(ctx, () -> {
             Class<?>[] pTypes = ep.method().getParameterTypes();
             List<Param> fp = ep.fnParams();
             Object[] callArgs = new Object[pTypes.length];
             for (int i = 0; i < pTypes.length; i++) {
-                String pname = i < fp.size() ? fp.get(i).name() : ("arg" + i);
+                Param decl = i < fp.size() ? fp.get(i) : null;
+                String pname = decl != null ? decl.name() : ("arg" + i);
                 if (pTypes[i] == LynRequest.class || pname.equals("req") || pname.equals("request")) {
                     callArgs[i] = req;
+                } else if (pTypes[i] == UploadedFile.class) {
+                    callArgs[i] = req.file(pname);
                 } else if (params.containsKey(pname)) {
                     callArgs[i] = ServerRegistry.coerce(params.get(pname), pTypes[i], pname);
                 } else {
-                    callArgs[i] = ServerRegistry.coerce(req.param(pname), pTypes[i], pname);
+                    Object raw = req.param(pname);
+                    if (raw == null && decl != null && decl.defaultExpr() != null) {
+                        raw = ServerRegistry.parseDefaultLiteral(decl.defaultExpr());
+                    }
+                    callArgs[i] = ServerRegistry.coerce(raw, pTypes[i], pname);
                 }
             }
             try {

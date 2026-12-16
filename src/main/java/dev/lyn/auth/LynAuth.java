@@ -1,6 +1,10 @@
 package dev.lyn.auth;
 
+import dev.lyn.LynErrors.HttpError;
+import dev.lyn.Permissions;
+import dev.lyn.db.LynDb;
 import dev.lyn.json.LynJson;
+import dev.lyn.runtime.ComponentContext;
 
 import javax.crypto.*;
 import javax.crypto.spec.*;
@@ -9,6 +13,9 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Zero-dependency JCA security primitives: PBKDF2WithHmacSHA256 password hashing,
@@ -28,7 +35,216 @@ public final class LynAuth {
     private static final SecureRandom RNG = new SecureRandom();
     private static volatile String SECRET;
 
+    private static volatile String tableName = "users";
+    private static volatile String idColumn = "id";
+    private static volatile String passwordColumn = "password";
+    private static volatile String loginRedirectPath = "/login";
+    private static volatile Supplier<Object> currentUserResolver;
+    private static volatile Supplier<List<Map<String, Object>>> accountsResolver;
+    private static final Map<String, Predicate<Object>> GATES = new ConcurrentHashMap<>();
+    private static final List<Map<String, Object>> REGISTERED_USERS = Collections.synchronizedList(new ArrayList<Map<String, Object>>());
+    private static final ThreadLocal<Object> CURRENT_USER = new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> HAS_OVERRIDE = new ThreadLocal<>();
+
     private LynAuth() {}
+
+    // -------------------------------------------------------------------------
+    // User Session, Gates, RBAC Fallback & Accounts Configuration
+
+    public static void configure(String table, String idCol, String pwCol, String loginRedirect,
+                                 Supplier<Object> userResolver, Supplier<List<Map<String, Object>>> accounts) {
+        if (table != null && !table.trim().isEmpty()) tableName = table.trim();
+        if (idCol != null && !idCol.trim().isEmpty()) idColumn = idCol.trim();
+        if (pwCol != null && !pwCol.trim().isEmpty()) passwordColumn = pwCol.trim();
+        if (loginRedirect != null && !loginRedirect.trim().isEmpty()) loginRedirectPath = loginRedirect.trim();
+        if (userResolver != null) currentUserResolver = userResolver;
+        if (accounts != null) accountsResolver = accounts;
+        clearCache();
+    }
+
+    public static void setCurrentUserResolver(Supplier<Object> resolver) {
+        currentUserResolver = resolver;
+        clearCache();
+    }
+
+    public static void setAccountsResolver(Supplier<List<Map<String, Object>>> resolver) {
+        accountsResolver = resolver;
+    }
+
+    public static void setTableConfig(String table, String idCol, String pwCol) {
+        if (table != null && !table.trim().isEmpty()) tableName = table.trim();
+        if (idCol != null && !idCol.trim().isEmpty()) idColumn = idCol.trim();
+        if (pwCol != null && !pwCol.trim().isEmpty()) passwordColumn = pwCol.trim();
+    }
+
+    public static void setLoginRedirect(String path) {
+        if (path != null && !path.trim().isEmpty()) loginRedirectPath = path.trim();
+    }
+
+    public static String tableName() { return tableName; }
+    public static String idColumn() { return idColumn; }
+    public static String passwordColumn() { return passwordColumn; }
+    public static String loginRedirect() { return loginRedirectPath; }
+
+    /** Registers in-memory user accounts (useful when no SQL DB is attached, e.g. demos/tests). */
+    public static void registerUsers(List<Map<String, Object>> users) {
+        synchronized (REGISTERED_USERS) {
+            REGISTERED_USERS.clear();
+            if (users != null) {
+                for (Map<String, Object> u : users) {
+                    if (u != null) REGISTERED_USERS.add(new LinkedHashMap<>(u));
+                }
+            }
+        }
+    }
+
+    public static List<Map<String, Object>> registeredUsersRaw() {
+        synchronized (REGISTERED_USERS) {
+            List<Map<String, Object>> copy = new ArrayList<>(REGISTERED_USERS.size());
+            for (Map<String, Object> u : REGISTERED_USERS) copy.add(new LinkedHashMap<>(u));
+            return copy;
+        }
+    }
+
+    public static void login(Object user) {
+        CURRENT_USER.set(user);
+        HAS_OVERRIDE.set(Boolean.TRUE);
+        Permissions.clearCache();
+    }
+
+    public static void logout() {
+        CURRENT_USER.remove();
+        HAS_OVERRIDE.remove();
+        Permissions.clearCache();
+    }
+
+    public static <T> T withUser(Object user, Supplier<T> action) {
+        Object prevUser = CURRENT_USER.get();
+        Boolean prevHas = HAS_OVERRIDE.get();
+        CURRENT_USER.set(user);
+        HAS_OVERRIDE.set(Boolean.TRUE);
+        try {
+            return action.get();
+        } finally {
+            if (Boolean.TRUE.equals(prevHas)) {
+                CURRENT_USER.set(prevUser);
+                HAS_OVERRIDE.set(Boolean.TRUE);
+            } else {
+                CURRENT_USER.remove();
+                HAS_OVERRIDE.remove();
+            }
+        }
+    }
+
+    public static Object user() {
+        if (Boolean.TRUE.equals(HAS_OVERRIDE.get())) {
+            return CURRENT_USER.get();
+        }
+        ComponentContext ctx = ComponentContext.current();
+        if (ctx != null && ctx.user() != null) {
+            return ctx.user();
+        }
+        Supplier<Object> resolver = currentUserResolver;
+        if (resolver != null) {
+            return resolver.get();
+        }
+        return null;
+    }
+
+    public static boolean check() { return user() != null; }
+    public static boolean guest() { return user() == null; }
+
+    public static void defineGate(String ability, Predicate<Object> gate) {
+        if (ability == null || ability.trim().isEmpty()) throw new IllegalArgumentException("Gate ability cannot be empty");
+        if (gate == null) GATES.remove(ability.trim());
+        else GATES.put(ability.trim(), gate);
+    }
+
+    public static boolean hasGate(String ability) {
+        return ability != null && GATES.containsKey(ability.trim());
+    }
+
+    /**
+     * Checks whether the active user satisfies an ability gate.
+     * Falls back seamlessly to Permissions.allowed(ability, user) when no explicit gate is registered.
+     */
+    public static boolean can(String ability) {
+        return can(ability, user());
+    }
+
+    public static boolean can(String ability, Object targetUser) {
+        if (ability == null || ability.trim().isEmpty()) return false;
+        if (targetUser == null) return false;
+        Predicate<Object> gate = GATES.get(ability.trim());
+        if (gate != null) {
+            return gate.test(targetUser);
+        }
+        return Permissions.allowed(ability, targetUser);
+    }
+
+    public static void authorize(String ability) {
+        Object u = user();
+        if (u == null) throw new HttpError("Unauthenticated", 401);
+        if (ability != null && !ability.trim().isEmpty() && !can(ability, u)) {
+            throw new HttpError("Forbidden", 403);
+        }
+    }
+
+    /** Lists sanitized user accounts (no password columns) from accountsResolver, DB users table, or registeredUsers. */
+    public static List<Map<String, Object>> impersonatableAccounts(int limit) {
+        int cap = limit <= 0 ? 50 : limit;
+        List<Map<String, Object>> raw = null;
+        Supplier<List<Map<String, Object>>> ar = accountsResolver;
+        if (ar != null) {
+            raw = ar.get();
+        } else if (LynDb.hasConnection() && LynDb.hasTable(tableName)) {
+            try {
+                raw = LynDb.table(tableName).limit(cap).get();
+            } catch (RuntimeException ignored) {}
+        }
+        if ((raw == null || raw.isEmpty()) && !REGISTERED_USERS.isEmpty()) {
+            raw = registeredUsersRaw();
+        }
+        if (raw == null) return Collections.emptyList();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (int i = 0; i < raw.size() && i < cap; i++) {
+            out.add(stripPassword(raw.get(i)));
+        }
+        return out;
+    }
+
+    public static Map<String, Object> stripPassword(Map<String, Object> row) {
+        Map<String, Object> copy = new LinkedHashMap<>();
+        if (row != null) {
+            for (Map.Entry<String, Object> e : row.entrySet()) {
+                String k = e.getKey();
+                if (k == null) continue;
+                if (k.equalsIgnoreCase(passwordColumn) || k.equalsIgnoreCase("password") || k.equalsIgnoreCase("password_hash")) {
+                    continue;
+                }
+                copy.put(k, e.getValue());
+            }
+        }
+        return copy;
+    }
+
+    public static void clearCache() {
+        Permissions.clearCache();
+    }
+
+    public static void reset() {
+        tableName = "users";
+        idColumn = "id";
+        passwordColumn = "password";
+        loginRedirectPath = "/login";
+        currentUserResolver = null;
+        accountsResolver = null;
+        GATES.clear();
+        REGISTERED_USERS.clear();
+        CURRENT_USER.remove();
+        HAS_OVERRIDE.remove();
+        Permissions.clearCache();
+    }
 
     public static void setSecret(String s) { SECRET = s; }
 

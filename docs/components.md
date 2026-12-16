@@ -110,3 +110,45 @@ int modalZ = state(1301);
 <div class="modal" style={"z-index:" + modalZ}>...</div>
 <button onClick={() -> { zIndexRelease("modal", modalZ); open = false; }}>Close</button>
 ```
+
+## Granular Permission Rendering (`permission="..."`, `@Permission`, `isAllowed`)
+
+Guard JSX elements, child components, or whole `.lynj` components with **Permission Objects** managed by `dev.lyn.Permissions`. Unauthorized elements are omitted cleanly during both Java SSR and browser island reactivity, and the `permission` attribute is stripped so it never leaks into DOM HTML:
+
+```java
+// 1. Repeatable component-level @Permission annotation (with optional fallback component)
+@Permission(
+    value = "billing.view",
+    label = "View Billing Dashboard",
+    group = "Billing",
+    fallback = "UpgradeNotice"
+)
+public LynNode BillingPanel(String plan) {
+    return (<section><h3>Plan: {plan}</h3></section>);
+}
+
+// 2. JSX element tag, component tag, top body & inline JSX flow
+public LynNode TaskCard(String id, String title, String plan) {
+    boolean canEdit = isAllowed("tasks.edit|tasks.manage");
+
+    return (
+        <article class="card">
+            <h3>{title}</h3>
+
+            <div class="danger-zone" permission="tasks.delete">
+                <button onClick={() -> { deleteTask(id); }}>Delete Task</button>
+            </div>
+
+            <BillingPanel permission="billing.view" plan={plan} />
+
+            {canEdit ? (<button>Edit Task</button>) : null}
+            {is_allowed("audit.view") ? (<a href="/audit">Audit Log</a>) : null}
+        </article>
+    );
+}
+```
+
+- Both `isAllowed("key")` and `is_allowed("key")` work in top component bodies, inline JSX expressions, and Java server methods, supporting OR lists (`"tasks.edit|tasks.manage"`) and role wildcards (`"*"`, `"tasks.*"`, `"billing:*"`).
+- Rendered pages inject `<meta name="lyn-permissions" content='[...]'>` (merged automatically on SPA navigation) so browser islands evaluate permissions reactively without extra round-trips.
+
+See [Admin Console (/_lyn/admin) & Granular RBAC](admin.md) for Roles, User Groups, and the `/_lyn/admin#rbac` Access Control console.

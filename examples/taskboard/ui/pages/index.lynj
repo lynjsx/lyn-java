@@ -28,8 +28,17 @@ public Map<String, Object> deleteTask(String id) {
     return mapOf("ok", ok, "id", id);
 }
 
+@Permission(value = "tasks.import", label = "Import Tasks (CSV)", group = "Tasks", enforce = false)
+public LynNode TaskAdminBadge() {
+    return (
+        <a class="btn" href="/_lyn/admin#tasks-audit">CSV Import</a>
+    );
+}
+
 public LynNode TaskBoard() {
+    TaskBoardStore.initAdminAndRbac();
     List<Map<String, Object>> tasks = live("tasks", listTasks());
+    boolean canPurge = isAllowed("tasks.purge");
     String filter = state("all");
     String dragId = state("");
     String dragOver = state("");
@@ -61,11 +70,18 @@ public LynNode TaskBoard() {
                         >{upper(f)}</button>
                     ))}
                 </div>
-                <button class="btn primary" onClick={() -> {
-                    modalZ = zIndexNext("modal");
-                    formErr = "";
-                    modalOpen = true;
-                }}>+ New Task</button>
+                <div class="tb-actions">
+                    <TaskAdminBadge permission="tasks.import" />
+                    {is_allowed("audit.view") ? (
+                        <a class="btn" href="/_lyn/admin#tasks-audit">Audit Trail</a>
+                    ) : null}
+                    <span class="tb-pill" permission="admin.access">{canPurge ? "Admin Access" : "Console"}</span>
+                    <button class="btn primary" onClick={() -> {
+                        modalZ = zIndexNext("modal");
+                        formErr = "";
+                        modalOpen = true;
+                    }}>+ New Task</button>
+                </div>
             </div>
 
             <div class="board">

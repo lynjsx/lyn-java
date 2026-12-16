@@ -1,5 +1,8 @@
 package dev.lyn.compiler;
 
+import dev.lyn.Admin;
+import dev.lyn.AdminRegistry;
+import dev.lyn.AdminRegistry.AdminMeta;
 import dev.lyn.LynErrors.CompileError;
 import dev.lyn.compiler.JsxAst.*;
 import dev.lyn.util.Java8;
@@ -29,6 +32,33 @@ public final class Analyzer {
         public RateLimitAnn(int max, int perSeconds) { this.max = max; this.perSeconds = perSeconds; }
         public int max() { return max; }
         public int perSeconds() { return perSeconds; }
+    }
+
+    public static final class PermissionAnn {
+        private final String key;
+        private final String label;
+        private final String group;
+        private final String description;
+        private final String fallback;
+        private final boolean enforce;
+
+        public PermissionAnn(String key, String label, String group, String description, String fallback, boolean enforce) {
+            String clean = key == null ? "" : key.trim();
+            if (clean.isEmpty()) throw new IllegalArgumentException("@Permission key cannot be empty");
+            this.key = clean;
+            this.label = label == null ? "" : label.trim();
+            this.group = group == null ? "" : group.trim();
+            this.description = description == null ? "" : description.trim();
+            this.fallback = fallback == null ? "" : fallback;
+            this.enforce = enforce;
+        }
+
+        public String key() { return key; }
+        public String label() { return label; }
+        public String group() { return group; }
+        public String description() { return description; }
+        public String fallback() { return fallback; }
+        public boolean enforce() { return enforce; }
     }
 
     public static final class Param {
@@ -110,6 +140,7 @@ public final class Analyzer {
         public final RouteAnn route;
         public final AuthAnn auth;
         public final RateLimitAnn rateLimit;
+        public final List<PermissionAnn> permissions;
         public final List<StateVar> stateVars = new ArrayList<>();
         public final List<ContextVar> contextVars = new ArrayList<>();
         public final List<LiveVar> liveVars = new ArrayList<>();
@@ -123,6 +154,11 @@ public final class Analyzer {
 
         public CompDef(String name, List<Param> params, String body, List<String> stmts, int line,
                        RouteAnn route, AuthAnn auth, RateLimitAnn rateLimit) {
+            this(name, params, body, stmts, line, route, auth, rateLimit, Collections.<PermissionAnn>emptyList());
+        }
+
+        public CompDef(String name, List<Param> params, String body, List<String> stmts, int line,
+                       RouteAnn route, AuthAnn auth, RateLimitAnn rateLimit, List<PermissionAnn> permissions) {
             this.name = name;
             this.params = params;
             this.body = body;
@@ -131,6 +167,7 @@ public final class Analyzer {
             this.route = route;
             this.auth = auth;
             this.rateLimit = rateLimit;
+            this.permissions = permissions != null ? new ArrayList<>(permissions) : Collections.<PermissionAnn>emptyList();
         }
     }
 
@@ -145,12 +182,21 @@ public final class Analyzer {
         public final RouteAnn route;
         public final AuthAnn auth;
         public final RateLimitAnn rateLimit;
+        public final List<PermissionAnn> permissions;
+        public final AdminMeta admin;
+        public final String docSummary;
         public boolean calledFromHandlers;
         /** Declared private/protected: callable from server code only, never registered as an RPC. */
         public boolean isPrivate;
 
         public FnDef(String returnType, String name, List<Param> params, String body, int line,
                      RouteAnn route, AuthAnn auth, RateLimitAnn rateLimit) {
+            this(returnType, name, params, body, line, route, auth, rateLimit, Collections.<PermissionAnn>emptyList(), null, "");
+        }
+
+        public FnDef(String returnType, String name, List<Param> params, String body, int line,
+                     RouteAnn route, AuthAnn auth, RateLimitAnn rateLimit,
+                     List<PermissionAnn> permissions, AdminMeta admin, String docSummary) {
             this.returnType = returnType;
             this.name = name;
             this.params = params;
@@ -159,6 +205,9 @@ public final class Analyzer {
             this.route = route;
             this.auth = auth;
             this.rateLimit = rateLimit;
+            this.permissions = permissions != null ? new ArrayList<>(permissions) : Collections.<PermissionAnn>emptyList();
+            this.admin = admin;
+            this.docSummary = docSummary == null ? "" : docSummary;
         }
     }
 
@@ -223,11 +272,17 @@ public final class Analyzer {
         RouteAnn pendingRoute = null;
         AuthAnn pendingAuth = null;
         RateLimitAnn pendingRate = null;
+        AdminMeta pendingAdmin = null;
+        List<PermissionAnn> pendingPerms = new ArrayList<>();
+        String pendingDoc = "";
 
         int pos = 0;
         int len = src.length();
         while (pos < len) {
+            int beforeSkip = pos;
             pos = skipWsAndComments(src, pos);
+            String docFound = extractLastJavadocSummary(src, beforeSkip, pos);
+            if (!docFound.isEmpty()) pendingDoc = docFound;
             if (pos >= len) break;
             int line = lineAt(src, pos);
             String rest = src.substring(pos);
@@ -236,26 +291,37 @@ public final class Analyzer {
                 int[] end = new int[1];
                 String stmt = readStatement(src, pos, end).trim();
                 imports.add(stmt);
+                pendingDoc = "";
                 pos = end[0];
                 continue;
             }
 
-            if (rest.startsWith("@Route") || rest.startsWith("@Auth") || rest.startsWith("@RateLimit")) {
+            if (rest.startsWith("@Route") || rest.startsWith("@Auth") || rest.startsWith("@RateLimit")
+                || rest.startsWith("@Permission") || rest.startsWith("@Admin")) {
                 int nameEnd = pos + 1;
                 while (nameEnd < len && Character.isJavaIdentifierPart(src.charAt(nameEnd))) nameEnd++;
                 String annName = src.substring(pos + 1, nameEnd);
-                int cur = skipWsAndComments(src, nameEnd);
-                String inner = "";
-                if (cur < len && src.charAt(cur) == '(') {
-                    int[] pEnd = new int[1];
-                    inner = readParens(src, cur, pEnd);
-                    cur = pEnd[0];
+                if (annName.equals("Route") || annName.equals("Auth") || annName.equals("RateLimit")
+                    || annName.equals("Permission") || annName.equals("Admin")) {
+                    int cur = skipWsAndComments(src, nameEnd);
+                    String inner = "";
+                    if (cur < len && src.charAt(cur) == '(') {
+                        int[] pEnd = new int[1];
+                        inner = readParens(src, cur, pEnd);
+                        cur = pEnd[0];
+                    }
+                    try {
+                        if (annName.equals("Route")) pendingRoute = parseRouteAnn(inner);
+                        else if (annName.equals("Auth")) pendingAuth = parseAuthAnn(inner);
+                        else if (annName.equals("RateLimit")) pendingRate = parseRateAnn(inner);
+                        else if (annName.equals("Permission")) pendingPerms.add(parsePermissionAnn(inner));
+                        else if (annName.equals("Admin")) pendingAdmin = parseAdminAnn(inner);
+                    } catch (IllegalArgumentException iae) {
+                        throw new CompileError(iae.getMessage(), file, line, 1);
+                    }
+                    pos = cur;
+                    continue;
                 }
-                if (annName.equals("Route")) pendingRoute = parseRouteAnn(inner);
-                else if (annName.equals("Auth")) pendingAuth = parseAuthAnn(inner);
-                else if (annName.equals("RateLimit")) pendingRate = parseRateAnn(inner);
-                pos = cur;
-                continue;
             }
 
             Matcher m = METHOD_HEAD.matcher(rest);
@@ -277,11 +343,12 @@ public final class Analyzer {
 
                     int bodyLine = lineAt(src, cur);
                     if (Character.isUpperCase(name.charAt(0))) {
-                        CompDef cd = analyzeComponent(name, params, body, line, pendingRoute, pendingAuth, pendingRate, jsx);
+                        CompDef cd = analyzeComponent(name, params, body, line, pendingRoute, pendingAuth, pendingRate, pendingPerms, jsx);
                         cd.stmtLines = statementLines(body, bodyLine);
                         components.add(cd);
                     } else {
-                        FnDef fd = new FnDef(retType, name, params, body, line, pendingRoute, pendingAuth, pendingRate);
+                        FnDef fd = new FnDef(retType, name, params, body, line, pendingRoute, pendingAuth, pendingRate,
+                            pendingPerms, pendingAdmin, pendingDoc);
                         fd.bodyLine = bodyLine;
                         fd.isPrivate = PRIVATE_HEAD.matcher(rest).find();
                         functions.add(fd);
@@ -289,6 +356,9 @@ public final class Analyzer {
                     pendingRoute = null;
                     pendingAuth = null;
                     pendingRate = null;
+                    pendingAdmin = null;
+                    pendingPerms = new ArrayList<>();
+                    pendingDoc = "";
                     pos = bEnd + 1;
                     continue;
                 }
@@ -297,6 +367,9 @@ public final class Analyzer {
             pendingRoute = null;
             pendingAuth = null;
             pendingRate = null;
+            pendingAdmin = null;
+            pendingPerms = new ArrayList<>();
+            pendingDoc = "";
             int[] end = new int[1];
             String stmt = readStatement(src, pos, end).trim();
             if (!stmt.isEmpty()) fields.add(stmt);
@@ -311,9 +384,9 @@ public final class Analyzer {
     }
 
     private CompDef analyzeComponent(String name, List<Param> params, String body, int line,
-                                     RouteAnn route, AuthAnn auth, RateLimitAnn rate, List<JsxNode> jsx) {
+                                     RouteAnn route, AuthAnn auth, RateLimitAnn rate, List<PermissionAnn> perms, List<JsxNode> jsx) {
         List<String> stmts = splitTopStatements(body);
-        CompDef cd = new CompDef(name, params, body, stmts, line, route, auth, rate);
+        CompDef cd = new CompDef(name, params, body, stmts, line, route, auth, rate, perms);
         Set<String> reactive = new HashSet<>();
 
         Pattern pVar = Pattern.compile("\\A(?:var|[A-Za-z_][A-Za-z0-9_.<>?,\\[\\]\\s]*?)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+)\\z", Pattern.DOTALL);
@@ -371,7 +444,8 @@ public final class Analyzer {
                 boolean isCb = target.contains("->");
                 cd.callSpecs.add(new CallSpec(vName, target, opts, isCb));
                 reactive.add(vName);
-            } else if (readsAny(rhs, reactive) || rhs.contains("Page.path")) {
+            } else if (readsAny(rhs, reactive) || rhs.contains("Page.path")
+                || rhs.contains("isAllowed(") || rhs.contains("is_allowed(") || rhs.contains("Permissions.allowed(")) {
                 cd.derivedVars.add(new DerivedVar(vName, rhs));
                 reactive.add(vName);
             }
@@ -485,7 +559,7 @@ public final class Analyzer {
                 path = unquote(t);
             } else if (t.startsWith("value") || t.startsWith("path")) {
                 path = unquote(t.substring(t.indexOf('=') + 1));
-            } else if (t.startsWith("methods")) {
+            } else if (t.startsWith("methods") || t.startsWith("method")) {
                 String v = t.substring(t.indexOf('=') + 1).trim();
                 if (v.startsWith("{") && v.endsWith("}")) v = v.substring(1, v.length() - 1);
                 methods = new ArrayList<>();
@@ -508,6 +582,172 @@ public final class Analyzer {
             else if (t.startsWith("per") || t.startsWith("window")) per = Integer.parseInt(t.substring(t.indexOf('=') + 1).trim());
         }
         return new RateLimitAnn(max, per);
+    }
+
+    private static PermissionAnn parsePermissionAnn(String inner) {
+        String key = "";
+        String label = "";
+        String group = "";
+        String description = "";
+        String fallback = "";
+        boolean enforce = true;
+        for (String p : splitArgs(inner)) {
+            String t = p.trim();
+            int eq = findTopLevelChar(t, '=');
+            if (eq < 0) {
+                key = unquote(t);
+            } else {
+                String k = t.substring(0, eq).trim();
+                String v = t.substring(eq + 1).trim();
+                if ("value".equals(k) || "key".equals(k)) key = unquote(v);
+                else if ("label".equals(k)) label = unquote(v);
+                else if ("group".equals(k) || "category".equals(k)) group = unquote(v);
+                else if ("description".equals(k)) description = unquote(v);
+                else if ("fallback".equals(k)) fallback = unquote(v);
+                else if ("enforce".equals(k)) enforce = !"false".equalsIgnoreCase(unquote(v));
+            }
+        }
+        return new PermissionAnn(key, label, group, description, fallback, enforce);
+    }
+
+    private static AdminMeta parseAdminAnn(String inner) {
+        String group = "General";
+        String type = Admin.ACTION;
+        String title = null;
+        String description = "";
+        String icon = "";
+        int order = 100;
+        Integer groupOrder = null;
+        String ability = null;
+        Map<String, Map<String, Object>> fields = new LinkedHashMap<>();
+        List<String> columns = new ArrayList<>();
+        String confirm = null;
+        boolean danger = false;
+        Boolean autoLoad = null;
+        String submitLabel = null;
+        boolean hidden = false;
+
+        for (String p : splitArgs(inner)) {
+            String t = p.trim();
+            int eq = findTopLevelChar(t, '=');
+            if (eq < 0) continue;
+            String k = t.substring(0, eq).trim();
+            String v = t.substring(eq + 1).trim();
+            if ("group".equals(k)) group = unquote(v);
+            else if ("type".equals(k)) type = resolveAdminTypeExpr(v);
+            else if ("title".equals(k)) title = unquote(v);
+            else if ("description".equals(k)) description = unquote(v);
+            else if ("icon".equals(k)) icon = unquote(v);
+            else if ("order".equals(k)) order = Integer.parseInt(unquote(v));
+            else if ("groupOrder".equals(k)) groupOrder = Integer.valueOf(Integer.parseInt(unquote(v)));
+            else if ("ability".equals(k)) ability = unquote(v);
+            else if ("confirm".equals(k)) confirm = unquote(v);
+            else if ("danger".equals(k)) danger = "true".equalsIgnoreCase(unquote(v));
+            else if ("hidden".equals(k)) hidden = "true".equalsIgnoreCase(unquote(v));
+            else if ("submitLabel".equals(k)) submitLabel = unquote(v);
+            else if ("autoLoad".equals(k)) {
+                String uv = unquote(v);
+                if ("true".equalsIgnoreCase(uv)) autoLoad = Boolean.TRUE;
+                else if ("false".equalsIgnoreCase(uv)) autoLoad = Boolean.FALSE;
+            } else if ("columns".equals(k)) {
+                String body = v.startsWith("{") && v.endsWith("}") ? v.substring(1, v.length() - 1) : v;
+                for (String c : splitArgs(body)) {
+                    String uc = unquote(c).trim();
+                    if (!uc.isEmpty()) columns.add(uc);
+                }
+            } else if ("fields".equals(k)) {
+                String body = v.startsWith("{") && v.endsWith("}") ? v.substring(1, v.length() - 1) : v;
+                for (String item : splitArgs(body)) {
+                    parseAdminFieldSpec(item.trim(), fields);
+                }
+            }
+        }
+        return new AdminMeta(group, type, title, description, icon, order, groupOrder, ability,
+            fields, columns, confirm, danger, autoLoad, submitLabel, hidden);
+    }
+
+    private static String resolveAdminTypeExpr(String raw) {
+        String t = raw.trim();
+        if (t.startsWith("\"") || t.startsWith("'")) return unquote(t);
+        int dot = t.lastIndexOf('.');
+        String constName = dot >= 0 ? t.substring(dot + 1).trim() : t;
+        if ("TABLE".equals(constName)) return Admin.TABLE;
+        if ("STATS".equals(constName)) return Admin.STATS;
+        if ("FORM".equals(constName)) return Admin.FORM;
+        if ("ACTION".equals(constName)) return Admin.ACTION;
+        if ("LOG".equals(constName)) return Admin.LOG;
+        if ("DETAIL".equals(constName)) return Admin.DETAIL;
+        if ("CHART".equals(constName)) return Admin.CHART;
+        if ("IMPORT".equals(constName)) return Admin.IMPORT;
+        if ("CUSTOM".equals(constName)) return Admin.CUSTOM;
+        return unquote(t);
+    }
+
+    private static void parseAdminFieldSpec(String item, Map<String, Map<String, Object>> out) {
+        int open = item.indexOf('(');
+        if (open < 0) return;
+        int[] end = new int[1];
+        String inner = readParens(item, open, end);
+        String name = null;
+        Map<String, Object> spec = new LinkedHashMap<>();
+        for (String arg : splitArgs(inner)) {
+            int eq = findTopLevelChar(arg, '=');
+            if (eq < 0) continue;
+            String k = arg.substring(0, eq).trim();
+            String v = arg.substring(eq + 1).trim();
+            if ("name".equals(k)) name = unquote(v);
+            else if ("type".equals(k)) spec.put("type", unquote(v));
+            else if ("label".equals(k)) spec.put("label", unquote(v));
+            else if ("placeholder".equals(k)) spec.put("placeholder", unquote(v));
+            else if ("help".equals(k)) spec.put("help", unquote(v));
+            else if ("defaultValue".equals(k) || "default".equals(k)) {
+                String uv = unquote(v);
+                if ("true".equals(v)) spec.put("default", Boolean.TRUE);
+                else if ("false".equals(v)) spec.put("default", Boolean.FALSE);
+                else spec.put("default", uv);
+            } else if ("required".equals(k)) {
+                String uv = unquote(v);
+                if ("true".equalsIgnoreCase(uv)) spec.put("required", Boolean.TRUE);
+                else if ("false".equalsIgnoreCase(uv)) spec.put("required", Boolean.FALSE);
+            } else if ("min".equals(k)) spec.put("min", unquote(v));
+            else if ("max".equals(k)) spec.put("max", unquote(v));
+            else if ("step".equals(k)) spec.put("step", unquote(v));
+            else if ("rows".equals(k)) {
+                try { spec.put("rows", Integer.parseInt(unquote(v))); } catch (NumberFormatException ignored) {}
+            } else if ("options".equals(k)) {
+                String body = v.startsWith("{") && v.endsWith("}") ? v.substring(1, v.length() - 1) : v;
+                List<Map<String, Object>> opts = new ArrayList<>();
+                for (String o : splitArgs(body)) {
+                    String uo = unquote(o);
+                    int eqPos = uo.indexOf('=');
+                    if (eqPos > 0) {
+                        opts.add(Java8.linkedMap("value", uo.substring(0, eqPos), "label", uo.substring(eqPos + 1)));
+                    } else {
+                        opts.add(Java8.linkedMap("value", uo, "label", uo));
+                    }
+                }
+                spec.put("options", opts);
+            }
+        }
+        if (name != null && !name.isEmpty()) {
+            out.put(name, spec);
+        }
+    }
+
+    private static String extractLastJavadocSummary(String src, int from, int to) {
+        if (to <= from) return "";
+        String chunk = src.substring(from, to);
+        int start = chunk.lastIndexOf("/**");
+        if (start < 0) return "";
+        int end = chunk.indexOf("*/", start + 3);
+        if (end < 0) return "";
+        String body = chunk.substring(start + 3, end);
+        for (String line : body.split("\\r?\\n")) {
+            String clean = line.replaceAll("^[\\s*]+", "").trim();
+            if (clean.isEmpty() || clean.startsWith("@")) continue;
+            return clean;
+        }
+        return "";
     }
 
     private static List<Param> parseParams(String raw) {

@@ -1,11 +1,13 @@
 package dev.lyn;
 
+import dev.lyn.AdminRegistry.AdminMeta;
 import dev.lyn.LynErrors.CompileError;
 import dev.lyn.LynErrors.HttpError;
 import dev.lyn.compiler.Analyzer.*;
 import dev.lyn.compiler.FileCompiler;
 import dev.lyn.compiler.FileCompiler.CompiledFile;
 import dev.lyn.compiler.JsEmitter.CompMeta;
+import dev.lyn.json.LynJson;
 import dev.lyn.runtime.*;
 import dev.lyn.util.Java8;
 
@@ -40,12 +42,21 @@ public final class LynProject {
         private final int line;
         private final RouteAnn route;
         private final AuthAnn auth;
+        private final List<PermissionAnn> permissions;
         private final List<Param> params;
 
         public CompEntry(String name, Object instance, Method method, String js, CompMeta meta,
                          String file, int line, RouteAnn route, AuthAnn auth, List<Param> params) {
+            this(name, instance, method, js, meta, file, line, route, auth, Collections.<PermissionAnn>emptyList(), params);
+        }
+
+        public CompEntry(String name, Object instance, Method method, String js, CompMeta meta,
+                         String file, int line, RouteAnn route, AuthAnn auth,
+                         List<PermissionAnn> permissions, List<Param> params) {
             this.name = name; this.instance = instance; this.method = method; this.js = js; this.meta = meta;
-            this.file = file; this.line = line; this.route = route; this.auth = auth; this.params = params;
+            this.file = file; this.line = line; this.route = route; this.auth = auth;
+            this.permissions = permissions != null ? new ArrayList<>(permissions) : Collections.<PermissionAnn>emptyList();
+            this.params = params;
         }
         public String name() { return name; }
         public Object instance() { return instance; }
@@ -56,6 +67,7 @@ public final class LynProject {
         public int line() { return line; }
         public RouteAnn route() { return route; }
         public AuthAnn auth() { return auth; }
+        public List<PermissionAnn> permissions() { return permissions; }
         public List<Param> params() { return params; }
     }
 
@@ -93,15 +105,30 @@ public final class LynProject {
         private final List<Param> fnParams;
         private final AuthAnn auth;
         private final RateLimitAnn rateLimit;
+        private final List<PermissionAnn> permissions;
+        private final AdminMeta admin;
+        private final String docSummary;
         private final String file;
         private final int line;
 
         public EndpointRoute(String pattern, Pattern regex, List<String> paramNames, List<String> methods,
                              String name, Object instance, Method method, List<Param> fnParams,
                              AuthAnn auth, RateLimitAnn rateLimit, String file, int line) {
+            this(pattern, regex, paramNames, methods, name, instance, method, fnParams, auth, rateLimit,
+                Collections.<PermissionAnn>emptyList(), null, "", file, line);
+        }
+
+        public EndpointRoute(String pattern, Pattern regex, List<String> paramNames, List<String> methods,
+                             String name, Object instance, Method method, List<Param> fnParams,
+                             AuthAnn auth, RateLimitAnn rateLimit, List<PermissionAnn> permissions,
+                             AdminMeta admin, String docSummary, String file, int line) {
             this.pattern = pattern; this.regex = regex; this.paramNames = paramNames; this.methods = methods;
             this.name = name; this.instance = instance; this.method = method; this.fnParams = fnParams;
-            this.auth = auth; this.rateLimit = rateLimit; this.file = file; this.line = line;
+            this.auth = auth; this.rateLimit = rateLimit;
+            this.permissions = permissions != null ? new ArrayList<>(permissions) : Collections.<PermissionAnn>emptyList();
+            this.admin = admin;
+            this.docSummary = docSummary == null ? "" : docSummary;
+            this.file = file; this.line = line;
         }
         public String pattern() { return pattern; }
         public Pattern regex() { return regex; }
@@ -113,6 +140,45 @@ public final class LynProject {
         public List<Param> fnParams() { return fnParams; }
         public AuthAnn auth() { return auth; }
         public RateLimitAnn rateLimit() { return rateLimit; }
+        public List<PermissionAnn> permissions() { return permissions; }
+        public AdminMeta admin() { return admin; }
+        public String docSummary() { return docSummary; }
+        public String file() { return file; }
+        public int line() { return line; }
+    }
+
+    /** Admin-only .lynj function annotated with @Admin (no @Route, never exposed on public /_lyn/rpc). */
+    public static final class AdminFnEntry {
+        private final String name;
+        private final Object instance;
+        private final Method method;
+        private final List<Param> params;
+        private final AuthAnn auth;
+        private final RateLimitAnn rateLimit;
+        private final List<PermissionAnn> permissions;
+        private final AdminMeta admin;
+        private final String docSummary;
+        private final String file;
+        private final int line;
+
+        public AdminFnEntry(String name, Object instance, Method method, List<Param> params,
+                            AuthAnn auth, RateLimitAnn rateLimit, List<PermissionAnn> permissions,
+                            AdminMeta admin, String docSummary, String file, int line) {
+            this.name = name; this.instance = instance; this.method = method; this.params = params;
+            this.auth = auth; this.rateLimit = rateLimit;
+            this.permissions = permissions != null ? new ArrayList<>(permissions) : Collections.<PermissionAnn>emptyList();
+            this.admin = admin; this.docSummary = docSummary == null ? "" : docSummary;
+            this.file = file; this.line = line;
+        }
+        public String name() { return name; }
+        public Object instance() { return instance; }
+        public Method method() { return method; }
+        public List<Param> params() { return params; }
+        public AuthAnn auth() { return auth; }
+        public RateLimitAnn rateLimit() { return rateLimit; }
+        public List<PermissionAnn> permissions() { return permissions; }
+        public AdminMeta admin() { return admin; }
+        public String docSummary() { return docSummary; }
         public String file() { return file; }
         public int line() { return line; }
     }
@@ -183,6 +249,7 @@ public final class LynProject {
     private final Map<String, CompEntry> components = new LinkedHashMap<>();
     private final List<PageRoute> pageRoutes = new ArrayList<>();
     private final List<EndpointRoute> endpoints = new ArrayList<>();
+    private final List<AdminFnEntry> adminOnlyFunctions = new ArrayList<>();
     private volatile PageRoute notFoundRoute;
     private volatile String versionHash = "";
     private volatile URLClassLoader currentLoader;
@@ -221,6 +288,17 @@ public final class LynProject {
         if (proj == null) throw new IllegalStateException("No active LynProject while rendering <" + name + ">");
         CompEntry entry = proj.components.get(name);
         if (entry == null) throw new HttpError("Unknown component <" + name + ">", 500);
+        if (entry.permissions() != null && !entry.permissions().isEmpty()) {
+            for (PermissionAnn p : entry.permissions()) {
+                if (p.enforce() && !Permissions.allowed(p.key())) {
+                    String fb = p.fallback();
+                    if (fb != null && !fb.isEmpty() && proj.components.containsKey(fb) && !fb.equals(name)) {
+                        return renderActiveComponent(fb, props);
+                    }
+                    return new LynNode(fb);
+                }
+            }
+        }
         try {
             return (LynNode) entry.method().invoke(entry.instance(), props != null ? props : Collections.emptyMap());
         } catch (InvocationTargetException ite) {
@@ -237,6 +315,7 @@ public final class LynProject {
     public Map<String, CompEntry> components() { return components; }
     public List<PageRoute> pageRoutes() { return pageRoutes; }
     public List<EndpointRoute> endpoints() { return endpoints; }
+    public List<AdminFnEntry> adminOnlyFunctions() { return adminOnlyFunctions; }
     public Map<Path, CompiledFile> compiledFiles() { return compiledFiles; }
     public String versionHash() { return versionHash; }
 
@@ -284,6 +363,7 @@ public final class LynProject {
         components.clear();
         pageRoutes.clear();
         endpoints.clear();
+        adminOnlyFunctions.clear();
         notFoundRoute = null;
         serverReg = new ServerRegistry();
 
@@ -355,7 +435,7 @@ public final class LynProject {
                         Method m = clazz.getMethod(cd.name, Map.class);
                         components.put(cd.name, new CompEntry(
                             cd.name, instance, m, cf.jsComponents().getOrDefault(cd.name, ""),
-                            cf.meta().get(cd.name), path.toString(), cd.line, cd.route, cd.auth, cd.params
+                            cf.meta().get(cd.name), path.toString(), cd.line, cd.route, cd.auth, cd.permissions, cd.params
                         ));
                         if (cd.route != null) {
                             CompiledPattern pat = compilePattern(cd.route.path());
@@ -372,13 +452,24 @@ public final class LynProject {
                             CompiledPattern pat = compilePattern(fn.route.path());
                             endpoints.add(new EndpointRoute(
                                 fn.route.path(), pat.regex, pat.names, fn.route.methods(),
-                                fn.name, instance, m, fn.params, fn.auth, fn.rateLimit, path.toString(), fn.line
+                                fn.name, instance, m, fn.params, fn.auth, fn.rateLimit,
+                                fn.permissions, fn.admin, fn.docSummary, path.toString(), fn.line
                             ));
+                        }
+                        // Admin-only @Admin function with no @Route and no browser JSX callers:
+                        // keep exclusively on /_lyn/admin/api/invoke (NEVER exposed on public /_lyn/rpc!)
+                        if (fn.admin != null && fn.route == null && (!fn.calledFromHandlers || fn.isPrivate)) {
+                            adminOnlyFunctions.add(new AdminFnEntry(
+                                fn.name, instance, m, fn.params, fn.auth, fn.rateLimit,
+                                fn.permissions, fn.admin, fn.docSummary, path.toString(), fn.line
+                            ));
+                            continue;
                         }
                         // private/protected helpers stay server-only: never reachable through /_lyn/rpc
                         if (fn.isPrivate) continue;
                         serverReg.register(new ServerRegistry.Entry(
-                            fn.name, instance, m, path.toString(), fn.line, fn.params, fn.auth, fn.rateLimit
+                            fn.name, instance, m, path.toString(), fn.line, fn.params, fn.auth, fn.rateLimit,
+                            fn.permissions, fn.admin, fn.docSummary
                         ));
                     }
                 }
@@ -453,7 +544,7 @@ public final class LynProject {
         return msg + " Define it as `public LynNode " + name + "(...)` in a .lynj file under ui/, or check the spelling.";
     }
 
-    private String displayPath(Path p) {
+    public String displayPath(Path p) {
         Path abs = p.toAbsolutePath().normalize();
         return (abs.startsWith(config.root) ? config.root.relativize(abs) : abs).toString().replace('\\', '/');
     }
@@ -666,6 +757,12 @@ public final class LynProject {
         if (spa) metas.add("<meta name=\"lyn-navigation\" content=\"spa\">");
         metas.add("<meta name=\"lyn-rpc\" content=\"" + escHtml(config.rpcPath) + "\">");
         if (!layouts.isEmpty()) metas.add("<meta name=\"lyn-layouts\" content=\"" + escHtml(String.join(",", layouts)) + "\">");
+        if (Permissions.isActive() || ctx.user() != null) {
+            List<String> effPerms = Permissions.effectivePermissions(ctx.user());
+            if (Permissions.isActive() || !effPerms.isEmpty()) {
+                metas.add("<meta name=\"lyn-permissions\" content=\"" + escHtml(LynJson.stringify(effPerms)) + "\">");
+            }
+        }
         metas.addAll(snap.head);
         String metaHtml = String.join("\n    ", metas);
         String scripts = runtimeScriptsForCtx(ctx, null, null);
@@ -751,6 +848,9 @@ public final class LynProject {
                 rx.add("(.+)");
             } else if (seg.startsWith(":")) {
                 names.add(seg.substring(1));
+                rx.add("([^/]+)");
+            } else if (seg.startsWith("{") && seg.endsWith("}") && seg.length() > 2) {
+                names.add(seg.substring(1, seg.length() - 1));
                 rx.add("([^/]+)");
             } else {
                 rx.add(Pattern.quote(seg));

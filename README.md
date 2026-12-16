@@ -51,10 +51,11 @@ public LynNode TaskList() {
   - `LynSchedule` (5-field cron runner)
   - `LynStorage` (`LocalDisk` + pure-Java AWS SigV4 `S3Disk` for S3 / R2 / MinIO)
   - `LynMail` (`ArrayDriver`, `LogDriver`, pure-Java TCP `SmtpDriver`)
-  - `LynAuth` (JCA `PBKDF2WithHmacSHA256`, HMAC-SHA256 signed sessions, constant-time CSRF, OAuth 2.0 PKCE `S256`)
+  - `LynAuth` (JCA `PBKDF2WithHmacSHA256`, HMAC-SHA256 signed sessions, constant-time CSRF, OAuth 2.0 PKCE `S256`, `LynAuth.can(...)` delegation to `Permissions`)
+  - `AdminPanel`, `Admin`, `Permissions` (built-in `/_lyn/admin` Application Admin Console with 9 typed renderers, CSV Import/Export, Login + Localhost Admin Picker, SVG-only icons, fixed 9-guide Docs dock, Access Control tab, and granular RBAC Permission Objects)
   - `LynEvents` (synchronous domain event bus)
   - `LynService` (HMAC-SHA256 signed microservices RPC mesh + `lynj serve --split`)
-- **Built-in Tooling**: `lynj` CLI, unified **Lyn Studio (`/_lyn/studio`)**, built-in **LSP 3.17** (`lynj lsp`), and fluent **`LynAppTester`**.
+- **Built-in Tooling**: `lynj` CLI, unified **Lyn Studio (`/_lyn/studio`)** with topbar `Admin` link, **Lyn Admin (`/_lyn/admin`)**, built-in **LSP 3.17** (`lynj lsp`), and fluent **`LynAppTester`**.
 
 ## Quick Start
 
@@ -69,9 +70,23 @@ public LynNode TaskList() {
 ./bin/lynj serve examples/taskboard --port 8084
 ```
 
-Open `http://127.0.0.1:8084/` for the app and `http://127.0.0.1:8084/_lyn/studio` for **Lyn Studio**.
+Open `http://127.0.0.1:8084/` for the app, `http://127.0.0.1:8084/_lyn/studio` for **Lyn Studio**, and `http://127.0.0.1:8084/_lyn/admin` for **Lyn Admin**.
+
+## Application Admin Console (`/_lyn/admin`) & Granular RBAC
+
+Lyn Java ships a zero-dependency **Application Admin Console** at `/_lyn/admin` designed for both development and production, paired with a **Granular RBAC & Permission Objects** engine (`dev.lyn.Permission`, `dev.lyn.Permissions`):
+
+- **9 typed renderers**: `Admin.TABLE`, `Admin.STATS`, `Admin.CHART`, `Admin.LOG`, `Admin.DETAIL`, `Admin.FORM`, `Admin.ACTION`, `Admin.IMPORT`, and `Admin.CUSTOM` — auto-discovered by convention or configured with `@Admin` and `AdminRegistry.register(...)`.
+- **CSV Import & Export**: drag-and-drop CSV upload, Paste CSV live RFC-4180 preview, Download Template CSV, and paired Export/Import CSV toolbars.
+- **Built-in Login & Localhost Admin Picker**: rate-limited login (`/_lyn/admin/login`), HMAC-SHA256 `HttpOnly` sessions, fail-closed production enforcement, and one-click localhost dev quick sign-in for admin-role accounts.
+- **SVG-only UI & Built-in Docs**: crisp SVG-only icons (zero emojis), a fixed bottom 9-guide `Documentation` dock on every tab, and contextual `Tab Docs` panels.
+- **Access Control tab & Permission Objects**: declare permissions directly in `.lynj` JSX (`<div permission="tasks.delete">`, `<BillingPanel permission="billing.view" />`), via repeatable `@Permission(...)`, or with `isAllowed("key")` / `is_allowed("key")`, then manage **Roles** and **User Groups** in `/_lyn/admin#rbac`.
+
+See the full [Admin Console (`/_lyn/admin`) & Granular RBAC](docs/admin.md) guide.
 
 ## Documentation
+
+For AI coding assistants and LLMs, see [llms.txt](llms.txt).
 
 | Guide | Topic |
 |---|---|
@@ -88,7 +103,8 @@ Open `http://127.0.0.1:8084/` for the app and `http://127.0.0.1:8084/_lyn/studio
 | [Caching](docs/cache.md) | `MemoryStore`, `FileStore`, pure-Java TCP `RedisStore` |
 | [Uploads & Storage](docs/uploads-and-storage.md) | `UploadedFile`, `LocalDisk`, pure-Java AWS SigV4 `S3Disk` |
 | [Mail](docs/mail.md) | `ArrayDriver`, `LogDriver`, TCP `SmtpDriver`, `.lynj` HTML emails |
-| [Auth & Middleware](docs/auth-and-middleware.md) | PBKDF2, HMAC sessions, CSRF, OAuth 2.0 PKCE, `app.use(...)` |
+| [Auth & Middleware](docs/auth-and-middleware.md) | PBKDF2, HMAC sessions, CSRF, OAuth 2.0 PKCE, `app.use(...)`, `LynAuth.can(...)` & RBAC |
+| [Admin Console (/_lyn/admin) & Granular RBAC](docs/admin.md) | `/_lyn/admin` console, 9 typed renderers, CSV import/export, Permission Objects, Roles & User Groups |
 | [Realtime Live Hub](docs/live.md) | `live()`, `liveNotify()`, SSE + ETag 304, channel allowlists |
 | [Queue & Schedule](docs/queue-and-schedule.md) | Durable `LynQueue`, live job progress UI, 5-field `LynSchedule` |
 | [Microservices](docs/microservices.md) | `LynService` HMAC-SHA256 RPC mesh & `--split` |

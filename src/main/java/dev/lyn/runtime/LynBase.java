@@ -102,7 +102,8 @@ public abstract class LynBase {
 
     protected static String _renderAttr(String name, Object val) {
         // key identifies list items to the browser's diff (runtime/blocks.js), which never writes it to the DOM either
-        if (val == null || "html".equals(name) || "key".equals(name)) return "";
+        // permission is a framework RBAC visibility guard and must never leak into rendered DOM HTML
+        if (val == null || "html".equals(name) || "key".equals(name) || "permission".equals(name)) return "";
         String attr = "className".equals(name) ? "class" : ("htmlFor".equals(name) ? "for" : name);
         if (attr == null || !ATTR_NAME.matcher(attr).matches()) return "";
         String lowerName = attr.toLowerCase(Locale.ROOT);
@@ -457,6 +458,24 @@ public abstract class LynBase {
     protected static String dispatchJob(String name, Map<String, Object> payload) { return LynQueue.dispatch(name, payload); }
     protected static Map<String, Object> jobProgress(String id) { return LynQueue.progress(id); }
     protected static void emitEvent(String name, Map<String, Object> payload) { LynEvents.emit(name, payload); }
+
+    // --- Granular RBAC Permission Helpers (available in every .lynj component, JSX flow & server function) ---
+
+    protected static boolean isAllowed(String permission) {
+        return dev.lyn.Permissions.allowed(permission);
+    }
+
+    protected static boolean isAllowed(String permission, Object user) {
+        return dev.lyn.Permissions.allowed(permission, user);
+    }
+
+    protected static boolean is_allowed(String permission) {
+        return dev.lyn.Permissions.allowed(permission);
+    }
+
+    protected static boolean is_allowed(String permission, Object user) {
+        return dev.lyn.Permissions.allowed(permission, user);
+    }
 
     protected static Map<String, Object> validate(Map<String, Object> data, Map<String, String> rules) {
         Map<String, Object> errors = new LinkedHashMap<>();

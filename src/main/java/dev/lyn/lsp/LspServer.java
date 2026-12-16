@@ -33,7 +33,11 @@ public final class LspServer {
         comp("Page.redirect", 2, "Page.redirect(url)", "Redirect page render to another URL."),
         comp("@Route", 14, "@Route(\"/path\")", "Register an explicit page or HTTP endpoint route."),
         comp("@Auth", 14, "@Auth", "Require an authenticated session (optional role=\"...\")."),
-        comp("@RateLimit", 14, "@RateLimit(max = 60, per = 60)", "Throttle requests per remote address.")
+        comp("@RateLimit", 14, "@RateLimit(max = 60, per = 60)", "Throttle requests per remote address."),
+        comp("@Permission", 14, "@Permission(value = \"tasks.edit\", label = \"Edit Tasks\")", "Declare a granular RBAC Permission Object on a component, endpoint, or RPC."),
+        comp("@Admin", 14, "@Admin(group = \"Users\", type = Admin.TABLE, title = \"All Users\")", "Register an endpoint or server method in the /_lyn/admin Application Admin Console."),
+        comp("isAllowed", 3, "isAllowed(\"permission.key\")", "Check whether the active user holds the specified Permission Object (supports OR `a|b` and wildcards)."),
+        comp("is_allowed", 3, "is_allowed(\"permission.key\")", "Snake-case alias for isAllowed(\"permission.key\") synced to browser islands.")
     );
 
     private static final Map<String, String> HOVER_DOCS = Java8.stringMap(
@@ -45,7 +49,11 @@ public final class LspServer {
         "zIndexNext", "`zIndexNext(layer)` — Allocates the next z-index value on `layer` (`modal`, `popover`, `toast`, `overlay`).",
         "Page", "`Page.title(...)`, `Page.meta(...)`, `Page.status(...)`, `Page.redirect(...)` — Reactive page head & HTTP response controls.",
         "validate", "`validate(data, rules)` — Validates fields (`required`, `min:N`, `max:N`, `email`, `in:a,b`) and throws HTTP 422 on failure.",
-        "jobProgress", "`jobProgress(jobId)` — Returns live `{id, status, percent, message, attempts}` for a `LynQueue` job."
+        "jobProgress", "`jobProgress(jobId)` — Returns live `{id, status, percent, message, attempts}` for a `LynQueue` job.",
+        "isAllowed", "`isAllowed(\"key\")` — Checks whether the active user has the granular RBAC Permission Object (supports `a|b` and wildcards `*`, `tasks.*`). Hydrated into browser islands via `<meta name=\"lyn-permissions\">`.",
+        "is_allowed", "`is_allowed(\"key\")` — Alias for `isAllowed(\"key\")` in `.lynj` components and Java server methods.",
+        "Permission", "`@Permission(value = \"key\", label = \"...\", group = \"...\", fallback = \"...\")` — Repeatable annotation guarding a component, endpoint, or RPC with a granular Permission Object.",
+        "Admin", "`@Admin(group = \"...\", type = Admin.TABLE, title = \"...\")` — Registers a `.lynj` endpoint or server method in `/_lyn/admin`."
     );
 
     private static Map<String, Object> comp(String label, int kind, String detail, String doc) {

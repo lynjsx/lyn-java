@@ -20,12 +20,25 @@ The tabs:
 5. **Profiler**: View recent HTTP/RPC request durations (ms) and clear logs.
 6. **Diagnostics**: View exact emitted JS byte size, tree-shaken runtime modules, and `__pe.jv` helpers per `.lynj` file.
 
+The Studio topbar also includes an **Admin** link that jumps straight to `/_lyn/admin` (the Application Admin Console).
+
+## Application Admin Console (`/_lyn/admin`)
+
+While Lyn Studio (`/_lyn/studio`) is a loopback-only development diagnostics tool, **Lyn Admin (`/_lyn/admin`)** is a built-in application admin portal designed for **both development and production** (fail-closed in production: calling `app.admin()` without `ability`, `guard`, `authenticate`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` throws `IllegalStateException`).
+
+- **Discovery & 9 Typed Renderers**: Auto-discovers admin endpoints/RPCs by convention or explicit `@Admin` / `AdminRegistry.register(...)` declarations and renders `Admin.TABLE`, `Admin.STATS`, `Admin.CHART`, `Admin.LOG`, `Admin.DETAIL`, `Admin.FORM`, `Admin.ACTION`, `Admin.IMPORT`, and `Admin.CUSTOM` panels.
+- **CSV Import & Export**: Paired table CSV exports with drag-and-drop CSV uploads, Paste CSV RFC-4180 previews, and downloadable CSV templates.
+- **Auth & Localhost Dev Picker**: Built-in rate-limited login (`/_lyn/admin/login`), HMAC-SHA256 `HttpOnly` session cookies, and a development-only localhost quick admin sign-in picker for admin-role accounts.
+- **Access Control & Built-in Docs**: Manage Granular RBAC Roles, User Groups, and discovered `.lynj` Permission Objects in the **Access Control** tab (`/_lyn/admin#rbac`), complete with SVG-only icons, a fixed bottom 9-guide `Documentation` dock on every tab, and contextual `Tab Docs` panels.
+
+See [Admin Console (/_lyn/admin) & Granular RBAC](admin.md) for the full configuration and RBAC guide.
+
 ## Built-in LSP 3.17 Server (`lynj lsp`)
 
 Point VS Code, Neovim, Helix, IntelliJ LSP4IJ, or Emacs `eglot` at `./bin/lynj lsp` for:
 - Real-time `.lynj` JSX & Java compiler diagnostics (`textDocument/publishDiagnostics`)
 - Document outline symbols for Components, `@Route` endpoints, and server functions (`textDocument/documentSymbol`)
-- Autocompletion for `state`, `call`, `live`, `context`, `navigate`, `zIndexNext`, `Page.*`, `validate`, `@Route`, `@Auth`, `@RateLimit`
+- Autocompletion for `state`, `call`, `live`, `context`, `navigate`, `zIndexNext`, `Page.*`, `validate`, `@Route`, `@Auth`, `@Admin`, `isAllowed`, `is_allowed`, `@RateLimit`
 - Markdown hover documentation (`textDocument/hover`)
 
 ## Errors Point at `.lynj` Lines

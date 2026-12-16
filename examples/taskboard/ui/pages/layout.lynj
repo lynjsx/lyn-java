@@ -16,6 +16,7 @@ public LynNode Layout(Map<String, Object> props) {
                 <nav class="tb-links">
                     <a href="/">Board</a>
                     <a href="/about">About (0 B JS)</a>
+                    <a href="/_lyn/admin" target="_blank">Admin</a>
                     <a href="/_lyn/studio" target="_blank">Studio</a>
                 </nav>
             </header>

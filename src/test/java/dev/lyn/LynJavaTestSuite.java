@@ -61,6 +61,12 @@ public final class LynJavaTestSuite {
         test("Build dirs: no lynj-build-* leaks (rebuild, failed build, close, exit, kill -9 sweep) & javac -g", LynJavaTestSuite::testBuildDirsAndDebugInfo);
         test("UI components: DataTable, VirtualList, CrudPanel, Pagination (ui:add/export/install, SSR, helper parity, Node E2E)", LynJavaTestSuite::testUiComponents);
         test("Beginner guards: unknown <Component> at build, new ArrayList/HashMap in handlers, validation messages & fieldErrors (Node E2E)", LynJavaTestSuite::testBeginnerGuards);
+        test("Admin Console (/_lyn/admin): discovery, 9 renderers, CSV import, login/dev-login, CSRF/Host/prod fail-closed, Studio link, zero emojis", () -> {
+            assertions += AdminPanelTest.runAll();
+        });
+        test("Granular RBAC & Permission Objects: wildcards, OR, in-memory + SQLite CRUD, SSR/JS 4 forms, Node runtime, discovery & /api/rbac* live SSR", () -> {
+            assertions += PermissionsRbacTest.runAll();
+        });
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }

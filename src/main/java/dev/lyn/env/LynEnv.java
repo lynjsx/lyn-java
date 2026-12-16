@@ -71,6 +71,16 @@ public final class LynEnv {
         return v;
     }
 
+    public static void set(String key, String value) {
+        if (key == null || key.trim().isEmpty()) return;
+        if (value == null) OVERRIDES.remove(key);
+        else OVERRIDES.put(key, value);
+    }
+
+    public static void unset(String key) {
+        if (key != null) OVERRIDES.remove(key);
+    }
+
     public static Map<String, String> allLoaded() { return new LinkedHashMap<>(OVERRIDES); }
     public static void clear() { OVERRIDES.clear(); }
 }

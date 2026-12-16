@@ -3,7 +3,8 @@
  "helpers": {
   "isMap": "function isMap(r){return null!==r&&\"object\"==typeof r&&!Array.isArray(r)}",
   "toStr": "function toStr(n){return null==n?\"\":String(n)}",
-  "toNum": "function toNum(u){const N=Number(u);return Number.isNaN(N)?0:N}"
+  "toNum": "function toNum(u){const N=Number(u);return Number.isNaN(N)?0:N}",
+  "lynPermissions": "function lynPermissions(){if(Array.isArray(global.__lyn_permissions))return global.__lyn_permissions;if(global.document&&\"function\"==typeof global.document.querySelector){const r=global.document.querySelector('meta[name=\"lyn-permissions\"]');if(r)try{const e=JSON.parse(r.getAttribute(\"content\")||\"[]\");if(Array.isArray(e))return e}catch(r){}}return[]}"
  },
  "functions": {
   "truthy": "truthy:l=>!1!==l&&null!=l&&\"\"!==l&&0!==l",
@@ -46,12 +47,15 @@
   "without": "without:(r,a)=>Array.isArray(r)?r.filter(r=>!jv.eq(r,a)):[]",
   "zIndex": "zIndex:(o,t)=>(({base:0,dropdown:1e3,sticky:1100,overlay:1200,modal:1300,popover:1400,toast:1500,tooltip:1600}[toStr(o||\"base\")]??0)+toNum(t))",
   "zIndexNext": "zIndexNext(l){const o=global.__lynZ||(global.__lynZ={}),n=toStr(l||\"modal\"),t=(void 0!==o[n]?o[n]:jv.zIndex(n,0))+1;return o[n]=t,t}",
-  "zIndexRelease": "zIndexRelease(l,a){const n=global.__lynZ||(global.__lynZ={}),e=toStr(l||\"modal\");return n[e]===a&&(n[e]=Math.max(jv.zIndex(e,0),a-1)),null}"
+  "zIndexRelease": "zIndexRelease(l,a){const n=global.__lynZ||(global.__lynZ={}),e=toStr(l||\"modal\");return n[e]===a&&(n[e]=Math.max(jv.zIndex(e,0),a-1)),null}",
+  "is_allowed": "is_allowed(t){const r=toStr(t).trim().toLowerCase();if(!r)return!1;const e=r.split(/[|,]+/).map(t=>t.trim()).filter(Boolean);if(!e.length)return!1;const i=lynPermissions();for(let t=0;t<e.length;t++){const r=e[t];for(let t=0;t<i.length;t++){const e=toStr(i[t]).trim().toLowerCase();if(e){if(\"*\"===e||e===r)return!0;if(e.endsWith(\".*\")&&r.startsWith(e.slice(0,-1)))return!0;if(e.endsWith(\":*\")&&r.startsWith(e.slice(0,-1)))return!0}}}return!1}",
+  "isAllowed": "isAllowed:l=>jv.is_allowed(l)"
  },
  "needs": {
   "isMap": [],
   "toStr": [],
   "toNum": [],
+  "lynPermissions": [],
   "truthy": [],
   "str": [
    "toStr"
@@ -168,6 +172,13 @@
   "zIndexRelease": [
    "zIndex",
    "toStr"
+  ],
+  "is_allowed": [
+   "toStr",
+   "lynPermissions"
+  ],
+  "isAllowed": [
+   "is_allowed"
   ]
  }
 }

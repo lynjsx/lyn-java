@@ -110,7 +110,7 @@
   function applyAttr(el, name, val, trusted) {
     const attrName = name === 'className' ? 'class' : (name === 'htmlFor' ? 'for' : name);
     const lower = attrName.toLowerCase();
-    if (!/^[A-Za-z_:][-A-Za-z0-9_:.]*$/.test(attrName)) return;
+    if (!/^[A-Za-z_:][-A-Za-z0-9_:.]*$/.test(attrName) || lower === 'permission') return;
 
     // Data never becomes an inline event handler or a same-origin iframe document
     if (!trusted && (lower.indexOf('on') === 0 || lower === 'srcdoc')) {

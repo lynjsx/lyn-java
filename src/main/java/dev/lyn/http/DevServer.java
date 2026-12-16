@@ -53,6 +53,9 @@ public final class DevServer {
         if (!quiet) {
             System.out.println("Lyn Java dev server listening on " + baseUrl());
             System.out.println("Lyn Studio available at        " + baseUrl() + "/_lyn/studio");
+            if (app.adminPanel() != null) {
+                System.out.println("Lyn Admin UI:                  " + baseUrl() + app.adminPanel().prefix());
+            }
         }
         return this;
     }

@@ -113,3 +113,56 @@ app.project().serverRegistry().setAuthChecker((user, ability) -> {
     return ability.equals(((Map<?, ?>) user).get("role"));
 });
 ```
+
+## Granular RBAC: Permission Objects, Roles & User Groups
+
+Beyond simple `@Auth("admin")` checks, Lyn Java ships `dev.lyn.Permission` and `dev.lyn.Permissions` for granular **Permission Objects**, **Roles**, and **User Groups**, managed visually in the **Access Control** tab at `/_lyn/admin#rbac` or programmatically in Java.
+
+### Declaring & Checking Permissions in `.lynj`
+
+Permission keys used anywhere in `.lynj` files are discovered automatically for the `/_lyn/admin#rbac/permissions` catalog and role matrix:
+
+- **JSX tags**: `<div class="danger-zone" permission="tasks.delete">...</div>` and `<BillingPanel permission="billing.view" plan={plan} />`
+- **Repeatable `@Permission` annotation** on components, pages, `@Route` endpoints, and RPCs (with optional `fallback` component name on components; returns `401`/`403` on endpoints & RPCs)
+- **Programmatic helpers**: `isAllowed("key")` and `is_allowed("key")` in top component bodies, inline JSX expressions, and Java server methods
+
+### `LynAuth.can(...)` & Gate Delegation
+
+Register custom gates with `LynAuth.defineGate(ability, predicate)`. When `LynAuth.can(ability)` / `LynAuth.can(ability, targetUser)` or `LynAuth.authorize(ability)` runs:
+
+1. An explicit gate registered via `LynAuth.defineGate(...)` is evaluated first.
+2. When no explicit gate is registered for `ability`, `LynAuth.can(...)` falls back seamlessly to `Permissions.allowed(ability, targetUser)` — evaluating Roles, User Groups, wildcards (`"*"`, `"tasks.*"`, `"billing:*"`), and OR lists (`"tasks.edit|tasks.manage"`).
+
+### Programmatic Roles & User Groups (`dev.lyn.Permissions`)
+
+```java
+import dev.lyn.Permissions;
+import dev.lyn.auth.LynAuth;
+import java.util.Arrays;
+import java.util.Map;
+
+// Optional explicit gate (checked before RBAC fallback)
+LynAuth.defineGate("billing.refund", user -> "admin".equals(((Map<?, ?>) user).get("role")));
+
+// Auto-creates 7 SQL tables when LynDb is connected (thread-safe in-memory fallback otherwise)
+Permissions.ensureTables();
+Permissions.define("reports.export", "Export Reports", "Reports", "Download CSV exports");
+
+Map<String, Object> lead = Permissions.createRole(
+    "Sprint Lead", "lead", "Manage sprint board",
+    Arrays.asList("tasks.*", "audit.view", "reports.export")
+);
+
+int leadId = ((Number) lead.get("id")).intValue();
+Permissions.createUserGroup(
+    "Engineering", "engineering", "Product engineering team",
+    Arrays.asList(leadId), Arrays.asList("2")
+);
+
+boolean canDelete = Permissions.allowed("tasks.delete", user);             // matches "tasks.*"
+boolean canEdit   = Permissions.allowed("tasks.edit|tasks.manage", user);  // OR expression
+boolean hasBoth   = Permissions.allowedAll(Arrays.asList("tasks.view", "audit.view"), user);
+Map<String, Object> snapshot = Permissions.inspectUser(2);
+```
+
+See [Admin Console (/_lyn/admin) & Granular RBAC](admin.md) for the full RBAC reference, built-in login, and production `/_lyn/admin` security options.

@@ -45,6 +45,20 @@ public final class LynDb {
         return c;
     }
 
+    public static boolean hasConnection() { return hasConnection("default"); }
+
+    public static boolean hasConnection(String name) {
+        return CONNECTIONS.containsKey(name) || FACTORIES.containsKey(name);
+    }
+
+    public static boolean hasTable(String tableName) {
+        return hasConnection() && connection().hasTable(tableName);
+    }
+
+    public static List<String> columns(String tableName) {
+        return hasConnection() ? connection().columns(tableName) : Collections.<String>emptyList();
+    }
+
     public static Conn connection() { return connection("default"); }
 
     public static Conn connection(String name) {
@@ -264,6 +278,79 @@ public final class LynDb {
 
         public Query table(String name) { return new Query(this, name); }
 
+        public boolean hasTable(String tableName) {
+            if (tableName == null || !IDENT.matcher(tableName).matches()) return false;
+            if (jdbc != null) {
+                try {
+                    DatabaseMetaData md = jdbc.getMetaData();
+                    try (ResultSet rs = md.getTables(null, null, null, new String[] { "TABLE" })) {
+                        while (rs.next()) {
+                            String name = rs.getString("TABLE_NAME");
+                            if (tableName.equalsIgnoreCase(name)) return true;
+                        }
+                    }
+                    return false;
+                } catch (SQLException e) {
+                    try {
+                        query("SELECT 1 FROM " + quoteIdent(tableName) + " WHERE 1=0;");
+                        return true;
+                    } catch (RuntimeException ignored) {
+                        return false;
+                    }
+                }
+            }
+            try {
+                Map<String, Object> row = queryOne(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;",
+                    Java8.<Object>listOf(tableName)
+                );
+                return row != null;
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
+
+        public List<String> columns(String tableName) {
+            if (tableName == null || !IDENT.matcher(tableName).matches()) return Collections.emptyList();
+            List<String> out = new ArrayList<>();
+            if (jdbc != null) {
+                try {
+                    DatabaseMetaData md = jdbc.getMetaData();
+                    try (ResultSet rs = md.getColumns(null, null, tableName, null)) {
+                        while (rs.next()) {
+                            out.add(rs.getString("COLUMN_NAME"));
+                        }
+                    }
+                    return out;
+                } catch (SQLException e) {
+                    return out;
+                }
+            }
+            try {
+                for (Map<String, Object> row : query("PRAGMA table_info(" + quoteIdent(tableName) + ");")) {
+                    Object n = row.get("name");
+                    if (n != null) out.add(String.valueOf(n));
+                }
+            } catch (RuntimeException ignored) {}
+            return out;
+        }
+
+        public Long insertJdbc(String sql, List<Object> params) {
+            try (PreparedStatement ps = jdbc.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+                bindJdbc(ps, params);
+                ps.executeUpdate();
+                try (ResultSet keys = ps.getGeneratedKeys()) {
+                    if (keys.next()) {
+                        Object v = keys.getObject(1);
+                        if (v instanceof Number) return ((Number) v).longValue();
+                    }
+                }
+                return null;
+            } catch (SQLException e) {
+                throw new RuntimeException("JDBC insert error: " + e.getMessage(), e);
+            }
+        }
+
         private void bindJdbc(PreparedStatement ps, List<Object> params) throws SQLException {
             if (params == null) return;
             for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
@@ -295,9 +382,13 @@ public final class LynDb {
             if (!ALLOWED_OPS.contains(u)) u = "=";
             if (u.equals("IN") && val instanceof Collection<?>) {
                 Collection<?> list = (Collection<?>) val;
-                String qs = String.join(", ", Collections.nCopies(list.size(), "?"));
-                wheres.add(conn.quoteIdent(col) + " IN (" + qs + ")");
-                params.addAll(list);
+                if (list.isEmpty()) {
+                    wheres.add("1 = 0");
+                } else {
+                    String qs = String.join(", ", Collections.nCopies(list.size(), "?"));
+                    wheres.add(conn.quoteIdent(col) + " IN (" + qs + ")");
+                    params.addAll(list);
+                }
             } else {
                 wheres.add(conn.quoteIdent(col) + " " + u + " ?");
                 params.add(val);
@@ -351,8 +442,7 @@ public final class LynDb {
                 Map<String, Object> row = conn.queryOne(sql + " SELECT last_insert_rowid() AS id;", vals);
                 return (row != null && row.get("id") instanceof Number) ? ((Number) row.get("id")).longValue() : null;
             }
-            conn.execute(sql, vals);
-            return null;
+            return conn.insertJdbc(sql, vals);
         }
 
         public boolean update(Map<String, Object> attrs) {

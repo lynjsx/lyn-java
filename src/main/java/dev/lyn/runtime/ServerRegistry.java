@@ -1,7 +1,12 @@
 package dev.lyn.runtime;
 
+import dev.lyn.AdminRegistry.AdminMeta;
 import dev.lyn.LynErrors.HttpError;
+import dev.lyn.Permissions;
+import dev.lyn.auth.LynAuth;
 import dev.lyn.compiler.Analyzer.*;
+import dev.lyn.http.LynRequest;
+import dev.lyn.http.UploadedFile;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -24,9 +29,18 @@ public final class ServerRegistry {
         private final List<Param> params;
         private final AuthAnn auth;
         private final RateLimitAnn rateLimit;
+        private final List<PermissionAnn> permissions;
+        private final AdminMeta admin;
+        private final String docSummary;
 
         public Entry(String name, Object target, Method method, String file, int line,
                      List<Param> params, AuthAnn auth, RateLimitAnn rateLimit) {
+            this(name, target, method, file, line, params, auth, rateLimit, Collections.<PermissionAnn>emptyList(), null, "");
+        }
+
+        public Entry(String name, Object target, Method method, String file, int line,
+                     List<Param> params, AuthAnn auth, RateLimitAnn rateLimit,
+                     List<PermissionAnn> permissions, AdminMeta admin, String docSummary) {
             this.name = name;
             this.target = target;
             this.method = method;
@@ -35,6 +49,9 @@ public final class ServerRegistry {
             this.params = params;
             this.auth = auth;
             this.rateLimit = rateLimit;
+            this.permissions = permissions != null ? new ArrayList<>(permissions) : Collections.<PermissionAnn>emptyList();
+            this.admin = admin;
+            this.docSummary = docSummary == null ? "" : docSummary;
         }
 
         public String name() { return name; }
@@ -45,6 +62,9 @@ public final class ServerRegistry {
         public List<Param> params() { return params; }
         public AuthAnn auth() { return auth; }
         public RateLimitAnn rateLimit() { return rateLimit; }
+        public List<PermissionAnn> permissions() { return permissions; }
+        public AdminMeta admin() { return admin; }
+        public String docSummary() { return docSummary; }
     }
 
     private final Map<String, Entry> fns = new LinkedHashMap<>();
@@ -67,6 +87,7 @@ public final class ServerRegistry {
         if (entry == null) throw new HttpError("Unknown server function: " + name, 404);
 
         checkAuth(entry.auth(), user);
+        checkPermissions(entry.permissions(), user);
         checkRateLimit(name, entry.rateLimit(), clientIp);
 
         Class<?>[] pTypes = entry.method().getParameterTypes();
@@ -78,7 +99,11 @@ public final class ServerRegistry {
         List<Param> declared = entry.params() != null ? entry.params() : Collections.<Param>emptyList();
         for (int i = 0; i < pTypes.length; i++) {
             Object raw = i < provided.size() ? provided.get(i) : null;
-            String pname = i < declared.size() ? declared.get(i).name() : ("arg" + i);
+            Param decl = i < declared.size() ? declared.get(i) : null;
+            if (raw == null && decl != null && decl.defaultExpr() != null) {
+                raw = parseDefaultLiteral(decl.defaultExpr());
+            }
+            String pname = decl != null ? decl.name() : ("arg" + i);
             callArgs[i] = coerce(raw, pTypes[i], pname);
         }
 
@@ -94,6 +119,73 @@ public final class ServerRegistry {
         }
     }
 
+    /** Invokes a compiled method with named arguments (used by /_lyn/admin/api/invoke). */
+    public Object invokeNamed(String name, Object target, Method method, List<Param> declaredParams,
+                              AuthAnn auth, List<PermissionAnn> permissions, RateLimitAnn rateLimit,
+                              Map<String, Object> namedArgs, Object user, String clientIp, LynRequest req) {
+        checkAuth(auth, user);
+        checkPermissions(permissions, user);
+        checkRateLimit("admin:" + name, rateLimit, clientIp);
+
+        Class<?>[] pTypes = method.getParameterTypes();
+        Object[] callArgs = new Object[pTypes.length];
+        List<Param> declared = declaredParams != null ? declaredParams : Collections.<Param>emptyList();
+        Map<String, Object> provided = namedArgs != null ? namedArgs : Collections.<String, Object>emptyMap();
+        for (int i = 0; i < pTypes.length; i++) {
+            Param decl = i < declared.size() ? declared.get(i) : null;
+            String pname = decl != null ? decl.name() : ("arg" + i);
+            if (pTypes[i] == LynRequest.class) {
+                callArgs[i] = req;
+            } else if (pTypes[i] == UploadedFile.class) {
+                Object v = provided.get(pname);
+                callArgs[i] = v instanceof UploadedFile ? v : (req != null ? req.file(pname) : null);
+            } else {
+                Object raw = provided.containsKey(pname) ? provided.get(pname) : null;
+                if (raw == null && decl != null && decl.defaultExpr() != null) {
+                    raw = parseDefaultLiteral(decl.defaultExpr());
+                }
+                callArgs[i] = coerce(raw, pTypes[i], pname);
+            }
+        }
+        try {
+            if (!method.isAccessible()) method.setAccessible(true);
+            return method.invoke(target, callArgs);
+        } catch (InvocationTargetException ite) {
+            Throwable cause = LynSourceMap.apply(ite.getCause());
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new RuntimeException(cause != null ? cause.getMessage() : "RPC error", cause);
+        } catch (Exception e) {
+            throw new RuntimeException(e.getMessage(), e);
+        }
+    }
+
+    /** Evaluates a simple Java literal default expression from a .lynj parameter (e.g. "member", 0, true, null). */
+    public static Object parseDefaultLiteral(String expr) {
+        if (expr == null) return null;
+        String t = expr.trim();
+        if (t.isEmpty() || "null".equals(t)) return null;
+        if ("true".equals(t)) return Boolean.TRUE;
+        if ("false".equals(t)) return Boolean.FALSE;
+        if ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("'") && t.endsWith("'"))) {
+            return t.substring(1, t.length() - 1)
+                .replace("\\\"", "\"")
+                .replace("\\'", "'")
+                .replace("\\n", "\n")
+                .replace("\\t", "\t")
+                .replace("\\\\", "\\");
+        }
+        if (t.matches("-?\\d+[lL]?")) {
+            String digits = t.endsWith("L") || t.endsWith("l") ? t.substring(0, t.length() - 1) : t;
+            try { return Long.parseLong(digits); } catch (NumberFormatException ignored) {}
+        }
+        if (t.matches("-?\\d+\\.\\d+[dDfF]?")) {
+            String digits = t.replaceAll("[dDfF]$", "");
+            try { return Double.parseDouble(digits); } catch (NumberFormatException ignored) {}
+        }
+        return null;
+    }
+
     /** Enforces an @Auth annotation (null: public). 401 for guests, 403 when the ability check fails. */
     public void checkAuth(AuthAnn auth, Object user) {
         if (auth == null) return;
@@ -101,8 +193,27 @@ public final class ServerRegistry {
             if (!authChecker.check(user, auth.ability())) {
                 throw new HttpError(user != null ? "Forbidden" : "Authentication required", user != null ? 403 : 401);
             }
-        } else if (user == null) {
+            return;
+        }
+        if (user == null) {
             throw new HttpError("Authentication required", 401);
+        }
+        if (auth.ability() != null && !auth.ability().isEmpty() && !LynAuth.can(auth.ability(), user)) {
+            throw new HttpError("Forbidden", 403);
+        }
+    }
+
+    /** Enforces repeatable @Permission annotations (401 for guests, 403 for missing permission). */
+    public void checkPermissions(List<PermissionAnn> perms, Object user) {
+        if (perms == null || perms.isEmpty()) return;
+        for (PermissionAnn p : perms) {
+            if (!p.enforce()) continue;
+            if (!Permissions.allowed(p.key(), user)) {
+                if (user == null) {
+                    throw new HttpError("Authentication required", 401);
+                }
+                throw new HttpError("Missing permission '" + p.key() + "'", 403);
+            }
         }
     }
 

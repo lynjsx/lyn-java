@@ -262,6 +262,7 @@ public final class LynStudio {
             "    <button class=\"pill\" id=\"tb-live\" onclick=\"switchTab('live','channels')\">Live: &mdash;</button>",
             "    <button class=\"icon-btn\" id=\"toggle-theme\" title=\"Switch theme\">&#9728;</button>",
             "    <button class=\"icon-btn\" onclick=\"loadTab(activeTab, activeSub)\" title=\"Refresh\">&#8635;</button>",
+            "    <a class=\"pill\" href=\"/_lyn/admin\" title=\"Application Admin Console\">Admin &#8599;</a>",
             "    <a class=\"pill\" href=\"/\">App &#8599;</a>",
             "  </div>",
             "</header>",

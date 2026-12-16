@@ -21,6 +21,9 @@ public final class UploadedFile implements LynJson.ToJson {
 
     public int size() { return bytes.length; }
 
+    /** Decodes the uploaded bytes as UTF-8 text (convenient for CSV, JSON, or plain-text uploads). */
+    public String text() { return new String(bytes, java.nio.charset.StandardCharsets.UTF_8); }
+
     public Path saveTo(Path dest) throws IOException {
         if (dest.getParent() != null) Files.createDirectories(dest.getParent());
         Files.write(dest, bytes);
