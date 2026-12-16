@@ -403,6 +403,7 @@ public final class LynApp {
                     if (err instanceof ValidationError) {
                         fail.put("status", 422);
                         fail.put("errors", ((ValidationError) err).errors);
+                        fail.put("data", Java8.linkedMap("errors", ((ValidationError) err).errors));
                     }
                     results.add(fail);
                 }
@@ -540,7 +541,9 @@ public final class LynApp {
     private LynResponse handleError(Throwable err, LynRequest req) {
         if (err instanceof ValidationError) {
             ValidationError ve = (ValidationError) err;
-            return LynResponse.json(Java8.linkedMap("ok", false, "error", ve.getMessage(), "errors", ve.errors), 422);
+            // "data" is where the browser runtime looks (err.data, as in Lyn for PHP); "errors" stays for API clients
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", ve.getMessage(), "errors", ve.errors,
+                "data", Java8.linkedMap("errors", ve.errors)), 422);
         }
         if (err instanceof HttpError) {
             HttpError he = (HttpError) err;

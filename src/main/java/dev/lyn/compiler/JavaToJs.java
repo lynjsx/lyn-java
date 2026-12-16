@@ -17,7 +17,7 @@ public final class JavaToJs {
         "upper", "lower", "trim", "contains", "startsWith", "endsWith", "join", "split",
         "map", "filter", "find", "any", "count", "sort", "reverse", "concat",
         "keys", "values", "min", "max", "sum", "zIndex", "zIndexNext", "zIndexRelease",
-        "toInt", "ceilDiv", "range", "slice", "sortBy", "withKey", "without"
+        "toInt", "ceilDiv", "range", "slice", "sortBy", "withKey", "without", "fieldErrors"
     );
 
     private static final Map<String, String> HTML_ENTITIES = Java8.stringMap(
@@ -26,6 +26,26 @@ public final class JavaToJs {
         "rarr", "\u2192", "larr", "\u2190", "times", "\u00D7",
         "mdash", "\u2014", "ndash", "\u2013", "hellip", "\u2026"
     );
+
+    // `new X(...)` in browser code: Java collections become JS arrays/objects, exceptions become Error, and
+    // constructors the browser has run as they are. Anything else is a compile error rather than a ReferenceError
+    // the first time someone clicks.
+    private static final Set<String> NEW_LIST = Java8.setOf("ArrayList", "LinkedList", "Vector", "CopyOnWriteArrayList");
+    private static final Set<String> NEW_SET = Java8.setOf("HashSet", "LinkedHashSet", "TreeSet");
+    private static final Set<String> NEW_MAP = Java8.setOf("HashMap", "LinkedHashMap", "TreeMap", "ConcurrentHashMap", "Hashtable");
+    private static final Set<String> NEW_BROWSER = Java8.setOf(
+        "Date", "URL", "URLSearchParams", "RegExp", "Set", "Map", "WeakMap", "WeakSet", "Promise", "FormData",
+        "Blob", "File", "FileReader", "Image", "AbortController", "Headers", "Request", "Response", "TextEncoder",
+        "TextDecoder", "Intl.NumberFormat", "Intl.DateTimeFormat", "CustomEvent", "Event", "IntersectionObserver",
+        "ResizeObserver", "MutationObserver", "BroadcastChannel", "Worker", "WebSocket", "EventSource", "Audio");
+
+    /** Java the browser cannot run, found while translating; FileCompiler reports it at its .lynj line. */
+    public static final class UnsupportedCode extends RuntimeException {
+        private final String needle;
+        public UnsupportedCode(String message, String needle) { super(message); this.needle = needle; }
+        /** Source text to locate the problem by, e.g. "new BigDecimal". */
+        public String needle() { return needle; }
+    }
 
     private static final Set<String> CALL_SLOTS = Java8.setOf("data", "status", "error", "loading", "progress");
     private static final List<String> PAGE_METHODS = Java8.listOf("title", "head", "redirect");
@@ -60,6 +80,27 @@ public final class JavaToJs {
         public HandlerOut(String code, boolean isAsync) { this.code = code; this.isAsync = isAsync; }
         public String code() { return code; }
         public boolean isAsync() { return isAsync; }
+    }
+
+    /** JS for `new type(args)`, or null when the browser has no equivalent. */
+    private String emitNew(String type, List<String> args) {
+        String simple = type.substring(type.lastIndexOf('.') + 1);
+        String first = args.isEmpty() ? null : emitExpr(args.get(0));
+        // A number argument is a Java initial capacity: Array.from(16) and {...16} are empty, as intended
+        if (NEW_LIST.contains(simple)) return first == null ? "[]" : "Array.from((" + first + ") || [])";
+        if (NEW_SET.contains(simple)) return first == null ? "[]" : "Array.from(new Set(Array.from((" + first + ") || [])))";
+        if (NEW_MAP.contains(simple)) return first == null ? "({})" : "({ ...(" + first + ") })";
+        if (simple.endsWith("Exception") || simple.endsWith("Error") || simple.equals("Throwable")) {
+            if (first == null) return "new Error()";
+            usedJv.add("str");
+            return "new Error(__pe.jv.str(" + first + "))";
+        }
+        if (NEW_BROWSER.contains(type) || NEW_BROWSER.contains(simple) && type.equals(simple)) {
+            List<String> js = new ArrayList<>();
+            for (String a : args) js.add(emitExpr(a));
+            return "new " + type + "(" + String.join(", ", js) + ")";
+        }
+        return null;
     }
 
     /** Emits `(s, p, e) => { ... }` (3-arg signature matching runtime/lyn.js and runtime/blocks.js!). */
@@ -318,6 +359,42 @@ public final class JavaToJs {
                 int s = i++;
                 while (i < len && Character.isJavaIdentifierPart(code.charAt(i))) i++;
                 String word = code.substring(s, i);
+
+                // `new ArrayList<>()` -> `[]`, `new HashMap<>(m)` -> `({ ...(m) })`, `new IllegalStateException(msg)` -> `new Error(msg)`
+                if (word.equals("new") && i < len && Character.isWhitespace(code.charAt(i))) {
+                    int j = i;
+                    while (j < len && Character.isWhitespace(code.charAt(j))) j++;
+                    int ts = j;
+                    while (j < len && (Character.isJavaIdentifierPart(code.charAt(j)) || code.charAt(j) == '.')) j++;
+                    String type = code.substring(ts, j);
+                    int afterType = j;
+                    while (j < len && Character.isWhitespace(code.charAt(j))) j++;
+                    if (j < len && code.charAt(j) == '<') {
+                        int depth = 0;
+                        for (; j < len; j++) {
+                            char g = code.charAt(j);
+                            if (g == '<') depth++;
+                            else if (g == '>' && --depth == 0) { j++; break; }
+                        }
+                        while (j < len && Character.isWhitespace(code.charAt(j))) j++;
+                    }
+                    if (!type.isEmpty() && j < len && code.charAt(j) == '(') {
+                        int[] pEnd = new int[1];
+                        List<String> args = Analyzer.splitArgs(Analyzer.readParens(code, j, pEnd));
+                        String js = emitNew(type, args);
+                        if (js != null) {
+                            out.append(js);
+                            i = pEnd[0];
+                            continue;
+                        }
+                        throw new UnsupportedCode("`new " + type + "(...)` cannot run in the browser. In event handlers and other "
+                            + "browser code, use listOf(...) / mapOf(...) and the helpers in docs/browser-stdlib.md, or move "
+                            + "this code into a server function.", "new " + type);
+                    }
+                    out.append(code, s, afterType);
+                    i = afterType;
+                    continue;
+                }
 
                 // `List.of(...)` / `Arrays.asList(...)` / `listOf(...)` -> `[...]`
                 if ((word.equals("List") && code.startsWith(".of(", i))

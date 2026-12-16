@@ -23,7 +23,12 @@ Lyn Java lets you write idiomatic Java collection, string, and math helpers insi
 - `range(from, to)` — the integers `from..to`, both included
 - `withKey(map, key, value)` — a copy of the map with one key set (state updates replace a map rather than change it)
 - `without(list, item)` — a copy without the elements equal to `item`
+- `fieldErrors(err)` — in a `catch` after a server function call, the field → message map of a failed `validate(...)` (empty for other errors)
 - `listOf(...)` / `List.of(...)` / `Arrays.asList(...)` → JS `[...]`
+- `new ArrayList<>()` / `new LinkedList<>()` → `[]`, `new ArrayList<>(list)` → a copy; `new HashSet<>(list)` → a copy without duplicates
+- `new HashMap<>()` / `new LinkedHashMap<>()` / `new TreeMap<>()` → `{}`, `new HashMap<>(map)` → a copy
+- `throw new IllegalStateException(msg)` (any `...Exception` or `...Error`) → `throw new Error(msg)`, so `err.getMessage()` works in the `catch`
+- `new Date()`, `new URL(...)` and other constructors the browser has stay as they are; any other `new X(...)` is a compile error at its line (`lynj check` reports it), because the browser has no such class
 - `mapOf(k1, v1, ...)` / `Map.of(k1, v1, ...)` → JS `{k1: v1, ...}`
 
 ### Strings & Comparisons

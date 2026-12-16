@@ -100,7 +100,7 @@ lynj serve .
 
 Open <http://localhost:8084>. Type in the search box, click a column header to sort, tick a checkbox. All of that works without any code from you.
 
-> **Tip:** Run `lynj check .` at any time. It compiles every `.lynj` file and reports mistakes with file and line numbers, without starting the server.
+> **Tip:** Run `lynj check .` at any time. It compiles every `.lynj` file and reports mistakes with file and line numbers, without starting the server: Java errors, a component you use but have not added, and Java that cannot run in the browser.
 
 ## The basics: props, rows and columns
 
@@ -476,21 +476,14 @@ public final class ContactStore {
 
 **Part 2: copy CrudPanel and rename it.** Copy `ui/components/CrudPanel.lynj` to `ui/components/ContactsPanel.lynj`, and in the copy rename the method `CrudPanel(` to `ContactsPanel(`. Component names are global in a project, so the copy needs a new name.
 
-At the top of the copy, add an import and two server functions. The browser calls the functions when someone clicks Save or Delete:
+At the top of the copy, add two server functions. The browser calls them when someone clicks Save or Delete:
 
 ```java
-import dev.lyn.LynErrors;
-
 // Server functions: the Save and Delete buttons below call these. They run on the server, so they
 // can use the database, and they must check their input: anyone can call a public server function.
 public Map<String, Object> saveContact(Map<String, Object> contact) {
-    try {
-        validate(contact, stringMap("name", "required|max:80", "email", "email"));
-    } catch (LynErrors.ValidationError e) {
-        // The browser receives only the error's message ("Validation failed"), so send the
-        // first field problem instead, for example "email must be a valid email".
-        throw new LynErrors.HttpError(String.valueOf(e.errors.values().iterator().next()), 422);
-    }
+    // Invalid input stops here: the browser's catch block gets a message like "email must be a valid email"
+    validate(contact, stringMap("name", "required|max:80", "email", "email"));
     return ContactStore.save(contact);
 }
 
@@ -539,7 +532,7 @@ How this works:
 - `saveContact(...)` inside `onClick` runs **on the server**. The browser sends the arguments, waits for the answer, and continues with the result. There is no `await`, no `fetch` and no URL to write.
 - New records are sent with id `0` (nothing is being edited), so `ContactStore.save` inserts them. Edited records keep their id and are updated.
 - `saved` is the record as the database stored it, including the id the database gave it, so the table shows the real id.
-- If the server function throws, the `catch` block runs in the browser, and `err.getMessage()` is the server's message.
+- If the server function throws, the `catch` block runs in the browser, and `err.getMessage()` is the server's message. When `validate(...)` rejects the input, the message is the first problem, such as "email must be a valid email" (with "(and 1 more error)" when there are more), and `fieldErrors(err)` gives every field's problem: see [Showing each field's problem](#showing-each-fields-problem).
 
 **Part 3: the page**, `ui/pages/contacts.lynj`:
 
@@ -556,6 +549,25 @@ public LynNode ContactsPage() {
 Open `/contacts`, add a contact, and reload the page: it is still there. Try saving an email like `not-an-email`: the form shows "email must be a valid email", and nothing is saved.
 
 > **Security: server functions are public.** Anyone can call `saveContact` and `deleteContact` directly, without your page. That is why `saveContact` checks its input with `validate(...)` even though the form already checks required fields: checks in the browser can be skipped. For a screen only some users should use, add `@Auth` (any signed-in user) or `@Auth("admin")` (only admins) on the line above each server function. See [Auth & Middleware](auth-and-middleware.md).
+
+### Showing each field's problem
+
+When `validate(...)` in a server function rejects the input, `err.getMessage()` is the first problem ("name is required (and 1 more error)"), and `fieldErrors(err)` is a map with one message per field. In your copy, keep it in state and show it next to each field:
+
+```java
+Map<String, Object> problems = state(new HashMap<String, Object>());
+```
+
+```java
+} catch (Exception err) {
+    error = err.getMessage();
+    problems = fieldErrors(err);
+}
+```
+
+```java
+<p id="email-problem">{str(get(problems, "email"))}</p>
+```
 
 ## Making a component your own
 
@@ -632,7 +644,7 @@ And after the "*N* selected" badge:
 {truthy(notice) ? <span>{notice}</span> : null}
 ```
 
-`selected = listOf();` empties the selection after sending. (Write `listOf()`, not `new ArrayList<>()`: see [common mistakes](#common-mistakes-and-how-to-fix-them).)
+`selected = listOf();` empties the selection after sending (`new ArrayList<>()` works too).
 
 ### Getting the original back
 
@@ -687,8 +699,8 @@ JUnit works the same way: call the same methods inside a `@Test` method. More in
 
 ## Common mistakes and how to fix them
 
-**The page shows `{"ok":false,"error":"Unknown component <DataTable>"}`.**
-The component is not in your project yet. Run `lynj ui:add DataTable` in the project folder. (`lynj check` does not catch this one, because a component could also come from another file you have not written yet.)
+**`lynj check` (or the server) says `Unknown component <DataTable>: no .lynj file in this project defines it`.**
+The component is not in your project yet. For the built-in ones the message tells you the command: `lynj ui:add DataTable`. For your own components, check the spelling: names are case-sensitive, and when you write `<Datatable>` but have `DataTable`, the message asks "Did you mean <DataTable>?".
 
 **A column is empty.**
 The column's `"key"` does not match the field name in the rows. Keys are case-sensitive: `mapOf("key", "Name", ...)` shows nothing when rows have `"name"`. Look at the row maps (or the database column names) and copy the name exactly.
@@ -705,11 +717,11 @@ Two rows have the same `"id"`, or the rows have no `"id"` at all. Give every row
 **Records added in CrudPanel disappear on reload.**
 That is expected: CrudPanel keeps changes in the browser. Follow [Saving CrudPanel changes to a database](#saving-crudpanel-changes-to-a-database).
 
-**The form says "Validation failed" but not which field.**
-`validate(...)` puts the per-field messages in the error's `errors` map, and the browser receives only the main message. Catch the error and throw the first field message instead, as `saveContact` does [above](#saving-crudpanel-changes-to-a-database).
+**You want each field's problem, not just the first.**
+`fieldErrors(err)` gives one message per field: see [Showing each field's problem](#showing-each-fields-problem).
 
-**A button does nothing, and the browser console says `ArrayList is not defined`.**
-Code inside `onClick={() -> { ... }}` is turned into JavaScript, and only part of Java can be. Use `listOf()` and `mapOf()` instead of `new ArrayList<>()` and `new HashMap<>()`, and the helpers listed in [Browser Stdlib](browser-stdlib.md). `lynj check` compiles the Java but cannot test the browser version, so try your buttons in the browser too.
+**`lynj check` says `` `new BigDecimal(...)` cannot run in the browser``.**
+Code inside `onClick={() -> { ... }}` is turned into JavaScript, and only part of Java can be. `new ArrayList<>()`, `new HashMap<>()`, `new HashSet<>()` (and their copies, like `new ArrayList<>(rows)`) and `throw new IllegalStateException("...")` work; other classes do not. Use the helpers listed in [Browser Stdlib](browser-stdlib.md), or do the work in a server function and call it from the handler.
 
 **"Cannot run program sqlite3".**
 `LynDb.connect("file.sqlite")` uses the `sqlite3` program. macOS has it already; on Debian or Ubuntu run `sudo apt install sqlite3`; on Windows download the command-line tools from sqlite.org and put them on your `PATH`.

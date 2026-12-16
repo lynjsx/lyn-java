@@ -42,6 +42,7 @@
   "slice": "slice(t,a,r){if(!Array.isArray(t))return[];const n=t.length,h=Math.max(0,Math.min(n,Math.trunc(toNum(a)))),u=null==r?n:Math.max(h,Math.min(n,Math.trunc(toNum(r))));return t.slice(h,u)}",
   "sortBy": "sortBy(r,t,e){if(!Array.isArray(r))return[];const o=r=>\"number\"==typeof r||\"string\"==typeof r&&\"\"!==r.trim()&&!Number.isNaN(Number(r)),n=!0===e?-1:1;return r.slice().sort((r,e)=>{const s=null==r?null:r[t],u=null==e?null:e[t];let l;if(o(s)&&o(u))l=Number(s)-Number(u);else{const r=toStr(s).toLowerCase(),t=toStr(u).toLowerCase();l=r<t?-1:r>t?1:0}return n*(l<0?-1:l>0?1:0)})}",
   "withKey": "withKey(t,r,s){const a=isMap(t)?Object.assign({},t):{};return a[toStr(r)]=s,a}",
+  "fieldErrors": "fieldErrors(r){const t=r&&r.data&&r.data.errors,a={};if(!isMap(t))return a;for(const r of Object.keys(t)){const o=t[r];a[r]=Array.isArray(o)?o.length?o[0]:\"\":o}return a}",
   "without": "without:(r,a)=>Array.isArray(r)?r.filter(r=>!jv.eq(r,a)):[]",
   "zIndex": "zIndex:(o,t)=>(({base:0,dropdown:1e3,sticky:1100,overlay:1200,modal:1300,popover:1400,toast:1500,tooltip:1600}[toStr(o||\"base\")]??0)+toNum(t))",
   "zIndexNext": "zIndexNext(l){const o=global.__lynZ||(global.__lynZ={}),n=toStr(l||\"modal\"),t=(void 0!==o[n]?o[n]:jv.zIndex(n,0))+1;return o[n]=t,t}",
@@ -149,6 +150,9 @@
   "withKey": [
    "isMap",
    "toStr"
+  ],
+  "fieldErrors": [
+   "isMap"
   ],
   "without": [
    "eq"

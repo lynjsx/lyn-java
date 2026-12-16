@@ -8,7 +8,7 @@ Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or 
 |---|---|
 | `lynj new <name>` | Scaffold a new `.lynj` project (`lyn.json`, `ui/pages/`, `public/`) |
 | `lynj serve [dir]` | Start standalone JDK `HttpServer` + HMR + Lyn Studio (`/_lyn/studio`) |
-| `lynj check [dir]` | Compile and validate all `.lynj` files (`text`, `json`, or `github` format) |
+| `lynj check [dir]` | Compile and validate all `.lynj` files: Java errors, `<Component>` tags no file defines, and Java in event handlers the browser cannot run (`text`, `json`, or `github` format) |
 | `lynj list [dir]` | List discovered pages, HTTP endpoints, and RPC server functions |
 | `lynj compile <file.lynj>` | Inspect emitted Java SSR class (add `--js` for browser JS bundle) |
 | `lynj cache [dir]` | Pre-emit compiled Java sources into `cacheDir` |

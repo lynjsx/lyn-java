@@ -89,10 +89,13 @@ public Map<String, Object> rename(String id, String name) {
         rename(id, draft);
         editing = false;
     } catch (Exception err) {
-        errorMsg = err.getMessage();
+        errorMsg = err.getMessage();      // "name must be at least 2 characters"
+        problems = fieldErrors(err);      // {"name": "name must be at least 2 characters"}
     }
 }}>Save</button>
 ```
+
+When `validate(...)` rejects the input, `err.getMessage()` is the first problem (with "(and N more errors)" when there are several), and `fieldErrors(err)` maps each field to its message, for showing next to each input: keep it in state (`Map<String, Object> problems = state(new HashMap<String, Object>());`) and render `{str(get(problems, "name"))}`. For any other error, `fieldErrors(err)` is an empty map.
 
 ## Z-Index Layer Manager
 

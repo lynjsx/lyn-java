@@ -316,6 +316,8 @@ public final class LynProject {
                 }
             }
 
+            checkComponentReferences();
+
             Path projSrc = config.root.resolve("src");
             if (Files.isDirectory(projSrc)) {
                 try (Stream<Path> s = Files.walk(projSrc)) {
@@ -396,6 +398,61 @@ public final class LynProject {
     }
 
     /** A .lynj path as stack traces show it: relative to the project root (ui/api/fns.lynj) when inside it. */
+    /**
+     * Every {@code <Name ...>} tag must name a component some .lynj file defines. Components are only looked up
+     * when a page renders, so without this check a typo or a component never added builds fine and fails later
+     * with "Unknown component" on whichever request reaches it first.
+     */
+    private void checkComponentReferences() {
+        Set<String> defined = new HashSet<>();
+        for (CompiledFile cf : compiledFiles.values()) for (CompDef cd : cf.analysis().components()) defined.add(cd.name);
+
+        List<CompileError> errors = new ArrayList<>();
+        List<Path> files = new ArrayList<>(compiledFiles.keySet());
+        Collections.sort(files);
+        for (Path p : files) {
+            CompiledFile cf = compiledFiles.get(p);
+            Map<String, Integer> unknown = new TreeMap<>(); // "line:name" in source order, once each
+            for (dev.lyn.compiler.JsxAst.JsxNode n : cf.analysis().jsxNodes()) collectUnknownComponents(n, defined, unknown);
+            if (unknown.isEmpty()) continue;
+            String[] lines = String.valueOf(cf.analysis().rawSource()).split("\n", -1);
+            List<Map.Entry<String, Integer>> sorted = new ArrayList<>(unknown.entrySet());
+            sorted.sort(Comparator.comparingInt(Map.Entry::getValue));
+            for (Map.Entry<String, Integer> e : sorted) {
+                String name = e.getKey().substring(e.getKey().indexOf(':') + 1);
+                int line = e.getValue();
+                Matcher m = Pattern.compile("<" + Pattern.quote(name) + "(?![\\w$])").matcher(line >= 1 && line <= lines.length ? lines[line - 1] : "");
+                errors.add(new CompileError(unknownComponentMessage(name, defined), cf.file(), Math.max(1, line), m.find() ? m.start() + 1 : 1));
+            }
+        }
+        if (!errors.isEmpty()) throw errors.size() == 1 ? errors.get(0) : new LynErrors.CompileErrors(errors);
+    }
+
+    private static void collectUnknownComponents(dev.lyn.compiler.JsxAst.JsxNode n, Set<String> defined, Map<String, Integer> out) {
+        List<dev.lyn.compiler.JsxAst.JsxNode> kids = Collections.emptyList();
+        if (n instanceof dev.lyn.compiler.JsxAst.Component) {
+            dev.lyn.compiler.JsxAst.Component c = (dev.lyn.compiler.JsxAst.Component) n;
+            if (!defined.contains(c.name())) out.put(c.line() + ":" + c.name(), c.line());
+            kids = c.children();
+        } else if (n instanceof dev.lyn.compiler.JsxAst.Element) {
+            kids = ((dev.lyn.compiler.JsxAst.Element) n).children();
+        } else if (n instanceof dev.lyn.compiler.JsxAst.Fragment) {
+            kids = ((dev.lyn.compiler.JsxAst.Fragment) n).children();
+        }
+        for (dev.lyn.compiler.JsxAst.JsxNode k : kids) collectUnknownComponents(k, defined, out);
+    }
+
+    static String unknownComponentMessage(String name, Set<String> defined) {
+        String msg = "Unknown component <" + name + ">: no .lynj file in this project defines it.";
+        for (String d : defined) {
+            if (d.equalsIgnoreCase(name)) return msg + " Did you mean <" + d + ">? Component names are case-sensitive.";
+        }
+        if (dev.lyn.ui.UiKit.find(name) != null) {
+            return msg + " It is a built-in UI component: run `lynj ui:add " + name + "` to add it to ui/components/.";
+        }
+        return msg + " Define it as `public LynNode " + name + "(...)` in a .lynj file under ui/, or check the spelling.";
+    }
+
     private String displayPath(Path p) {
         Path abs = p.toAbsolutePath().normalize();
         return (abs.startsWith(config.root) ? config.root.relativize(abs) : abs).toString().replace('\\', '/');

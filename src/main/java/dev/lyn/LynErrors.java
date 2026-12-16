@@ -54,12 +54,34 @@ public final class LynErrors {
         }
     }
 
+    /**
+     * Invalid input: HTTP 422 with the problem per field. Server functions and endpoints answer
+     * {"ok": false, "error": message, "errors": {...}, "data": {"errors": {...}}}; in the browser the
+     * message is err.getMessage() and fieldErrors(err) gives the map.
+     */
     public static class ValidationError extends HttpError {
         public final Map<String, Object> errors;
+
+        /** The message is the first field's problem, e.g. "email must be a valid email (and 1 more error)". */
+        public ValidationError(Map<String, Object> errors) {
+            this(summary(errors), errors);
+        }
 
         public ValidationError(String message, Map<String, Object> errors) {
             super(message, 422);
             this.errors = errors;
+        }
+
+        /** The first problem, plus how many more there are (as in Lyn for PHP). */
+        public static String summary(Map<String, Object> errors) {
+            String first = null;
+            for (Object v : errors.values()) {
+                Object m = v instanceof java.util.List && !((java.util.List<?>) v).isEmpty() ? ((java.util.List<?>) v).get(0) : v;
+                if (m != null && !String.valueOf(m).isEmpty()) { first = String.valueOf(m); break; }
+            }
+            if (first == null) return "The given data was invalid.";
+            int more = errors.size() - 1;
+            return more <= 0 ? first : first + " (and " + more + " more " + (more == 1 ? "error" : "errors") + ")";
         }
     }
 }

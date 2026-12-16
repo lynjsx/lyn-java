@@ -48,7 +48,15 @@ A value that doesn't fit gets `400` with a message naming the parameter, and so 
 
 ## Validation (`validate()`)
 
-`validate(data, rules)` checks every rule and throws `LynErrors.ValidationError` (automatically serialized to HTTP `422` with `{"ok": false, "error": "Validation failed", "errors": {...}}`):
+`validate(data, rules)` checks every rule and throws `LynErrors.ValidationError`, which is automatically serialized to HTTP `422`:
+
+```json
+{"ok": false, "error": "email must be a valid email (and 1 more error)",
+ "errors": {"email": "email must be a valid email", "role": "role is required"},
+ "data": {"errors": {"email": "email must be a valid email", "role": "role is required"}}}
+```
+
+`error` is the first problem, plus how many more there are; `errors` (and `data.errors`, where the browser runtime reads them, as in Lyn for PHP) has one message per field. In a browser handler, `err.getMessage()` is that first problem and `fieldErrors(err)` the per-field map (see [Components & State](components.md#zero-asyncawait-server-calls)). `new LynErrors.ValidationError(errorsMap)` builds the same message from your own map.
 
 ```java
 validate(

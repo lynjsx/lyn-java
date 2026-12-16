@@ -1,0 +1,43 @@
+// Browser E2E fixture: validation errors reaching a handler (fieldErrors) and Java collections created in handlers.
+public Map<String, Object> saveContact(Map<String, Object> contact) {
+    validate(contact, stringMap("name", "required|max:80", "email", "email"));
+    return mapOf("saved", get(contact, "name"));
+}
+
+public LynNode Home() {
+    String name = state("");
+    String email = state("");
+    String error = state("");
+    Map<String, Object> problems = state(new HashMap<String, Object>());
+    List<Object> saved = state(new ArrayList<Object>());
+
+    return (
+        <main>
+            <input name="name" value={name} onInput={e -> { name = e.target.value; }} />
+            <input name="email" value={email} onInput={e -> { email = e.target.value; }} />
+            <button onClick={() -> {
+                try {
+                    var res = saveContact(mapOf("name", name, "email", email));
+                    error = "";
+                    problems = new HashMap<String, Object>();
+                    saved = concat(new ArrayList<Object>(saved), get(res, "saved"));
+                } catch (Exception err) {
+                    error = err.getMessage();
+                    problems = fieldErrors(err);
+                }
+            }}>Save</button>
+            <button onClick={() -> { saved = new ArrayList<Object>(); }}>Clear</button>
+            <button onClick={() -> {
+                try {
+                    throw new IllegalStateException("thrown in the browser");
+                } catch (Exception err) {
+                    error = err.getMessage();
+                }
+            }}>Throw</button>
+            <p id="error">{error}</p>
+            <p id="name-problem">{str(get(problems, "name"))}</p>
+            <p id="email-problem">{str(get(problems, "email"))}</p>
+            <p id="saved">{join(",", saved)}</p>
+        </main>
+    );
+}

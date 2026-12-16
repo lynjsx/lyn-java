@@ -163,6 +163,17 @@
       out[toStr(key)] = value;
       return out;
     },
+    fieldErrors(err) {
+      // A failed validate(...) in a server function arrives as err.data.errors (field => message, or list of messages)
+      const errs = err && err.data && err.data.errors;
+      const out = {};
+      if (!isMap(errs)) return out;
+      for (const k of Object.keys(errs)) {
+        const v = errs[k];
+        out[k] = Array.isArray(v) ? (v.length ? v[0] : '') : v;
+      }
+      return out;
+    },
     without(arr, item) {
       return Array.isArray(arr) ? arr.filter((v) => !jv.eq(v, item)) : [];
     },

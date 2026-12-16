@@ -414,6 +414,21 @@ public abstract class LynBase {
         return out;
     }
 
+    /**
+     * The problem per field of a failed validation, e.g. {"email": "email must be a valid email"}: what a
+     * server function's validate(...) rejected, in a catch block in the browser or on the server. Empty for
+     * any other error.
+     */
+    protected static Map<String, Object> fieldErrors(Object err) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (!(err instanceof ValidationError)) return out;
+        for (Map.Entry<String, Object> e : ((ValidationError) err).errors.entrySet()) {
+            Object v = e.getValue();
+            out.put(e.getKey(), v instanceof List ? (((List<?>) v).isEmpty() ? "" : ((List<?>) v).get(0)) : v);
+        }
+        return out;
+    }
+
     /** A copy of the list without the elements equal (eq) to item. */
     protected static <T> List<T> without(Collection<T> list, Object item) {
         List<T> out = new ArrayList<>();
@@ -477,7 +492,7 @@ public abstract class LynBase {
             }
             if (input.containsKey(field)) clean.put(field, val);
         }
-        if (!errors.isEmpty()) throw new ValidationError("Validation failed", errors);
+        if (!errors.isEmpty()) throw new ValidationError(errors);
         return clean;
     }
 }

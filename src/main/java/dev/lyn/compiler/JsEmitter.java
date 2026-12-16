@@ -1,6 +1,7 @@
 package dev.lyn.compiler;
 
 import dev.lyn.compiler.Analyzer.*;
+import dev.lyn.LynErrors.CompileError;
 import dev.lyn.compiler.JavaEmitter.*;
 import dev.lyn.json.LynJson;
 import dev.lyn.util.Java8;
@@ -60,11 +61,36 @@ public final class JsEmitter {
         Map<String, CompMeta> compMeta = new LinkedHashMap<>();
 
         for (CompDef comp : analysis.components()) {
+            try {
+                emitComponent(comp, serverFns, compJs, compMeta);
+            } catch (JavaToJs.UnsupportedCode u) {
+                throw unsupportedAt(comp, u);
+            }
+        }
+        return emitResult(compJs, compMeta);
+    }
+
+    /** Reports Java the browser cannot run at the first line, from the component's own on, that contains it. */
+    private CompileError unsupportedAt(CompDef comp, JavaToJs.UnsupportedCode u) {
+        String src = analysis.rawSource() == null ? "" : analysis.rawSource();
+        String[] lines = src.split("\n", -1);
+        int from = Math.max(0, comp.line - 1);
+        for (int pass = 0; pass < 2; pass++) {
+            for (int l = pass == 0 ? from : 0; l < lines.length; l++) {
+                int col = lines[l].indexOf(u.needle());
+                if (col >= 0) return new CompileError(u.getMessage(), analysis.file(), l + 1, col + 1);
+            }
+        }
+        return new CompileError(u.getMessage(), analysis.file(), Math.max(1, comp.line), 1);
+    }
+
+    private void emitComponent(CompDef comp, Set<String> serverFns, Map<String, String> compJs, Map<String, CompMeta> compMeta) {
+        {
             BindingPlan plan = plans.get(comp.name);
             if (plan == null || !comp.isInteractive) {
                 compJs.put(comp.name, "");
                 compMeta.put(comp.name, new CompMeta(false, Collections.<String>emptyList(), Collections.<String>emptyList(), 0));
-                continue;
+                return;
             }
 
             JavaToJs j2j = new JavaToJs(
@@ -180,7 +206,9 @@ public final class JsEmitter {
             compJs.put(comp.name, regJs);
             compMeta.put(comp.name, new CompMeta(true, modList, jvList, regJs.getBytes(StandardCharsets.UTF_8).length));
         }
+    }
 
+    private static JsResult emitResult(Map<String, String> compJs, Map<String, CompMeta> compMeta) {
         return new JsResult(compJs, compMeta);
     }
 }

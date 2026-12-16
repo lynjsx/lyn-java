@@ -60,6 +60,7 @@ public final class LynJavaTestSuite {
         test("Source mapping: runtime stack traces and javac errors point at .lynj lines", LynJavaTestSuite::testSourceMapping);
         test("Build dirs: no lynj-build-* leaks (rebuild, failed build, close, exit, kill -9 sweep) & javac -g", LynJavaTestSuite::testBuildDirsAndDebugInfo);
         test("UI components: DataTable, VirtualList, CrudPanel, Pagination (ui:add/export/install, SSR, helper parity, Node E2E)", LynJavaTestSuite::testUiComponents);
+        test("Beginner guards: unknown <Component> at build, new ArrayList/HashMap in handlers, validation messages & fieldErrors (Node E2E)", LynJavaTestSuite::testBeginnerGuards);
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }
@@ -1319,6 +1320,135 @@ public final class LynJavaTestSuite {
             return l;
         }
         return v;
+    }
+
+    private static void testBeginnerGuards() throws Exception {
+        // 1. A <Component> no .lynj file defines is a build error at its tag, not a 500 on the first request
+        Path proj = Files.createTempDirectory("lynj-guards-");
+        Files.createDirectories(proj.resolve("ui/pages"));
+        Files.createDirectories(proj.resolve("ui/components"));
+        Java8.writeString(proj.resolve("lyn.json"), "{\"navigation\":\"mpa\"}");
+        String page = "public LynNode Home() {\n"
+            + "    boolean show = true;\n"
+            + "    List<Map<String, Object>> rows = new ArrayList<Map<String, Object>>();\n"
+            + "    return (\n"
+            + "        <main>\n"
+            + "            <DataTable rows={rows} columns={listOf()} />\n"
+            + "            {show ? <Widget /> : null}\n"
+            + "            <Statusbadge label=\"x\" />\n"
+            + "        </main>\n"
+            + "    );\n"
+            + "}\n";
+        Java8.writeString(proj.resolve("ui/pages/index.lynj"), page);
+        Java8.writeString(proj.resolve("ui/components/StatusBadge.lynj"),
+            "public LynNode StatusBadge(String label) { return (<span>{label}</span>); }\n");
+        String[] pageLines = page.split("\n");
+
+        LynProject.CheckResult res = new LynProject(LynConfig.load(proj)).checkAll();
+        ok(!res.ok(), "A missing component fails the check");
+        List<Map<String, Object>> diags = res.diagnostics();
+        eq(3, diags.size(), "One diagnostic per unknown tag (generics like List<Map<...>> are not tags): " + diags);
+        eq(6, diags.get(0).get("line"), "<DataTable> line");
+        eq(pageLines[5].indexOf("<DataTable") + 1, diags.get(0).get("col"), "<DataTable> column");
+        ok(String.valueOf(diags.get(0).get("message")).contains("Unknown component <DataTable>")
+            && String.valueOf(diags.get(0).get("message")).contains("lynj ui:add DataTable"), "Built-in component: says how to add it");
+        eq(7, diags.get(1).get("line"), "JSX nested in an expression is checked too");
+        eq(pageLines[6].indexOf("<Widget") + 1, diags.get(1).get("col"), "<Widget> column");
+        ok(String.valueOf(diags.get(1).get("message")).contains("public LynNode Widget(...)"), "Unknown component: says how to define it");
+        eq(8, diags.get(2).get("line"), "<Statusbadge> line");
+        ok(String.valueOf(diags.get(2).get("message")).contains("Did you mean <StatusBadge>?"), "Case typo: suggests the defined name");
+
+        ByteArrayOutputStream outB = new ByteArrayOutputStream(), errB = new ByteArrayOutputStream();
+        PrintStream out = new PrintStream(outB, true, "UTF-8"), err = new PrintStream(errB, true, "UTF-8");
+        eq(1, LynCli.run(new String[] { "check", proj.toString() }, out, err), "lynj check exits 1");
+        ok(errB.toString("UTF-8").contains("index.lynj:6:" + (pageLines[5].indexOf("<DataTable") + 1) + ": Unknown component <DataTable>"),
+            "lynj check prints file:line:col: " + errB);
+        boolean failed = false;
+        try { new LynAppTester(LynApp.fromDir(proj)).get("/"); } catch (CompileError ce) { failed = ce.getMessage().contains("Unknown component <DataTable>"); }
+        ok(failed, "Serving the project reports the same build error");
+
+        eq(0, LynCli.run(new String[] { "ui:add", "DataTable", proj.toString() }, out, err), "ui:add DataTable");
+        Java8.writeString(proj.resolve("ui/pages/index.lynj"), page.replace("<Statusbadge", "<StatusBadge"));
+        Java8.writeString(proj.resolve("ui/components/Widget.lynj"), "public LynNode Widget() { return (<b>w</b>); }\n");
+        outB.reset(); errB.reset();
+        eq(0, LynCli.run(new String[] { "check", proj.toString() }, out, err), "Fixed project passes: " + errB);
+        new LynAppTester(LynApp.fromDir(proj)).get("/").assertOk().assertSee("<b>w</b>");
+
+        // 2. `new` in browser code: collections become arrays/objects, exceptions Error, the rest a located build error
+        dev.lyn.compiler.JavaToJs j2j = new dev.lyn.compiler.JavaToJs(Collections.<dev.lyn.compiler.JsxAst.JsxNode>emptyList(),
+            Collections.<String>emptySet(), Collections.<String, String>emptyMap(), Collections.<String>emptySet(),
+            Collections.<String, Integer>emptyMap(), Collections.<String>emptySet());
+        eq("[]", j2j.emitExpr("new ArrayList<Object>()"), "new ArrayList<Object>()");
+        eq("[]", j2j.emitExpr("new java.util.ArrayList<>()"), "Qualified type");
+        eq("({})", j2j.emitExpr("new HashMap<String, List<Map<String, Object>>>()"), "Nested generics");
+        eq("Array.from((xs) || [])", j2j.emitExpr("new ArrayList<>(xs)"), "List copy");
+        eq("({ ...(m) })", j2j.emitExpr("new LinkedHashMap<>(m)"), "Map copy");
+        eq("Array.from(new Set(Array.from((xs) || [])))", j2j.emitExpr("new HashSet<>(xs)"), "Set copy de-duplicates");
+        eq("new Error(__pe.jv.str(\"bad\"))", j2j.emitExpr("new IllegalArgumentException(\"bad\")"), "Exception -> Error");
+        eq("new Date()", j2j.emitExpr("new Date()"), "Browser constructors stay");
+        String probe = "const xs=[1,2,2], m={a:1}; console.log(JSON.stringify([" + j2j.emitExpr("new ArrayList<>(xs)") + ", "
+            + j2j.emitExpr("new ArrayList<>(16)") + ", " + j2j.emitExpr("new HashSet<>(xs)") + ", " + j2j.emitExpr("new HashMap<>(m)")
+            + ", " + j2j.emitExpr("new HashMap<>(16)") + "]));";
+        eq("[[1,2,2],[],[1,2],{\"a\":1},{}]", runProcess(Java8.listOf("node", "-e", probe)).trim(), "Translations behave like the Java (capacity args are ignored)");
+        failed = false;
+        try { j2j.emitExpr("new BigDecimal(\"1\")"); } catch (dev.lyn.compiler.JavaToJs.UnsupportedCode u) { failed = u.getMessage().contains("cannot run in the browser"); }
+        ok(failed, "Unknown types are refused");
+        String calc = "public LynNode Calc() {\n"
+            + "    int total = state(0);\n"
+            + "    return (\n"
+            + "        <button onClick={() -> { total = new java.math.BigDecimal(\"1\").intValue(); }}>{total}</button>\n"
+            + "    );\n"
+            + "}\n";
+        CompileError located = null;
+        try { FileCompiler.compileSource(calc, "Calc.lynj", "T_NewCalc"); } catch (CompileError ce) { located = ce; }
+        ok(located != null, "`new BigDecimal` in a handler is a compile error");
+        eq(4, located.line, "...at the handler's line");
+        eq(calc.split("\n")[3].indexOf("new java.math.BigDecimal") + 1, located.col, "...and column");
+        ok(located.rawMessage.contains("`new java.math.BigDecimal(...)` cannot run in the browser"), "Message names the expression");
+
+        // 3. Validation: the message is the field problem, the fields travel in data.errors, fieldErrors() reads them
+        eq("The given data was invalid.", LynErrors.ValidationError.summary(new LinkedHashMap<String, Object>()), "Empty summary");
+        eq("a is bad", LynErrors.ValidationError.summary(Java8.<String, Object>linkedMap("a", "a is bad")), "One error");
+        eq("a is bad (and 1 more error)", LynErrors.ValidationError.summary(Java8.<String, Object>linkedMap("a", "a is bad", "b", "b is bad")), "Two");
+        eq("a is bad (and 2 more errors)", LynErrors.ValidationError.summary(Java8.<String, Object>linkedMap(
+            "a", Java8.listOf("a is bad", "a again"), "b", "x", "c", "y")), "Lists use their first message");
+
+        java.lang.reflect.Method fe = LynBase.class.getDeclaredMethod("fieldErrors", Object.class);
+        fe.setAccessible(true);
+        eq(Java8.<String, Object>linkedMap("email", "email must be a valid email", "name", "first"),
+            fe.invoke(null, new LynErrors.ValidationError(Java8.<String, Object>linkedMap("email", "email must be a valid email", "name", Java8.listOf("first", "second")))),
+            "fieldErrors(ValidationError) on the server");
+        eq(new LinkedHashMap<String, Object>(), fe.invoke(null, new IllegalStateException("x")), "fieldErrors(other) is empty");
+
+        Path jvProbe = Files.createTempFile("lynj-fe-", ".js");
+        Java8.writeString(jvProbe, "const jv = eval(require('fs').readFileSync(process.argv[2], 'utf8'))({ php: {}, global: {} });\n"
+            + "console.log(JSON.stringify([jv.fieldErrors({ data: { errors: { email: 'bad', name: ['first', 'second'] } } }),"
+            + " jv.fieldErrors(new Error('x')), jv.fieldErrors(null)]));\n");
+        eq("[{\"email\":\"bad\",\"name\":\"first\"},{},{}]",
+            runProcess(Java8.listOf("node", jvProbe.toString(), Paths.get("runtime/java.js").toAbsolutePath().toString())).trim(),
+            "fieldErrors in the browser = on the server");
+        Files.deleteIfExists(jvProbe);
+
+        LynApp app = LynApp.fromDir(Paths.get("test/fixtures/handler-errors").toAbsolutePath());
+        LynAppTester t = new LynAppTester(app);
+        t.rpc("saveContact", Java8.mapOf("name", "Ada", "email", "nope"))
+            .assertStatus(422)
+            .assertJsonPath("error", "email must be a valid email")
+            .assertJsonPath("errors.email", "email must be a valid email")
+            .assertJsonPath("data.errors.email", "email must be a valid email");
+        t.rpc("saveContact", Java8.mapOf("name", "", "email", "nope"))
+            .assertStatus(422)
+            .assertJsonPath("error", "name is required (and 1 more error)");
+        t.rpc("saveContact", Java8.mapOf("name", "Ada", "email", "ada@example.com")).assertOk().assertJsonPath("result.saved", "Ada");
+
+        // A real browser runtime: fieldErrors(err), err.getMessage(), new ArrayList/HashMap and throw in handlers
+        DevServer srv = new DevServer(app, "127.0.0.1", 0, true).start();
+        try {
+            String output = runProcess(Java8.listOf("node", Paths.get("test/node_handler_errors_test.mjs").toAbsolutePath().toString(), srv.baseUrl()));
+            ok(output.contains("NODE HANDLER ERRORS E2E PASSED!"), "Node handler errors E2E:\n" + output);
+        } finally {
+            srv.stop();
+        }
     }
 
     private static String runProcess(List<String> cmd) throws Exception {
