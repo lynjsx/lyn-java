@@ -1,5 +1,7 @@
 package dev.lyn.cli;
 
+import dev.lyn.ui.UiKit;
+
 import dev.lyn.*;
 import dev.lyn.LynProject.*;
 import dev.lyn.compiler.FileCompiler;
@@ -47,6 +49,10 @@ public final class LynCli {
             if ("clear".equals(cmd)) return cmdClear(rest, out, err);
             if ("queue:work".equals(cmd)) return cmdQueueWork(rest, out, err);
             if ("schedule:run".equals(cmd)) return cmdScheduleRun(rest, out, err);
+            if ("ui:list".equals(cmd)) return cmdUiList(rest, out, err);
+            if ("ui:add".equals(cmd)) return cmdUiAdd(rest, out, err);
+            if ("ui:export".equals(cmd)) return cmdUiExport(rest, out, err);
+            if ("ui:install".equals(cmd)) return cmdUiInstall(rest, out, err);
             if ("lsp".equals(cmd)) { new LspServer().runStdio(); return 0; }
             err.println("Unknown command: " + cmd);
             printHelp(err);
@@ -342,6 +348,101 @@ public final class LynCli {
         return 0;
     }
 
+    // --- Pre-built UI components (dev.lyn.ui.UiKit) ---
+
+    /** Splits arguments into positionals and --flag / --key=value options. */
+    private static Map<String, String> uiFlags(String[] args, List<String> positional) {
+        Map<String, String> flags = new LinkedHashMap<>();
+        for (String a : args) {
+            if (a.startsWith("--")) {
+                int eq = a.indexOf('=');
+                if (eq > 2) flags.put(a.substring(2, eq), a.substring(eq + 1));
+                else flags.put(a.substring(2), "true");
+            } else {
+                positional.add(a);
+            }
+        }
+        return flags;
+    }
+
+    /** ui/components of the project in dir (its lyn.json "ui" setting decides where ui/ is). */
+    private static Path uiComponentsDir(String dir) {
+        return UiKit.componentsDir(LynConfig.load(Paths.get(dir != null ? dir : ".")).uiDir);
+    }
+
+    private static int cmdUiList(String[] args, PrintStream out, PrintStream err) {
+        out.println("Pre-built Lyn UI components:");
+        out.println();
+        for (UiKit.Entry e : UiKit.catalog().values()) {
+            out.println(String.format("  %-13s v%-6s %s", e.name, e.version, e.description));
+            out.println(String.format("  %-21s Tags: %s", "", String.join(", ", e.tags)));
+            out.println();
+        }
+        out.println("Add one to your project:   lynj ui:add <Component> [dir]   (or --all)");
+        out.println("Export your own to share:  lynj ui:export <file.lynj> [--out=dist/ui/Name.lyn-ui.json]");
+        out.println("Install a shared bundle:   lynj ui:install <bundle.lyn-ui.json> [dir]");
+        return 0;
+    }
+
+    private static int cmdUiAdd(String[] args, PrintStream out, PrintStream err) {
+        List<String> pos = new ArrayList<>();
+        Map<String, String> flags = uiFlags(args, pos);
+        boolean all = flags.containsKey("all");
+        if (pos.isEmpty() && !all) {
+            err.println("Usage: lynj ui:add <Component> [dir] [--force]   |   lynj ui:add --all [dir] [--force]");
+            err.println("Components: " + String.join(", ", UiKit.catalog().keySet()));
+            return 1;
+        }
+        List<String> names = all ? new ArrayList<>(UiKit.catalog().keySet()) : Collections.singletonList(pos.get(0));
+        String dir = all ? (pos.isEmpty() ? null : pos.get(0)) : (pos.size() > 1 ? pos.get(1) : null);
+        Path dest = uiComponentsDir(dir);
+        for (String n : names) {
+            Path p = UiKit.add(n, dest, flags.containsKey("force"));
+            out.println("Added UI component: " + p);
+        }
+        out.println("Use it from any page, e.g. <" + UiKit.find(names.get(0)).name + " ... />");
+        return 0;
+    }
+
+    private static int cmdUiExport(String[] args, PrintStream out, PrintStream err) {
+        List<String> pos = new ArrayList<>();
+        Map<String, String> flags = uiFlags(args, pos);
+        if (pos.isEmpty()) {
+            err.println("Usage: lynj ui:export <file.lynj> [--out=path.lyn-ui.json] [--name=..] [--version=1.0.0] [--author=..] [--description=..] [--tags=a,b]");
+            return 1;
+        }
+        Path file = Paths.get(pos.get(0));
+        String name = flags.containsKey("name") ? flags.get("name") : file.getFileName().toString().replaceFirst("\\.lynj$", "");
+        Path outFile = flags.containsKey("out") ? Paths.get(flags.get("out")) : Paths.get("dist", "ui", name + ".lyn-ui.json");
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("name", name);
+        for (String k : Arrays.asList("version", "author", "description", "license")) if (flags.containsKey(k)) meta.put(k, flags.get(k));
+        if (flags.containsKey("tags")) {
+            List<Object> tags = new ArrayList<>();
+            for (String t : flags.get("tags").split(",")) if (!t.trim().isEmpty()) tags.add(t.trim());
+            meta.put("tags", tags);
+        }
+        Map<String, Object> bundle = UiKit.export(file, outFile, meta);
+        out.println("Exported shareable UI bundle: " + outFile);
+        out.println("  Components: " + String.join(", ", (List<String>) castList(bundle.get("components"))));
+        return 0;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> castList(Object o) { return (List<String>) o; }
+
+    private static int cmdUiInstall(String[] args, PrintStream out, PrintStream err) {
+        List<String> pos = new ArrayList<>();
+        Map<String, String> flags = uiFlags(args, pos);
+        if (pos.isEmpty()) {
+            err.println("Usage: lynj ui:install <bundle.lyn-ui.json> [dir] [--force]");
+            return 1;
+        }
+        Path p = UiKit.install(pos.get(0), uiComponentsDir(pos.size() > 1 ? pos.get(1) : null), flags.containsKey("force"));
+        out.println("Installed UI component: " + p);
+        return 0;
+    }
+
     private static void printHelp(PrintStream out) {
         out.println(String.join("\n",
             "lyn-java (lynj) " + LynConfig.VERSION + " — Zero-dependency full-stack JSX-in-Java 8+ framework",
@@ -356,6 +457,10 @@ public final class LynCli {
             "  lynj clear [dir]                      Remove compiled cache",
             "  lynj queue:work [--dir .lyn-queue] [--once]",
             "  lynj schedule:run                     Execute due LynSchedule cron jobs",
+            "  lynj ui:list                          List the pre-built UI components",
+            "  lynj ui:add <Component>|--all [dir] [--force]   Copy one into ui/components/",
+            "  lynj ui:export <file.lynj> [--out=..]  Package a component as a .lyn-ui.json bundle",
+            "  lynj ui:install <bundle.lyn-ui.json> [dir] [--force]",
             "  lynj lsp                              Start stdio LSP 3.17 language server",
             "  lynj version                          Show lyn-java & JDK versions"
         ));

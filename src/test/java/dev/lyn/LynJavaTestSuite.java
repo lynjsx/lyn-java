@@ -59,6 +59,7 @@ public final class LynJavaTestSuite {
         test("Security hardening (feedback #2): Studio hosts, secrets, mass assignment, live, attrs, mesh, coercion, uploads", LynJavaTestSuite::testSecurityHardening2);
         test("Source mapping: runtime stack traces and javac errors point at .lynj lines", LynJavaTestSuite::testSourceMapping);
         test("Build dirs: no lynj-build-* leaks (rebuild, failed build, close, exit, kill -9 sweep) & javac -g", LynJavaTestSuite::testBuildDirsAndDebugInfo);
+        test("UI components: DataTable, VirtualList, CrudPanel, Pagination (ui:add/export/install, SSR, helper parity, Node E2E)", LynJavaTestSuite::testUiComponents);
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }
@@ -1248,6 +1249,190 @@ public final class LynJavaTestSuite {
         if (withLock) Files.createFile(d.resolve(BuildDirs.LOCK_FILE));
         if (old) Files.setLastModifiedTime(d, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 3_600_000));
         return d;
+    }
+
+    /** Calls the browser-parity helpers from Java; the same calls run against runtime/java.js in Node. */
+    static final class HelperProbe extends LynBase {
+        static Map<String, Object> results() {
+            List<Map<String, Object>> rows = listOf(
+                mapOf("id", 3, "name", "bob", "age", "10"),
+                mapOf("id", 1, "name", "Al", "age", 9),
+                mapOf("id", 2, "name", "carl", "age", "100"),
+                mapOf("id", 4, "name", "al", "age", 9.5));
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("sortByAge", map(sortBy(rows, "age", false), x -> get(x, "id")));
+            r.put("sortByAgeDesc", map(sortBy(rows, "age", true), x -> get(x, "id")));
+            r.put("sortByName", map(sortBy(rows, "name", false), x -> get(x, "id")));
+            r.put("sortByNameDesc", map(sortBy(rows, "name", true), x -> get(x, "id")));
+            List<Object> xs = listOf(10, 20, 30, 40);
+            r.put("slice13", slice(xs, 1, 3));
+            r.put("sliceNeg", slice(xs, -5, 2));
+            r.put("sliceOver", slice(xs, 2, 99));
+            r.put("sliceBackwards", slice(xs, 3, 1));
+            r.put("range", range(3, 6));
+            r.put("rangeEmpty", range(5, 4));
+            r.put("ceilDiv", listOf(ceilDiv(31, 15), ceilDiv(30, 15), ceilDiv(0, 15), ceilDiv(5, 0), ceilDiv("7", "2")));
+            r.put("toInt", listOf(toInt("42.9"), toInt(-3.7), toInt("x"), toInt(null)));
+            r.put("withKey", withKey(mapOf("a", 1), "b", 2));
+            r.put("withKeyReplace", withKey(mapOf("a", 1, "b", 1), "a", 5));
+            r.put("without", without(listOf(1, 2, 1, 3), 1));
+            r.put("split", split("a,b,,c", ","));
+            r.put("splitEmptySep", split("abc", ""));
+            r.put("startsEnds", listOf(startsWith("lyn-java", "lyn"), endsWith("lyn-java", "java"), startsWith("x", "y")));
+            r.put("minMaxSum", listOf(min(3, 1, 2), max(listOf(4, 9, 2)), sum(listOf(1, 2, 3.5)), min()));
+            r.put("reverse", reverse(listOf(1, 2, 3)));
+            r.put("keysValues", listOf(keys(mapOf("a", 1, "b", 2)), values(mapOf("a", 1, "b", 2))));
+            return r;
+        }
+    }
+
+    private static final String JS_PROBE = String.join("\n",
+        "const jv = eval(require('fs').readFileSync(process.argv[2], 'utf8'))({ php: {}, global: {} });",
+        "const rows = [{id:3,name:'bob',age:'10'},{id:1,name:'Al',age:9},{id:2,name:'carl',age:'100'},{id:4,name:'al',age:9.5}];",
+        "const ids = (l) => l.map((x) => x.id);",
+        "const xs = [10, 20, 30, 40];",
+        "console.log(JSON.stringify({",
+        "  sortByAge: ids(jv.sortBy(rows, 'age', false)), sortByAgeDesc: ids(jv.sortBy(rows, 'age', true)),",
+        "  sortByName: ids(jv.sortBy(rows, 'name', false)), sortByNameDesc: ids(jv.sortBy(rows, 'name', true)),",
+        "  slice13: jv.slice(xs, 1, 3), sliceNeg: jv.slice(xs, -5, 2), sliceOver: jv.slice(xs, 2, 99), sliceBackwards: jv.slice(xs, 3, 1),",
+        "  range: jv.range(3, 6), rangeEmpty: jv.range(5, 4),",
+        "  ceilDiv: [jv.ceilDiv(31, 15), jv.ceilDiv(30, 15), jv.ceilDiv(0, 15), jv.ceilDiv(5, 0), jv.ceilDiv('7', '2')],",
+        "  toInt: [jv.toInt('42.9'), jv.toInt(-3.7), jv.toInt('x'), jv.toInt(null)],",
+        "  withKey: jv.withKey({a: 1}, 'b', 2), withKeyReplace: jv.withKey({a: 1, b: 1}, 'a', 5),",
+        "  without: jv.without([1, 2, 1, 3], 1), split: jv.split('a,b,,c', ','), splitEmptySep: jv.split('abc', ''),",
+        "  startsEnds: [jv.startsWith('lyn-java', 'lyn'), jv.endsWith('lyn-java', 'java'), jv.startsWith('x', 'y')],",
+        "  minMaxSum: [jv.min(3, 1, 2), jv.max([4, 9, 2]), jv.sum([1, 2, 3.5]), jv.min()],",
+        "  reverse: jv.reverse([1, 2, 3]), keysValues: [jv.keys({a: 1, b: 2}), jv.values({a: 1, b: 2})],",
+        "}));");
+
+    /** Numbers compared as doubles: Java's 1 and 1.0 and JavaScript's 1 are the same value. */
+    private static Object numbersAsDoubles(Object v) {
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof Map<?, ?>) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) m.put(String.valueOf(e.getKey()), numbersAsDoubles(e.getValue()));
+            return m;
+        }
+        if (v instanceof Collection<?>) {
+            List<Object> l = new ArrayList<>();
+            for (Object o : (Collection<?>) v) l.add(numbersAsDoubles(o));
+            return l;
+        }
+        return v;
+    }
+
+    private static String runProcess(List<String> cmd) throws Exception {
+        Process proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        String output = new String(Java8.readAllBytes(proc.getInputStream()), StandardCharsets.UTF_8);
+        int code = proc.waitFor();
+        if (code != 0) throw new AssertionError(String.join(" ", cmd) + " exited " + code + ":\n" + output);
+        return output;
+    }
+
+    private static void testUiComponents() throws Exception {
+        // Catalog: every built-in ships and compiles to the component it is named after
+        eq(Java8.listOf("DataTable", "Pagination", "VirtualList", "CrudPanel"), new ArrayList<>(dev.lyn.ui.UiKit.catalog().keySet()), "Catalog order");
+        for (dev.lyn.ui.UiKit.Entry e : dev.lyn.ui.UiKit.catalog().values()) {
+            eq(Java8.listOf(e.name), dev.lyn.ui.UiKit.componentNames(e.source(), e.name + ".lynj"), e.name + " compiles");
+        }
+        eq("DataTable", dev.lyn.ui.UiKit.find("datatable").name, "Lookup ignores case");
+
+        // ui:list / ui:add --all into a project made from the demo fixture
+        Path proj = Files.createTempDirectory("lynj-ui-");
+        Path fixture = Paths.get("test/fixtures/ui-components").toAbsolutePath();
+        try (java.util.stream.Stream<Path> s = Files.walk(fixture)) {
+            for (Path p : (Iterable<Path>) s::iterator) {
+                Path dst = proj.resolve(fixture.relativize(p).toString());
+                if (Files.isDirectory(p)) Files.createDirectories(dst); else Files.copy(p, dst);
+            }
+        }
+        ByteArrayOutputStream outB = new ByteArrayOutputStream(), errB = new ByteArrayOutputStream();
+        PrintStream out = new PrintStream(outB, true, "UTF-8"), err = new PrintStream(errB, true, "UTF-8");
+        eq(0, LynCli.run(new String[] { "ui:list" }, out, err), "ui:list");
+        String listing = outB.toString("UTF-8");
+        ok(listing.contains("DataTable") && listing.contains("VirtualList") && listing.contains("CrudPanel") && listing.contains("Pagination"), "ui:list names all four");
+        eq(0, LynCli.run(new String[] { "ui:add", "--all", proj.toString() }, out, err), "ui:add --all: " + errB);
+        for (String n : Java8.listOf("DataTable", "Pagination", "VirtualList", "CrudPanel")) {
+            Path f = proj.resolve("ui/components/" + n + ".lynj");
+            eq(dev.lyn.ui.UiKit.find(n).source(), Java8.readString(f), "ui:add copied " + n);
+        }
+        errB.reset();
+        eq(1, LynCli.run(new String[] { "ui:add", "DataTable", proj.toString() }, out, err), "ui:add refuses to overwrite");
+        ok(errB.toString("UTF-8").contains("--force"), "Overwrite error names --force");
+        eq(0, LynCli.run(new String[] { "ui:add", "datatable", proj.toString(), "--force" }, out, err), "ui:add --force");
+        eq(1, LynCli.run(new String[] { "ui:add", "Nope", proj.toString() }, out, err), "Unknown component is refused");
+
+        // ui:export -> ui:install round trip; foreign and broken bundles are refused
+        Path bundleFile = proj.resolve("dist/ui/Pager.lyn-ui.json");
+        eq(0, LynCli.run(new String[] { "ui:export", proj.resolve("ui/components/Pagination.lynj").toString(),
+            "--name=Pager", "--out=" + bundleFile, "--version=2.1.0", "--tags=nav,ssr" }, out, err), "ui:export");
+        Map<String, Object> bundle = LynJson.parseObject(Java8.readString(bundleFile));
+        eq("lyn-ui/v1", bundle.get("schema"), "Bundle schema");
+        eq("lynj", bundle.get("language"), "Bundle language");
+        eq("2.1.0", bundle.get("version"), "Bundle version");
+        eq(Java8.listOf("Pagination"), bundle.get("components"), "Bundle lists its components");
+        eq(Java8.listOf("nav", "ssr"), bundle.get("tags"), "Bundle tags");
+        Path other = Files.createTempDirectory("lynj-ui-other-");
+        eq(0, LynCli.run(new String[] { "ui:install", bundleFile.toString(), other.toString() }, out, err), "ui:install: " + errB);
+        eq(dev.lyn.ui.UiKit.find("Pagination").source(), Java8.readString(other.resolve("ui/components/Pager.lynj")), "Installed source");
+        boolean refused = false;
+        try { dev.lyn.ui.UiKit.install("{\"schema\":\"lyn-ui/v1\",\"name\":\"X\",\"source\":\"<?php function X() {}\"}", other, false); }
+        catch (IllegalArgumentException e) { refused = e.getMessage().contains("PHP"); }
+        ok(refused, "A Lyn for PHP bundle is refused");
+        refused = false;
+        try { dev.lyn.ui.UiKit.install("{\"schema\":\"lyn-ui/v1\",\"language\":\"lynj\",\"name\":\"../evil\",\"source\":\"x\"}", other, false); }
+        catch (IllegalArgumentException e) { refused = e.getMessage().contains("Invalid component name"); }
+        ok(refused, "Bundle names cannot escape the components directory");
+        refused = false;
+        try { dev.lyn.ui.UiKit.install("{\"schema\":\"other/v9\"}", other, false); }
+        catch (IllegalArgumentException e) { refused = e.getMessage().contains("schema"); }
+        ok(refused, "Unknown schema is refused");
+
+        // Server rendering of the demo page
+        LynApp app = LynApp.fromDir(proj);
+        String html = new LynAppTester(app).get("/").assertStatus(200).body();
+        String plain = html.replaceAll("<!--[^>]*-->", "").replaceAll("<[^>]+>", "");
+        ok(plain.contains("Showing 1–15 of 40"), "DataTable SSR range");
+        ok(plain.contains("Window 1–17 of 10000"), "VirtualList SSR window");
+        ok(plain.contains("3 total") && plain.contains("Grace 1"), "CrudPanel SSR rows");
+        ok(html.contains("<a href=\"/people?page=5\" aria-current=\"page\""), "Pagination marks the current page");
+        ok(!html.contains(" key=\""), "key props never reach the HTML");
+        ok(html.contains("<!--pe:t:1-->3<!--/pe:t:1--> total"), "A text binding ends before the static text after it");
+        ok(html.contains("data-pe-comp=\"DataTable\"") && html.contains("data-pe-comp=\"VirtualList\"")
+            && html.contains("data-pe-comp=\"CrudPanel\"") && !html.contains("data-pe-comp=\"Pagination\""), "Pagination is static, the others are islands");
+
+        // Translator: an assigned ternary stays one assignment; derived values are computed once per update
+        String js = FileCompiler.compileSource(String.join("\n",
+            "public LynNode Flip() {",
+            "    String dir = state(\"ASC\");",
+            "    int n = state(1);",
+            "    int twice = n * 2;",
+            "    return (<button onClick={() -> { dir = eq(dir, \"ASC\") ? \"DESC\" : \"ASC\"; n += twice; }}>{dir} {twice}</button>);",
+            "}"), "Flip.lynj", "F_flip").jsComponents().get("Flip");
+        ok(js.contains("s.dir = (__pe.jv.truthy(__pe.jv.eq(s.dir, \"ASC\")) ? (\"DESC\") : (\"ASC\"))"), "Ternary assignment:\n" + js);
+        ok(js.contains("s.n += __pe.d(s, \"twice\", () => (s.n * 2))"), "Compound assignment reads a memoized derived value:\n" + js);
+
+        // Java and browser helpers agree
+        Path probe = Files.createTempFile("lynj-jv-probe", ".cjs");
+        Java8.writeString(probe, JS_PROBE);
+        String nodeOut = runProcess(Java8.listOf("node", probe.toString(), Paths.get("runtime/java.js").toAbsolutePath().toString()));
+        Object fromJs = numbersAsDoubles(LynJson.parse(nodeOut.trim()));
+        Object fromJava = numbersAsDoubles(LynJson.parse(LynJson.stringify(HelperProbe.results())));
+        @SuppressWarnings("unchecked") Map<String, Object> jsMap = (Map<String, Object>) fromJs;
+        @SuppressWarnings("unchecked") Map<String, Object> javaMap = (Map<String, Object>) fromJava;
+        for (String k : javaMap.keySet()) eq(jsMap.get(k), javaMap.get(k), "Helper parity (Java = browser): " + k);
+        eq(Java8.listOf(1.0, 4.0, 3.0, 2.0), javaMap.get("sortByAge"), "sortBy compares numeric strings as numbers");
+        eq(Java8.listOf(1.0, 4.0, 3.0, 2.0), javaMap.get("sortByName"), "sortBy is case-insensitive and stable");
+
+        // A real browser runtime drives every component
+        DevServer srv = new DevServer(app, "127.0.0.1", 0, true).start();
+        try {
+            String output = runProcess(Java8.listOf("node", Paths.get("test/node_ui_components_test.mjs").toAbsolutePath().toString(), srv.baseUrl()));
+            ok(output.contains("NODE UI COMPONENTS E2E PASSED!"), "Node UI components E2E:\n" + output);
+        } finally {
+            srv.stop();
+            app.project().close();
+        }
     }
 
     private static void testSourceMapping() throws Exception {

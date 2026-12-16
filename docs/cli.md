@@ -15,6 +15,10 @@ Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or 
 | `lynj clear [dir]` | Delete compiled cache directory |
 | `lynj queue:work` | Run durable `LynQueue` background jobs (`--dir`, `--once`) |
 | `lynj schedule:run` | Execute all due `LynSchedule` 5-field cron tasks |
+| `lynj ui:list` | List the pre-built UI components ([UI Components](ui-components.md)) |
+| `lynj ui:add <Component>` | Copy a component into `ui/components/` (`--all` for every one, `--force` to overwrite) |
+| `lynj ui:export <file.lynj>` | Package a component as a shareable `.lyn-ui.json` bundle (`--out`, `--version`, `--author`, `--tags`) |
+| `lynj ui:install <bundle>` | Install a `.lyn-ui.json` bundle into `ui/components/` |
 | `lynj lsp` | Launch built-in stdio LSP 3.17 language server |
 | `lynj version` | Print `lyn-java` and host JDK version |
 

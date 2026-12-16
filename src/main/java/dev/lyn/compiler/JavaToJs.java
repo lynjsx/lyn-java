@@ -16,7 +16,8 @@ public final class JavaToJs {
         "truthy", "str", "num", "eq", "ne", "get", "size", "len", "isEmpty",
         "upper", "lower", "trim", "contains", "startsWith", "endsWith", "join", "split",
         "map", "filter", "find", "any", "count", "sort", "reverse", "concat",
-        "keys", "values", "min", "max", "sum", "zIndex", "zIndexNext", "zIndexRelease"
+        "keys", "values", "min", "max", "sum", "zIndex", "zIndexNext", "zIndexRelease",
+        "toInt", "ceilDiv", "range", "slice", "sortBy", "withKey", "without"
     );
 
     private static final Map<String, String> HTML_ENTITIES = Java8.stringMap(
@@ -220,6 +221,16 @@ public final class JavaToJs {
         Matcher jm = Pattern.compile("\\A__lyn_jsx__\\((\\d+)\\)\\z").matcher(code);
         if (jm.matches()) {
             return emitJsxVnode(jsxNodes.get(Integer.parseInt(jm.group(1))));
+        }
+
+        // Assignment binds loosest: `x = c ? a : b` must assign the ternary, not test an assignment
+        int asg = findTopLevelAssignment(code);
+        if (asg >= 0) {
+            int opStart = asg > 0 && "+-*/%".indexOf(code.charAt(asg - 1)) >= 0 ? asg - 1 : asg;
+            String lhs = code.substring(0, opStart).trim();
+            if (ASSIGN_TARGET.matcher(lhs).matches()) {
+                return transpileTokens(lhs) + " " + code.substring(opStart, asg + 1) + " " + emitExpr(code.substring(asg + 1));
+            }
         }
 
         int arrow = findLambdaArrow(code);
@@ -499,7 +510,8 @@ public final class JavaToJs {
         if (word.equals("true") || word.equals("false") || word.equals("null")) return word;
         if (locals.contains(word)) return word;
         if (stateVars.contains(word)) return "s." + word;
-        if (derivedVars.containsKey(word)) return "(" + emitExpr(derivedVars.get(word)) + ")";
+        // computed once per update (and again after a state change) however many bindings read it: see __pe.d
+        if (derivedVars.containsKey(word)) return "__pe.d(s, " + LynJson.quote(word) + ", () => (" + emitExpr(derivedVars.get(word)) + "))";
         if (propVars.contains(word)) return "p." + word;
         return word;
     }
@@ -587,6 +599,38 @@ public final class JavaToJs {
         }
         mNamed.appendTail(sb);
         return sb.toString();
+    }
+
+    /** A variable, field chain or indexed element: what may stand left of `=` (`x`, `a.b`, `xs[i]`). */
+    private static final Pattern ASSIGN_TARGET = Pattern.compile("\\A[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*|\\[[^\\]]*\\])*\\z");
+
+    /** Index of the first `=` at depth 0 that assigns (not `==`, `!=`, `<=`, `>=` or `->`), or -1. */
+    private static int findTopLevelAssignment(String code) {
+        int pd = 0, bd = 0, sd = 0;
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c == '"' || c == '\'') {
+                i++;
+                while (i < code.length() && code.charAt(i) != c) { if (code.charAt(i) == '\\') i++; i++; }
+                continue;
+            }
+            if (c == '(') pd++;
+            else if (c == ')') pd--;
+            else if (c == '{') bd++;
+            else if (c == '}') bd--;
+            else if (c == '[') sd++;
+            else if (c == ']') sd--;
+            else if (c == '=' && pd == 0 && bd == 0 && sd == 0) {
+                char prev = i > 0 ? code.charAt(i - 1) : ' ';
+                char next = i + 1 < code.length() ? code.charAt(i + 1) : ' ';
+                if (next == '=') { i++; continue; }
+                if (prev == '=' || prev == '!' || prev == '<' || prev == '>') continue;
+                return i;
+            } else if (pd == 0 && bd == 0 && sd == 0 && (c == '?' || (c == '-' && i + 1 < code.length() && code.charAt(i + 1) == '>'))) {
+                return -1; // a ternary or lambda comes first: any `=` after it belongs to an operand
+            }
+        }
+        return -1;
     }
 
     private static int findLambdaArrow(String code) {

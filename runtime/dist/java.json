@@ -36,6 +36,13 @@
   "min": "min(...n){const r=1===n.length&&Array.isArray(n[0])?n[0]:n;return r.length?Math.min(...r.map(toNum)):null}",
   "max": "max(...a){const r=1===a.length&&Array.isArray(a[0])?a[0]:a;return r.length?Math.max(...r.map(toNum)):null}",
   "sum": "sum(r,t){if(!Array.isArray(r))return 0;let e=0;for(let u=0;u<r.length;u++)e+=toNum(t?t(r[u],u):r[u]);return e}",
+  "toInt": "toInt:t=>Math.trunc(toNum(t))",
+  "ceilDiv": "ceilDiv(t,c){const r=Math.trunc(toNum(c));return r<=0?0:Math.ceil(Math.trunc(toNum(t))/r)}",
+  "range": "range(t,r){const u=Math.trunc(toNum(t)),n=Math.trunc(toNum(r)),o=[];for(let t=u;t<=n;t++)o.push(t);return o}",
+  "slice": "slice(t,a,r){if(!Array.isArray(t))return[];const n=t.length,h=Math.max(0,Math.min(n,Math.trunc(toNum(a)))),u=null==r?n:Math.max(h,Math.min(n,Math.trunc(toNum(r))));return t.slice(h,u)}",
+  "sortBy": "sortBy(r,t,e){if(!Array.isArray(r))return[];const o=r=>\"number\"==typeof r||\"string\"==typeof r&&\"\"!==r.trim()&&!Number.isNaN(Number(r)),n=!0===e?-1:1;return r.slice().sort((r,e)=>{const s=null==r?null:r[t],u=null==e?null:e[t];let l;if(o(s)&&o(u))l=Number(s)-Number(u);else{const r=toStr(s).toLowerCase(),t=toStr(u).toLowerCase();l=r<t?-1:r>t?1:0}return n*(l<0?-1:l>0?1:0)})}",
+  "withKey": "withKey(t,r,s){const a=isMap(t)?Object.assign({},t):{};return a[toStr(r)]=s,a}",
+  "without": "without:(r,a)=>Array.isArray(r)?r.filter(r=>!jv.eq(r,a)):[]",
   "zIndex": "zIndex:(o,t)=>(({base:0,dropdown:1e3,sticky:1100,overlay:1200,modal:1300,popover:1400,toast:1500,tooltip:1600}[toStr(o||\"base\")]??0)+toNum(t))",
   "zIndexNext": "zIndexNext(l){const o=global.__lynZ||(global.__lynZ={}),n=toStr(l||\"modal\"),t=(void 0!==o[n]?o[n]:jv.zIndex(n,0))+1;return o[n]=t,t}",
   "zIndexRelease": "zIndexRelease(l,a){const n=global.__lynZ||(global.__lynZ={}),e=toStr(l||\"modal\");return n[e]===a&&(n[e]=Math.max(jv.zIndex(e,0),a-1)),null}"
@@ -123,6 +130,28 @@
   ],
   "sum": [
    "toNum"
+  ],
+  "toInt": [
+   "toNum"
+  ],
+  "ceilDiv": [
+   "toNum"
+  ],
+  "range": [
+   "toNum"
+  ],
+  "slice": [
+   "toNum"
+  ],
+  "sortBy": [
+   "toStr"
+  ],
+  "withKey": [
+   "isMap",
+   "toStr"
+  ],
+  "without": [
+   "eq"
   ],
   "zIndex": [
    "toStr",

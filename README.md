@@ -80,6 +80,7 @@ Open `http://127.0.0.1:8084/` for the app and `http://127.0.0.1:8084/_lyn/studio
 | [CLI Reference](docs/cli.md) | `lynj new`, `serve`, `check`, `list`, `compile`, `queue:work`, `lsp` |
 | [Components & State](docs/components.md) | `state()`, derived expressions, `call()`, HTML5 DnD, `zIndexNext()` |
 | [Pages, Layouts & SPA](docs/pages.md) | File routing, `[id].lynj`, `layout.lynj`, reactive `Page.*`, `navigate()` |
+| [UI Components](docs/ui-components.md) | Pre-built `DataTable`, `VirtualList`, `CrudPanel`, `Pagination`; `lynj ui:add`, shareable bundles |
 | [Shared Context](docs/context.md) | Cross-island `context()` sharing |
 | [Browser Stdlib](docs/browser-stdlib.md) | Tree-shaken `__pe.jv.*` Java helpers |
 | [Endpoints & Uploads](docs/endpoints.md) | `@Route`, `@Auth`, `@RateLimit`, `validate()`, multipart uploads |

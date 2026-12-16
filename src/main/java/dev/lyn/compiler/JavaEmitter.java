@@ -462,7 +462,9 @@ public final class JavaEmitter {
             if (isReact) {
                 int tid = ++plan.textSeq;
                 plan.texts.add(new TextBind(tid, code));
-                return "rawHtml(" + LynJson.quote("<!--pe:t:" + tid + "-->") + " + _renderChild(" + code + "))";
+                // The end marker keeps the value its own text node: text right after it ("{n} total") is not overwritten
+                return "rawHtml(" + LynJson.quote("<!--pe:t:" + tid + "-->") + " + _renderChild(" + code + ") + "
+                    + LynJson.quote("<!--/pe:t:" + tid + "-->") + ")";
             }
             return "_renderChild(" + code + ")";
         }

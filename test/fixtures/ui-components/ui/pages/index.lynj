@@ -1,0 +1,28 @@
+private List<Map<String, Object>> people(int n) {
+    List<String> names = listOf("Ada", "Grace", "Alan", "Edsger", "Barbara", "Donald", "Ken", "Margaret");
+    List<String> cities = listOf("Lisbon", "Oslo", "Austin", "Kyoto", "Lagos");
+    List<Map<String, Object>> out = new ArrayList<>();
+    for (int i = 1; i <= n; i++) {
+        out.add(mapOf("id", i, "name", names.get(i % names.size()) + " " + i, "city", cities.get(i % cities.size()), "age", 20 + (i * 7) % 50));
+    }
+    return out;
+}
+
+public LynNode Home() {
+    List<Map<String, Object>> cols = listOf(
+        mapOf("key", "id", "label", "ID"),
+        mapOf("key", "name", "label", "Name"),
+        mapOf("key", "city", "label", "City"),
+        mapOf("key", "age", "label", "Age"));
+    List<Map<String, Object>> crudCols = listOf(
+        mapOf("key", "name", "label", "Name", "required", true),
+        mapOf("key", "city", "label", "City"));
+    return (
+        <main>
+            <div id="dt"><DataTable rows={people(40)} columns={cols} perPage={15} title="People" /></div>
+            <div id="vl"><VirtualList rows={people(10000)} columns={cols} rowHeight={40} height={400} /></div>
+            <div id="cp"><CrudPanel title="Contacts" columns={crudCols} initialRows={people(3)} perPage={2} /></div>
+            <div id="pg"><Pagination page={5} lastPage={10} total={200} perPage={20} baseUrl="/people?page=" /></div>
+        </main>
+    );
+}

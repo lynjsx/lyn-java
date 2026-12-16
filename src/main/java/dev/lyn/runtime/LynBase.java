@@ -101,7 +101,8 @@ public abstract class LynBase {
     }
 
     protected static String _renderAttr(String name, Object val) {
-        if (val == null || "html".equals(name)) return "";
+        // key identifies list items to the browser's diff (runtime/blocks.js), which never writes it to the DOM either
+        if (val == null || "html".equals(name) || "key".equals(name)) return "";
         String attr = "className".equals(name) ? "class" : ("htmlFor".equals(name) ? "for" : name);
         if (attr == null || !ATTR_NAME.matcher(attr).matches()) return "";
         String lowerName = attr.toLowerCase(Locale.ROOT);
@@ -262,6 +263,161 @@ public abstract class LynBase {
     protected static <T> List<T> concat(Collection<T> list, T item) {
         List<T> out = new ArrayList<>(list != null ? list : Collections.<T>emptyList());
         out.add(item);
+        return out;
+    }
+
+    protected static boolean startsWith(Object s, Object prefix) { return str(s).startsWith(str(prefix)); }
+    protected static boolean endsWith(Object s, Object suffix) { return str(s).endsWith(str(suffix)); }
+
+    /** Splits on a literal separator (not a regex), keeping empty parts like JavaScript's String.split. */
+    protected static List<String> split(Object s, Object sep) {
+        String text = str(s), d = str(sep);
+        List<String> out = new ArrayList<>();
+        if (d.isEmpty()) {
+            for (int i = 0; i < text.length(); i++) out.add(String.valueOf(text.charAt(i)));
+            return out;
+        }
+        int from = 0, at;
+        while ((at = text.indexOf(d, from)) >= 0) {
+            out.add(text.substring(from, at));
+            from = at + d.length();
+        }
+        out.add(text.substring(from));
+        return out;
+    }
+
+    /** Sorted copy, by string value. */
+    protected static <T> List<T> sort(Collection<T> list) {
+        List<T> out = list != null ? new ArrayList<>(list) : new ArrayList<T>();
+        out.sort((a, b) -> str(a).compareTo(str(b)));
+        return out;
+    }
+
+    /** Sorted copy using cmp, which compiles to the same (a, b) => number function in the browser. */
+    protected static <T> List<T> sort(Collection<T> list, Comparator<T> cmp) {
+        List<T> out = list != null ? new ArrayList<>(list) : new ArrayList<T>();
+        out.sort(cmp);
+        return out;
+    }
+
+    /**
+     * Copy sorted by one map key: numerically when both values are numbers (or numeric strings), otherwise
+     * case-insensitively as text. Stable, so rows with equal keys keep their order.
+     */
+    protected static <T> List<T> sortBy(Collection<T> list, Object key, boolean desc) {
+        List<T> out = list != null ? new ArrayList<>(list) : new ArrayList<T>();
+        int sign = desc ? -1 : 1;
+        out.sort((x, y) -> {
+            Object a = get(x, key), b = get(y, key);
+            int c;
+            if (isNumeric(a) && isNumeric(b)) c = Double.compare(num(a), num(b));
+            else c = str(a).toLowerCase(Locale.ROOT).compareTo(str(b).toLowerCase(Locale.ROOT));
+            return sign * Integer.signum(c);
+        });
+        return out;
+    }
+
+    private static boolean isNumeric(Object v) {
+        if (v instanceof Number) return true;
+        if (!(v instanceof String) || ((String) v).trim().isEmpty()) return false;
+        try { Double.parseDouble(((String) v).trim()); return true; } catch (NumberFormatException e) { return false; }
+    }
+
+    protected static Object reverse(Object v) {
+        if (v instanceof Collection<?>) {
+            List<Object> out = new ArrayList<Object>((Collection<?>) v);
+            Collections.reverse(out);
+            return out;
+        }
+        return new StringBuilder(str(v)).reverse().toString();
+    }
+
+    protected static List<String> keys(Object m) {
+        List<String> out = new ArrayList<>();
+        if (m instanceof Map<?, ?>) for (Object k : ((Map<?, ?>) m).keySet()) out.add(str(k));
+        return out;
+    }
+
+    protected static List<Object> values(Object m) {
+        return m instanceof Map<?, ?> ? new ArrayList<Object>(((Map<?, ?>) m).values()) : new ArrayList<Object>();
+    }
+
+    /** min(a, b, ...) or min(list): the smallest as a number, or null when there is nothing to compare. */
+    protected static Double min(Object... args) {
+        List<Object> flat = flatArgs(args);
+        if (flat.isEmpty()) return null;
+        double m = Double.POSITIVE_INFINITY;
+        for (Object o : flat) m = Math.min(m, num(o));
+        return m;
+    }
+
+    protected static Double max(Object... args) {
+        List<Object> flat = flatArgs(args);
+        if (flat.isEmpty()) return null;
+        double m = Double.NEGATIVE_INFINITY;
+        for (Object o : flat) m = Math.max(m, num(o));
+        return m;
+    }
+
+    private static List<Object> flatArgs(Object[] args) {
+        if (args == null) return new ArrayList<>();
+        if (args.length == 1 && args[0] instanceof Collection<?>) return new ArrayList<Object>((Collection<?>) args[0]);
+        return new ArrayList<Object>(Arrays.asList(args));
+    }
+
+    protected static double sum(Collection<?> list) {
+        double acc = 0;
+        if (list != null) for (Object o : list) acc += num(o);
+        return acc;
+    }
+
+    protected static <T> double sum(Collection<T> list, Function<T, ?> fn) {
+        double acc = 0;
+        if (list != null) for (T o : list) acc += num(fn.apply(o));
+        return acc;
+    }
+
+    /** A number truncated toward zero, 0 for anything that isn't one (form values arrive as strings). */
+    protected static int toInt(Object v) { return (int) num(v); }
+
+    /** a / b rounded up (page counts): ceilDiv(31, 15) is 3. 0 when b is not positive. */
+    protected static int ceilDiv(Object a, Object b) {
+        int d = toInt(b);
+        if (d <= 0) return 0;
+        return (int) Math.ceil(toInt(a) / (double) d);
+    }
+
+    /** The integers from..to, both included; empty when to is less than from. */
+    protected static List<Integer> range(Object from, Object to) {
+        int a = toInt(from), b = toInt(to);
+        List<Integer> out = new ArrayList<>();
+        for (int i = a; i <= b; i++) out.add(i);
+        return out;
+    }
+
+    /** Elements [from, to) as a new list, with both bounds clamped to the list, like JavaScript's Array.slice. */
+    protected static <T> List<T> slice(Collection<T> list, Object from, Object to) {
+        List<T> src = list != null ? new ArrayList<>(list) : new ArrayList<T>();
+        int n = src.size();
+        int a = Math.max(0, Math.min(n, toInt(from)));
+        int b = to == null ? n : Math.max(a, Math.min(n, toInt(to)));
+        return new ArrayList<>(src.subList(a, b));
+    }
+
+    protected static <T> List<T> slice(Collection<T> list, Object from) { return slice(list, from, null); }
+
+    /** A copy of the map with key set to value: state updates replace a map instead of changing it. */
+    protected static Map<String, Object> withKey(Object m, Object key, Object value) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (m instanceof Map<?, ?>) for (Map.Entry<?, ?> e : ((Map<?, ?>) m).entrySet()) out.put(str(e.getKey()), e.getValue());
+        out.put(str(key), value);
+        return out;
+    }
+
+    /** A copy of the list without the elements equal (eq) to item. */
+    protected static <T> List<T> without(Collection<T> list, Object item) {
+        List<T> out = new ArrayList<>();
+        if (list != null) for (T x : list) if (!eq(x, item)) out.add(x);
         return out;
     }
 

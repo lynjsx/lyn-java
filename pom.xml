@@ -35,6 +35,10 @@
                 <directory>runtime/dist</directory>
                 <targetPath>dev/lyn/runtime/dist</targetPath>
             </resource>
+            <resource>
+                <!-- the pre-built UI components (dev/lyn/ui/components/*.lynj) -->
+                <directory>src/main/resources</directory>
+            </resource>
         </resources>
     </build>
 </project>

@@ -17,7 +17,12 @@ Lyn Java lets you write idiomatic Java collection, string, and math helpers insi
 - `size(x)` / `len(x)` / `isEmpty(x)` — works on `List`, `Map`, and `String`
 - `get(obj, key)` / `obj.get(key)` — safe map key or list index lookup
 - `concat(list, item)` — return new list with `item` appended
-- `sort(list)`, `reverse(list)`, `keys(map)`, `values(map)`
+- `sort(list)` / `sort(list, (a, b) -> ...)`, `reverse(list)`, `keys(map)`, `values(map)`
+- `sortBy(list, key, desc)` — sort maps by one key: numerically when both values are numbers (or numeric strings), else case-insensitively; stable
+- `slice(list, from, to)` — elements `[from, to)`, bounds clamped like JavaScript's `Array.slice`
+- `range(from, to)` — the integers `from..to`, both included
+- `withKey(map, key, value)` — a copy of the map with one key set (state updates replace a map rather than change it)
+- `without(list, item)` — a copy without the elements equal to `item`
 - `listOf(...)` / `List.of(...)` / `Arrays.asList(...)` → JS `[...]`
 - `mapOf(k1, v1, ...)` / `Map.of(k1, v1, ...)` → JS `{k1: v1, ...}`
 
@@ -31,8 +36,13 @@ Lyn Java lets you write idiomatic Java collection, string, and math helpers insi
 - `join(sep, list)`, `split(sep, s)`
 
 ### Math & Z-Index
-- `min(list)`, `max(list)`, `sum(list)`
+- `min(a, b, ...)` / `min(list)`, `max(...)`, `sum(list)` / `sum(list, x -> ...)` — numbers (`Double`/`double` in Java)
+- `toInt(x)` — a number truncated to an `int`, `0` for anything that isn't one (form values arrive as strings)
+- `ceilDiv(a, b)` — `a / b` rounded up, for page counts
+- `Math.max`, `Math.min`, `Math.abs` and the other `Math.*` calls pass through to JavaScript's `Math` unchanged. Casts such as `(int) x` don't translate: use `toInt(x)` in code that runs in the browser.
 - `zIndex(layer)`, `zIndexNext(layer)`, `zIndexRelease(layer, val)`
+
+Derived values (a component local computed from state) are computed once per browser update, however many bindings read them, and again after the next state change.
 
 ## Tree-Shaking in Action
 

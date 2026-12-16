@@ -27,7 +27,7 @@ MARKER="$CLASSES_DIR/.built"
 NEED_BUILD=0
 if [ ! -f "$MARKER" ]; then
   NEED_BUILD=1
-elif [ -n "$(find "$ROOT_DIR/src/main/java" -name '*.java' -newer "$MARKER" 2>/dev/null)" ]; then
+elif [ -n "$(find "$ROOT_DIR/src/main/java" "$ROOT_DIR/src/main/resources" -type f -newer "$MARKER" 2>/dev/null)" ]; then
   NEED_BUILD=1
 fi
 
@@ -40,6 +40,9 @@ if [ "$NEED_BUILD" = "1" ]; then
   fi
   if [ -d "$ROOT_DIR/runtime/dist" ]; then
     cp -f "$ROOT_DIR/runtime/dist/"* "$CLASSES_DIR/dev/lyn/runtime/dist/"
+  fi
+  if [ -d "$ROOT_DIR/src/main/resources" ]; then
+    cp -R "$ROOT_DIR/src/main/resources/." "$CLASSES_DIR/"
   fi
   touch "$MARKER"
 fi

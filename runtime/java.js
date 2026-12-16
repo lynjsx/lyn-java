@@ -120,6 +120,52 @@
       for (let i = 0; i < arr.length; i++) acc += toNum(fn ? fn(arr[i], i) : arr[i]);
       return acc;
     },
+    toInt(v) {
+      return Math.trunc(toNum(v));
+    },
+    ceilDiv(a, b) {
+      const d = Math.trunc(toNum(b));
+      return d <= 0 ? 0 : Math.ceil(Math.trunc(toNum(a)) / d);
+    },
+    range(from, to) {
+      const a = Math.trunc(toNum(from));
+      const b = Math.trunc(toNum(to));
+      const out = [];
+      for (let i = a; i <= b; i++) out.push(i);
+      return out;
+    },
+    slice(arr, from, to) {
+      if (!Array.isArray(arr)) return [];
+      const n = arr.length;
+      const a = Math.max(0, Math.min(n, Math.trunc(toNum(from))));
+      const b = to === undefined || to === null ? n : Math.max(a, Math.min(n, Math.trunc(toNum(to))));
+      return arr.slice(a, b);
+    },
+    sortBy(arr, key, desc) {
+      if (!Array.isArray(arr)) return [];
+      const numeric = (v) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v))));
+      const sign = desc === true ? -1 : 1;
+      return arr.slice().sort((x, y) => {
+        const a = x === null || x === undefined ? null : x[key];
+        const b = y === null || y === undefined ? null : y[key];
+        let c;
+        if (numeric(a) && numeric(b)) c = Number(a) - Number(b);
+        else {
+          const sa = toStr(a).toLowerCase();
+          const sb = toStr(b).toLowerCase();
+          c = sa < sb ? -1 : (sa > sb ? 1 : 0);
+        }
+        return sign * (c < 0 ? -1 : (c > 0 ? 1 : 0));
+      });
+    },
+    withKey(m, key, value) {
+      const out = isMap(m) ? Object.assign({}, m) : {};
+      out[toStr(key)] = value;
+      return out;
+    },
+    without(arr, item) {
+      return Array.isArray(arr) ? arr.filter((v) => !jv.eq(v, item)) : [];
+    },
     zIndex(layer, offset) {
       const base = { base: 0, dropdown: 1000, sticky: 1100, overlay: 1200, modal: 1300, popover: 1400, toast: 1500, tooltip: 1600 };
       return (base[toStr(layer || 'base')] ?? 0) + toNum(offset);

@@ -668,6 +668,24 @@
     since: (obj, tick) => stamps.get(obj) > tick
   };
 
+  // Derived values (a .lynj local computed from state) are read by many bindings of one update. __pe.d(s, name, fn)
+  // computes each once per island until state changes again or the island updates: derivedEpoch counts both.
+  let derivedEpoch = 0;
+  const derivedCache = new WeakMap(); // island state => Map(name => { epoch, value })
+  function derived(s, name, fn) {
+    if (s === null || typeof s !== 'object') return fn();
+    let cache = derivedCache.get(s);
+    if (!cache) {
+      cache = new Map();
+      derivedCache.set(s, cache);
+    }
+    const hit = cache.get(name);
+    if (hit && hit.epoch === derivedEpoch) return hit.value;
+    const value = fn();
+    cache.set(name, { epoch: derivedEpoch, value });
+    return value;
+  }
+
   // A PHP array is a list or a map; JSON gives the browser an Array for a list (and for []), so the first
   // non-numeric key turns it into an object, as PHP's $a['name'] = ... on a list would keep both
   const INDEX = /^(0|[1-9][0-9]*)$/;
@@ -675,7 +693,11 @@
   /**
    * @param onRoot called with the replacement when target itself turns from a list into an object
    */
-  function reactive(target, onChange, onRoot) {
+  function reactive(target, onStateChange, onRoot) {
+    const onChange = () => {
+      derivedEpoch++;
+      onStateChange();
+    };
     const proxies = new WeakMap();
     const raws = new WeakMap();
     const parents = new WeakMap(); // raw list => { obj: raw parent, key }
@@ -950,6 +972,7 @@
     }
 
     function update() {
+      derivedEpoch++; // props, navigation or a live value may have changed: derived values are computed afresh
       const [htmlChanged, blocksChanged] = rendering(() => {
         updateTexts();
         updatePage();
@@ -1080,7 +1103,7 @@
   };
 
   global.__lyn = lyn;
-  global.__pe = Object.assign(global.__pe || {}, { php, fn: (global.__pe && global.__pe.fn) || {} });
+  global.__pe = Object.assign(global.__pe || {}, { php, d: derived, fn: (global.__pe && global.__pe.fn) || {} });
 
   whenReady(hydrateAll);
 })(typeof window !== 'undefined' ? window : globalThis);
