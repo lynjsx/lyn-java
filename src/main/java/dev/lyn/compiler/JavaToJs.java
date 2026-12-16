@@ -93,7 +93,13 @@ public final class JavaToJs {
         // A number argument is a Java initial capacity: Array.from(16) and {...16} are empty, as intended
         if (NEW_LIST.contains(simple)) return first == null ? "[]" : "Array.from((" + first + ") || [])";
         if (NEW_SET.contains(simple)) return first == null ? "[]" : "Array.from(new Set(Array.from((" + first + ") || [])))";
-        if (NEW_MAP.contains(simple)) return first == null ? "({})" : "({ ...(" + first + ") })";
+        // A copy keeps the map's key order (a JS spread would list integer-like keys first); a TreeMap sorts its keys
+        if (NEW_MAP.contains(simple)) {
+            if (first == null) return "({})";
+            String fn = simple.equals("TreeMap") ? "sortedMap" : "copyMap";
+            usedJv.add(fn);
+            return "__pe.jv." + fn + "(" + first + ")";
+        }
         if (simple.endsWith("Exception") || simple.endsWith("Error") || simple.equals("Throwable")) {
             if (first == null) return "new Error()";
             usedJv.add("str");
@@ -390,10 +396,30 @@ public final class JavaToJs {
                 continue;
             }
 
+            // A number literal: Java's suffixes (5L, 1.5d, 2f) and underscores (1_000) go, 0x1F and 0b101 stay, an octal
+            // 010 becomes 0o10 (8, which strict-mode JS can't write as 010)
             if (Character.isDigit(c)) {
                 int s = i++;
-                while (i < len && (Character.isDigit(code.charAt(i)) || code.charAt(i) == '.')) i++;
-                out.append(code, s, i);
+                if (c == '0' && i < len && "xXbB".indexOf(code.charAt(i)) >= 0) {
+                    i++;
+                    while (i < len && (Character.isLetterOrDigit(code.charAt(i)) || code.charAt(i) == '_')) i++;
+                    out.append(code.substring(s, i).replace("_", "").replaceAll("[lL]$", ""));
+                    continue;
+                }
+                while (i < len && (Character.isDigit(code.charAt(i)) || code.charAt(i) == '.' || code.charAt(i) == '_')) i++;
+                if (i < len && (code.charAt(i) == 'e' || code.charAt(i) == 'E')) {
+                    int j = i + 1;
+                    if (j < len && (code.charAt(j) == '+' || code.charAt(j) == '-')) j++;
+                    if (j < len && Character.isDigit(code.charAt(j))) {
+                        i = j;
+                        while (i < len && (Character.isDigit(code.charAt(i)) || code.charAt(i) == '_')) i++;
+                    }
+                }
+                String lit = code.substring(s, i).replace("_", "");
+                if (i < len && "lLdDfF".indexOf(code.charAt(i)) >= 0
+                    && (i + 1 >= len || !Character.isJavaIdentifierPart(code.charAt(i + 1)))) i++;
+                if (lit.matches("0[0-7]+")) lit = "0o" + lit.substring(1);
+                out.append(lit);
                 continue;
             }
 
@@ -464,24 +490,14 @@ public final class JavaToJs {
                 if (word.equals("Map") && code.startsWith(".of(", i)) {
                     int[] pEnd = new int[1];
                     String inner = Analyzer.readParens(code, i + 3, pEnd);
-                    List<String> args = Analyzer.splitArgs(inner);
-                    List<String> pairs = new ArrayList<>();
-                    for (int k = 0; k + 1 < args.size(); k += 2) {
-                        pairs.add(emitExpr(args.get(k)) + ": " + emitExpr(args.get(k + 1)));
-                    }
-                    out.append("({").append(String.join(", ", pairs)).append("})");
+                    out.append(emitMapLiteral(Analyzer.splitArgs(inner)));
                     i = pEnd[0];
                     continue;
                 }
                 if (word.equals("mapOf") && i < len && code.charAt(i) == '(') {
                     int[] pEnd = new int[1];
                     String inner = Analyzer.readParens(code, i, pEnd);
-                    List<String> args = Analyzer.splitArgs(inner);
-                    List<String> pairs = new ArrayList<>();
-                    for (int k = 0; k + 1 < args.size(); k += 2) {
-                        pairs.add(emitExpr(args.get(k)) + ": " + emitExpr(args.get(k + 1)));
-                    }
-                    out.append("({").append(String.join(", ", pairs)).append("})");
+                    out.append(emitMapLiteral(Analyzer.splitArgs(inner)));
                     i = pEnd[0];
                     continue;
                 }
@@ -641,6 +657,86 @@ public final class JavaToJs {
             i++;
         }
         return out.toString();
+    }
+
+    /**
+     * mapOf(k1, v1, ...) / Map.of(...) as JS. On the server mapOf is a LinkedHashMap with String.valueOf keys, in
+     * the order written; a JS object lists integer-like keys ("10", "2") first, ascending. So a plain object literal
+     * when every key is a literal that JS keeps in place (most maps), else __pe.php.object([[k, v], ...]), which
+     * keeps the order. Literal keys are written as String.valueOf writes them (1 is "1", 1.5 is "1.5", null is
+     * "null"); computed ones go through __pe.jv.key(), its browser equivalent.
+     */
+    private String emitMapLiteral(List<String> args) {
+        List<String> keys = new ArrayList<>();
+        List<String> values = new ArrayList<>();
+        List<String> literal = new ArrayList<>();
+        boolean allLiteral = true;
+        for (int k = 0; k + 1 < args.size(); k += 2) {
+            String lit = literalKey(args.get(k).trim());
+            if (lit == null) {
+                allLiteral = false;
+                usedJv.add("key");
+                keys.add("__pe.jv.key(" + emitExpr(args.get(k)) + ")");
+            } else {
+                literal.add(lit);
+                keys.add(LynJson.quote(lit));
+            }
+            values.add(emitExpr(args.get(k + 1)));
+        }
+        List<String> pairs = new ArrayList<>();
+        if (allLiteral && keptInJsOrder(literal)) {
+            for (int k = 0; k < keys.size(); k++) pairs.add(keys.get(k) + ": " + values.get(k));
+            return "({" + String.join(", ", pairs) + "})";
+        }
+        for (int k = 0; k < keys.size(); k++) pairs.add("[" + keys.get(k) + ", " + values.get(k) + "]");
+        return "__pe.php.object([" + String.join(", ", pairs) + "])";
+    }
+
+    private static final Pattern INT_LITERAL = Pattern.compile("-?(?:0|[1-9][0-9]*)[lL]?");
+    private static final Pattern DOUBLE_LITERAL = Pattern.compile("-?(?:[0-9]+\\.[0-9]*|\\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?[dDfF]?");
+    private static final Pattern JS_INDEX_KEY = Pattern.compile("0|[1-9][0-9]*");
+
+    /** The key a literal gives a mapOf on the server (String.valueOf of it), or null when it isn't a simple literal. */
+    static String literalKey(String a) {
+        if (a.length() >= 2 && a.charAt(0) == '"' && a.charAt(a.length() - 1) == '"' && a.indexOf('\\') < 0
+            && a.indexOf('"', 1) == a.length() - 1) {
+            return a.substring(1, a.length() - 1);
+        }
+        if (a.length() == 3 && a.charAt(0) == '\'' && a.charAt(2) == '\'' && a.charAt(1) != '\\') return a.substring(1, 2);
+        if (a.equals("true") || a.equals("false") || a.equals("null")) return a;
+        try {
+            if (INT_LITERAL.matcher(a).matches()) {
+                String digits = a.replaceAll("[lL]$", "");
+                return a.length() == digits.length() ? String.valueOf(Integer.parseInt(digits)) : String.valueOf(Long.parseLong(digits));
+            }
+            if (DOUBLE_LITERAL.matcher(a).matches() && a.matches(".*[.eEdDfF].*")) {
+                char last = Character.toLowerCase(a.charAt(a.length() - 1));
+                return last == 'f' ? String.valueOf(Float.parseFloat(a)) : String.valueOf(Double.parseDouble(a));
+            }
+        } catch (NumberFormatException e) {
+            return null; // out of int's range without L: javac says so on the server
+        }
+        return null;
+    }
+
+    /** Whether a JS object literal with these keys lists them in this order (and none is "__proto__", which a literal can't hold). */
+    static boolean keptInJsOrder(List<String> keys) {
+        boolean pastIndex = false;
+        long last = -1;
+        Set<String> seen = new HashSet<>();
+        for (String k : keys) {
+            if (k.equals("__proto__")) return false;
+            if (!seen.add(k)) continue; // a repeated key keeps its first place, in Java and in JS
+            boolean index = JS_INDEX_KEY.matcher(k).matches() && (k.length() < 10 || Long.parseLong(k) < 4294967295L);
+            if (index) {
+                long n = Long.parseLong(k);
+                if (pastIndex || n <= last) return false;
+                last = n;
+            } else {
+                pastIndex = true;
+            }
+        }
+        return true;
     }
 
     private String resolveVar(String word) {
