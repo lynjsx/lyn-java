@@ -85,6 +85,23 @@ tasks.updateById(created.get("id"), mapOf("col", "done"));
 tasks.destroy(created.get("id"));
 ```
 
+### Transactions
+
+On a JDBC connection, `transaction(...)` commits when the work returns and rolls back when it throws (the exception is rethrown). Nested calls use SAVEPOINTs. A model's live event goes out only after COMMIT, and not at all after a ROLLBACK, so subscribers never re-read a row that isn't visible yet:
+
+```java
+LynDb.Conn db = LynDb.connection();
+Map<String, Object> order = db.transaction(() -> {
+    Map<String, Object> o = orders.create(mapOf("title", "Audit"));
+    lines.create(mapOf("order_id", o.get("id"), "sku", "A-1"));
+    return o;
+}); // both live events are published here
+
+db.afterCommit(() -> mailer.sendReceipt(order)); // your own work, also run after COMMIT
+```
+
+A transaction you begin on the JDBC connection yourself (`setAutoCommit(false)`) is seen too: the events wait until it is over and go out at the next write or `db.flushDeferred()`. Lyn can't tell its COMMIT from a ROLLBACK, so prefer `transaction(...)`. The default sqlite3 CLI driver runs every statement in its own process, so no transaction can span two statements: `transaction(...)` throws `UnsupportedOperationException` there.
+
 ### Mass assignment
 
 `create` and `updateById` usually receive a map straight from the browser (an RPC argument or a form). If that map could set any column, a user could send `{"title":"x","role":"admin"}`. A model is therefore closed until you say which columns it accepts:

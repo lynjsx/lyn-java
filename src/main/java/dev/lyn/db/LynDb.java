@@ -21,14 +21,24 @@ import java.util.stream.Collectors;
 public final class LynDb {
     private static final Map<String, Supplier<Conn>> FACTORIES = new ConcurrentHashMap<>();
     private static final Map<String, Conn> CONNECTIONS = new ConcurrentHashMap<>();
+    /** Bumped whenever a connection is added, replaced or reset: caches of database rows compare it (see generation()). */
+    private static final java.util.concurrent.atomic.AtomicLong GENERATION = new java.util.concurrent.atomic.AtomicLong();
 
     private LynDb() {}
+
+    /**
+     * Changes whenever {@link #register}, {@link #connect}, {@link #connectJdbc} or {@link #reset} could point a
+     * connection name at another database. Process-wide caches of rows (such as {@code Permissions}' per-user
+     * permissions) drop their entries when it changes, so one database never sees another's values.
+     */
+    public static long generation() { return GENERATION.get(); }
 
     public static void register(Supplier<Conn> factory) { register("default", factory); }
 
     public static void register(String name, Supplier<Conn> factory) {
         FACTORIES.put(name, factory);
         CONNECTIONS.remove(name);
+        GENERATION.incrementAndGet();
     }
 
     public static Conn connect(String sqlitePath) { return connect(sqlitePath, "default", false); }
@@ -36,12 +46,14 @@ public final class LynDb {
     public static Conn connect(String sqlitePath, String name, boolean wal) {
         Conn c = new Conn(sqlitePath, wal, null);
         CONNECTIONS.put(name, c);
+        GENERATION.incrementAndGet();
         return c;
     }
 
     public static Conn connectJdbc(java.sql.Connection jdbcConn, String name) {
         Conn c = new Conn(":jdbc:", false, jdbcConn);
         CONNECTIONS.put(name, c);
+        GENERATION.incrementAndGet();
         return c;
     }
 
@@ -79,6 +91,7 @@ public final class LynDb {
     public static void reset() {
         FACTORIES.clear();
         CONNECTIONS.clear();
+        GENERATION.incrementAndGet();
     }
 
     public static final class Conn {
@@ -355,6 +368,152 @@ public final class LynDb {
             if (params == null) return;
             for (int i = 0; i < params.size(); i++) ps.setObject(i + 1, params.get(i));
         }
+
+        // ---- Transactions (JDBC connections) ----
+
+        /** Levels of transaction() open on this connection: 1 is the outermost, deeper ones are SAVEPOINTs. */
+        private volatile int txDepth = 0;
+        /** afterCommit() work per open transaction() level (index 0 is the outermost). */
+        private final List<List<Runnable>> afterCommitLevels = new ArrayList<>();
+        /** afterCommit() work from inside a transaction begun on the JDBC connection itself, run once it ends. */
+        private final List<Runnable> deferred = new ArrayList<>();
+
+        /**
+         * Runs {@code work} in a transaction and returns its result: COMMIT when it returns, ROLLBACK when it throws
+         * (the exception is rethrown). A nested call, or a call inside a transaction begun on the JDBC connection
+         * itself, uses a SAVEPOINT. Calls on one connection are serialized, since all threads share it.
+         *
+         * <p>Needs a JDBC connection: the sqlite3 CLI driver runs every statement in its own process, so no
+         * transaction can span two statements there.
+         */
+        public <T> T transaction(Supplier<T> work) {
+            if (jdbc == null) {
+                throw new UnsupportedOperationException("LynDb transactions need a JDBC connection (LynDb.connectJdbc): "
+                    + "the sqlite3 CLI driver runs each statement in its own process");
+            }
+            List<Runnable> committed;
+            T result;
+            synchronized (this) {
+                boolean outermost;
+                Savepoint savepoint = null;
+                try {
+                    outermost = txDepth == 0 && jdbc.getAutoCommit();
+                    if (outermost) jdbc.setAutoCommit(false);
+                    else savepoint = jdbc.setSavepoint();
+                } catch (SQLException e) {
+                    throw new RuntimeException("JDBC transaction error: " + e.getMessage(), e);
+                }
+                txDepth++;
+                afterCommitLevels.add(new ArrayList<Runnable>());
+                try {
+                    result = work.get();
+                    if (outermost) jdbc.commit();
+                    else releaseSavepoint(savepoint);
+                } catch (RuntimeException | Error | SQLException e) {
+                    try {
+                        if (outermost) jdbc.rollback();
+                        else jdbc.rollback(savepoint);
+                    } catch (SQLException re) {
+                        e.addSuppressed(re);
+                    }
+                    endLevel(outermost); // its afterCommit() work is dropped
+                    if (e instanceof SQLException) throw new RuntimeException("JDBC commit error: " + e.getMessage(), e);
+                    if (e instanceof Error) throw (Error) e;
+                    throw (RuntimeException) e;
+                }
+                committed = endLevel(outermost);
+                if (txDepth > 0) {
+                    // A SAVEPOINT was released: its work waits for the enclosing transaction()
+                    afterCommitLevels.get(afterCommitLevels.size() - 1).addAll(committed);
+                    return result;
+                }
+            }
+            // Outside the lock; still deferred if a transaction begun on the connection itself is open
+            for (Runnable r : committed) afterCommit(r);
+            return result;
+        }
+
+        /** {@link #transaction(Supplier)} for work with no result. */
+        public void transaction(Runnable work) {
+            transaction(() -> { work.run(); return null; });
+        }
+
+        private List<Runnable> endLevel(boolean outermost) {
+            List<Runnable> level = afterCommitLevels.remove(afterCommitLevels.size() - 1);
+            txDepth--;
+            if (outermost) {
+                try {
+                    jdbc.setAutoCommit(true);
+                } catch (SQLException e) {
+                    System.err.println("[lyn] could not restore JDBC auto-commit: " + e.getMessage());
+                }
+            }
+            return level;
+        }
+
+        private void releaseSavepoint(Savepoint savepoint) throws SQLException {
+            try {
+                jdbc.releaseSavepoint(savepoint);
+            } catch (SQLFeatureNotSupportedException ignored) {
+                // Released at COMMIT anyway
+            }
+        }
+
+        /**
+         * Whether a transaction is open on this connection: one begun by {@link #transaction(Supplier)} (checked
+         * first: Lyn's own depth doesn't depend on what the driver reports) or on the JDBC connection directly
+         * ({@code setAutoCommit(false)}). Always false on the sqlite3 CLI driver, where none can stay open.
+         */
+        public boolean inTransaction() {
+            if (txDepth > 0) return true;
+            if (jdbc == null) return false;
+            try {
+                return !jdbc.getAutoCommit();
+            } catch (SQLException e) {
+                return false;
+            }
+        }
+
+        /**
+         * Runs {@code work} once the current transaction has committed, or now when none is open. Work registered
+         * inside {@link #transaction(Supplier)} is dropped if that transaction (or the SAVEPOINT it was registered
+         * in) rolls back. Inside a transaction begun on the JDBC connection itself, Lyn can't see the COMMIT: the work
+         * runs once the transaction is over, however it ended, at the next afterCommit() or {@link #flushDeferred()}.
+         */
+        public void afterCommit(Runnable work) {
+            synchronized (this) {
+                if (txDepth > 0) {
+                    afterCommitLevels.get(afterCommitLevels.size() - 1).add(work);
+                    return;
+                }
+                if (inTransaction()) {
+                    deferred.add(work);
+                    return;
+                }
+            }
+            flushDeferred();
+            runAfterCommit(work);
+        }
+
+        /** Runs work afterCommit() held for a transaction begun on the JDBC connection, if it has ended. */
+        public void flushDeferred() {
+            List<Runnable> pending;
+            synchronized (this) {
+                if (deferred.isEmpty() || inTransaction()) return;
+                pending = new ArrayList<>(deferred);
+                deferred.clear();
+            }
+            for (Runnable r : pending) runAfterCommit(r);
+        }
+
+        private static void runAfterCommit(Runnable work) {
+            try {
+                work.run();
+            } catch (RuntimeException e) {
+                // The data is committed: a failing listener mustn't look like a failed write
+                System.err.println("[lyn] afterCommit work failed: " + e);
+            }
+        }
     }
 
     public static final class Query {
@@ -551,7 +710,8 @@ public final class LynDb {
                 Map<String, Object> p = new LinkedHashMap<>();
                 p.put("action", action);
                 p.put("id", id);
-                LiveHub.global().notify(liveChannel, p);
+                // Not before COMMIT: subscribers would re-read a row that isn't visible yet, or that a ROLLBACK undoes
+                LynDb.connection().afterCommit(() -> LiveHub.global().notify(liveChannel, p));
             }
         }
     }

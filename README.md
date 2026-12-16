@@ -110,3 +110,11 @@ For AI coding assistants and LLMs, see [llms.txt](llms.txt).
 | [Microservices](docs/microservices.md) | `LynService` HMAC-SHA256 RPC mesh & `--split` |
 | [Spring Boot & Servlet](docs/spring-and-servlet.md) | Zero-dep Thymeleaf/JSP `ViewHelper`, `jakarta.servlet` & `javax.servlet` |
 | [Studio, HMR, LSP & Testing](docs/studio-lsp-testing.md) | State-preserving HMR (`/_lyn/hmr`), `/_lyn/studio`, `lynj lsp`, and `LynAppTester` |
+
+## Running Lyn Java's own tests
+
+```bash
+bin/test
+```
+
+It compiles `src/main/java` to Java 8 bytecode, compiles the tests, and runs `dev.lyn.LynJavaTestSuite`, which also runs the browser runtime's tests in Node. It needs a JDK 8 or newer (`$JAVA_HOME`, else `javac` on `PATH`), `node` and `sqlite3`. CI runs it on JDK 8, 17, 25 and 27 (`.github/workflows/tests.yml`).
