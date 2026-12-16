@@ -101,16 +101,57 @@ public final class LynApp {
 
         LynResponse res;
         try {
-            res = chain.apply(req);
+            if (config.maxBodyBytes > 0 && req.rawBytes.length > config.maxBodyBytes) {
+                res = LynResponse.json(Java8.linkedMap("ok", false, "error", "Request body too large"), 413);
+            } else {
+                res = chain.apply(req);
+            }
         } catch (Throwable err) {
             res = handleError(err, req);
         }
+        res = hardenResponse(res);
 
         double ms = (System.nanoTime() - t0) / 1_000_000.0;
         if (!req.path.startsWith("/_lyn/studio") && !req.path.startsWith("/_lyn/assets") && !req.path.equals("/_lyn/hmr")) {
             profiler.record(req.method, req.path, res.status, ms);
         }
         return res;
+    }
+
+    /** Default security headers (never overriding the app's own) and CRLF-safe header values. */
+    private static LynResponse hardenResponse(LynResponse res) {
+        if (res == null) res = LynResponse.text("", 204);
+        res.headerIfAbsent("X-Content-Type-Options", "nosniff");
+        res.headerIfAbsent("X-Frame-Options", "SAMEORIGIN");
+        res.headerIfAbsent("Referrer-Policy", "strict-origin-when-cross-origin");
+        return res.sanitizeHeaders();
+    }
+
+    public static boolean isLoopback(String ip) {
+        if (ip == null) return false;
+        String a = ip.trim();
+        if (a.startsWith("[") && a.endsWith("]")) a = a.substring(1, a.length() - 1);
+        return a.startsWith("127.") || a.equals("::1") || a.equals("0:0:0:0:0:0:0:1") || a.equals("localhost")
+            || a.startsWith("::ffff:127.");
+    }
+
+    /** Browser-reported cross-site request (Fetch Metadata). Non-browser clients don't send it. */
+    private boolean isCrossSite(LynRequest req) {
+        if (!config.csrf) return false;
+        String site = req.header("sec-fetch-site");
+        return site != null && site.trim().equalsIgnoreCase("cross-site");
+    }
+
+    private static boolean isSafeMethod(String m) {
+        return m.equals("GET") || m.equals("HEAD") || m.equals("OPTIONS");
+    }
+
+    private static LynResponse forbidden(String msg) {
+        return LynResponse.json(Java8.linkedMap("ok", false, "error", msg), 403);
+    }
+
+    private boolean studioAllowed(LynRequest req) {
+        return config.studioEnabled() && (config.studioRemote || isLoopback(req.remoteAddr));
     }
 
     private LynResponse dispatch(LynRequest req) {
@@ -121,13 +162,20 @@ public final class LynApp {
             Map<String, Object> h = new LinkedHashMap<>();
             h.put("ok", true);
             h.put("framework", "lyn-java");
-            h.put("version", LynConfig.VERSION);
-            h.put("java", System.getProperty("java.version"));
+            if (config.dev) {
+                h.put("version", LynConfig.VERSION);
+                h.put("java", System.getProperty("java.version"));
+            }
             h.put("hash", project.versionHash());
             return LynResponse.json(h);
         }
 
-        if (config.studio && (path.equals("/_lyn/studio") || path.startsWith("/_lyn/studio/"))) {
+        if ((path.equals("/_lyn/studio") || path.startsWith("/_lyn/studio/")) && studioAllowed(req)) {
+            if (!isSafeMethod(method)) {
+                if (isCrossSite(req) || !"1".equals(req.header("x-lyn-studio"))) {
+                    return forbidden("Studio actions require the X-Lyn-Studio header from the same site");
+                }
+            }
             return studio.handle(req);
         }
 
@@ -147,6 +195,12 @@ public final class LynApp {
 
         if (path.equals(config.rpcPath)) {
             if (!method.equals("POST")) return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method not allowed"), 405);
+            if (config.csrf) {
+                // A custom header forces a CORS preflight that Lyn never approves: cross-site forms can't send it.
+                if (isCrossSite(req) || req.header("x-lyn-rpc") == null) {
+                    return forbidden("RPC requests require the X-Lyn-Rpc header from the same site");
+                }
+            }
             return handleRpc(req);
         }
 
@@ -156,6 +210,7 @@ public final class LynApp {
 
         Match<EndpointRoute> epMatch = project.matchEndpoint(method, path);
         if (epMatch != null) {
+            if (!isSafeMethod(method) && isCrossSite(req)) return forbidden("Cross-site request refused");
             req.routeParams = epMatch.params();
             return handleEndpoint(epMatch.route(), epMatch.params(), req);
         }
@@ -168,6 +223,8 @@ public final class LynApp {
         if (method.equals("GET") || method.equals("HEAD")) {
             Match<PageRoute> pm = project.matchPage(path);
             if (pm != null) {
+                LynResponse denied = checkPageAuth(pm.route(), req);
+                if (denied != null) return denied;
                 RenderResult out = project.renderPage(pm.route(), pm.params(), path, req.query(), req.user);
                 if (out.redirectUrl() != null) {
                     return LynResponse.redirect(out.redirectUrl(), out.redirectStatus());
@@ -183,6 +240,36 @@ public final class LynApp {
         return LynResponse.html("<h1>404 Not Found</h1><p>No route matches <code>" + LynProject.escHtml(path) + "</code></p>", 404, Collections.<String, String>emptyMap());
     }
 
+    /** Enforces @Auth on the page component: login redirect / 401 for guests, 403 for missing abilities. */
+    private LynResponse checkPageAuth(PageRoute route, LynRequest req) {
+        CompEntry ce = project.components().get(route.comp());
+        if (ce == null || ce.auth() == null) return null;
+        int status = project.serverRegistry().authStatus(ce.auth(), req.user);
+        if (status == 0) return null;
+        if (status == 401 && config.loginPath != null && !config.loginPath.isEmpty()) {
+            String next = req.path + (req.queryString.isEmpty() ? "" : "?" + req.queryString);
+            String sep = config.loginPath.contains("?") ? "&" : "?";
+            try {
+                return LynResponse.redirect(config.loginPath + sep + "next=" + java.net.URLEncoder.encode(next, "UTF-8"), 302);
+            } catch (java.io.UnsupportedEncodingException e) {
+                return LynResponse.redirect(config.loginPath, 302);
+            }
+        }
+        String title = status == 401 ? "401 Authentication required" : "403 Forbidden";
+        return LynResponse.html("<!doctype html><title>" + title + "</title><h1>" + title + "</h1>", status,
+            Java8.mapOf("Cache-Control", "no-store"));
+    }
+
+    /** Error text safe to show a client: HTTP/validation messages always, anything else only in dev. */
+    private String publicErrorMessage(Throwable err) {
+        if (err instanceof HttpError || err instanceof ValidationError) return String.valueOf(err.getMessage());
+        if (config.dev) return err.getMessage() != null ? err.getMessage() : err.toString();
+        return "Internal server error";
+    }
+
+    private static final int MAX_BATCH = 50;
+    private static final int MAX_LIVE_CHANNELS = 50;
+
     @SuppressWarnings("unchecked")
     private LynResponse handleRpc(LynRequest req) {
         Map<String, Object> payload = req.jsonMap();
@@ -194,6 +281,9 @@ public final class LynApp {
 
         if (payload.get("batch") instanceof List<?>) {
             List<?> batch = (List<?>) payload.get("batch");
+            if (batch.size() > MAX_BATCH) {
+                return LynResponse.json(Java8.linkedMap("ok", false, "error", "Batch too large (max " + MAX_BATCH + ")"), 413);
+            }
             List<Map<String, Object>> results = new ArrayList<>();
             for (Object item : batch) {
                 if (!(item instanceof Map<?, ?>)) continue;
@@ -208,7 +298,13 @@ public final class LynApp {
                     ok.put("result", res);
                     results.add(ok);
                 } catch (Throwable err) {
-                    results.add(Java8.linkedMap("ok", false, "error", String.valueOf(err.getMessage())));
+                    Map<String, Object> fail = Java8.linkedMap("ok", false, "error", publicErrorMessage(err));
+                    if (err instanceof HttpError) fail.put("status", ((HttpError) err).status);
+                    if (err instanceof ValidationError) {
+                        fail.put("status", 422);
+                        fail.put("errors", ((ValidationError) err).errors);
+                    }
+                    results.add(fail);
                 }
             }
             return LynResponse.json(Java8.linkedMap("ok", true, "results", results));
@@ -233,15 +329,25 @@ public final class LynApp {
             for (String ch : chRaw.split(",")) {
                 String t = ch.trim();
                 if (t.isEmpty()) continue;
-                if (!hub.isAllowed(t)) {
+                if (!hub.isAllowed(t) || !hub.isAuthorized(t, req.user)) {
                     return LynResponse.json(Java8.linkedMap("ok", false, "error", "Channel '" + t + "' is not allowed"), 403);
                 }
-                channels.add(t);
+                if (!channels.contains(t)) channels.add(t);
+                if (channels.size() > MAX_LIVE_CHANNELS) {
+                    return LynResponse.json(Java8.linkedMap("ok", false, "error", "Too many channels (max " + MAX_LIVE_CHANNELS + ")"), 400);
+                }
             }
         }
 
         String curStr = req.query("cursor") != null ? req.query("cursor") : req.query("since");
-        long cursor = (curStr != null && !Java8.isBlank(curStr)) ? Long.parseLong(curStr.trim()) : 0L;
+        long cursor = 0L;
+        if (curStr != null && !Java8.isBlank(curStr)) {
+            try {
+                cursor = Long.parseLong(curStr.trim());
+            } catch (NumberFormatException e) {
+                return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid cursor"), 400);
+            }
+        }
 
         String accept = req.header("accept");
         if ("1".equals(req.query("stream")) || (accept != null && accept.toLowerCase(Locale.ROOT).contains("text/event-stream"))) {
@@ -269,9 +375,8 @@ public final class LynApp {
     }
 
     private LynResponse handleEndpoint(EndpointRoute ep, Map<String, String> params, LynRequest req) {
-        if (ep.auth() != null && req.user == null) {
-            return LynResponse.json(Java8.linkedMap("ok", false, "error", "Authentication required"), 401);
-        }
+        project.serverRegistry().checkAuth(ep.auth(), req.user);
+        project.serverRegistry().checkRateLimit("endpoint:" + ep.name(), ep.rateLimit(), req.remoteAddr);
         ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), req.user);
         Object res = ComponentContext.withContext(ctx, () -> {
             Class<?>[] pTypes = ep.method().getParameterTypes();
@@ -302,12 +407,19 @@ public final class LynApp {
     }
 
     private LynResponse serveStatic(String path) {
-        if (!Files.isDirectory(config.publicDir) || path.contains("..")) return null;
+        if (!Files.isDirectory(config.publicDir) || path.contains("..") || path.indexOf('\0') >= 0 || path.contains("\\")) return null;
         String rel = path.replaceAll("^/+", "");
         if (rel.isEmpty()) return null;
-        Path full = config.publicDir.resolve(rel).normalize();
-        if (!full.startsWith(config.publicDir) || !Files.isRegularFile(full)) return null;
+        // No dotfiles (.env, .git, .htpasswd…) except the /.well-known/ convention
+        for (String seg : rel.split("/")) {
+            if (seg.startsWith(".") && !(seg.equals(".well-known") && rel.startsWith(".well-known/"))) return null;
+        }
+        Path pub = config.publicDir.toAbsolutePath().normalize();
+        Path full = pub.resolve(rel).normalize();
+        if (!full.startsWith(pub) || !Files.isRegularFile(full)) return null;
         try {
+            // Symlinks must not lead outside public/
+            if (!full.toRealPath().startsWith(pub.toRealPath())) return null;
             byte[] bytes = Files.readAllBytes(full);
             String fn = full.getFileName().toString();
             int dot = fn.lastIndexOf('.');

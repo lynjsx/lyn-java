@@ -56,7 +56,7 @@ In a `.lynj` endpoint:
 public Map<String, Object> uploadFile(LynRequest req) {
     UploadedFile f = req.file("file");
     if (f == null) throw new LynErrors.HttpError("No file provided", 400);
-    String key = "attachments/" + System.currentTimeMillis() + "_" + f.filename;
+    String key = "attachments/" + System.currentTimeMillis() + "_" + f.safeFilename();
     LynStorage.disk("local").put(key, f.bytes);
     return mapOf("ok", true, "filename", f.filename, "size", f.bytes.length, "key", key);
 }
@@ -69,3 +69,8 @@ LynCall up = call("/api/upload", mapOf("method", "POST", "lazy", true));
 // <input type="file" onChange={e -> { up.run(e.target.files[0]); }} />
 // Progress bar width: up.progress + "%"
 ```
+
+## Upload Safety
+
+- `UploadedFile.filename` is the raw name the client sent. Use `safeFilename()` (basename only; no `../`, control characters or leading dots; at most 200 chars) when building keys or paths, or `file.saveInto(dir)`, which uses it and refuses to write outside `dir`.
+- Request bodies are capped by `max_body_bytes` in `lyn.json` (default 10 MiB). Larger uploads get `413`. Raise the cap for apps that accept big files.

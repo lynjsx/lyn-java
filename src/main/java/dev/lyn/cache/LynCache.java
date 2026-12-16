@@ -183,7 +183,8 @@ public final class LynCache {
         @Override public void flush() {}
 
         public Object command(String... parts) {
-            try (Socket sock = new Socket(host, port)) {
+            try (Socket sock = new Socket()) {
+                sock.connect(new java.net.InetSocketAddress(host, port), timeoutMs);
                 sock.setSoTimeout(timeoutMs);
                 OutputStream out = sock.getOutputStream();
                 BufferedInputStream in = new BufferedInputStream(sock.getInputStream());

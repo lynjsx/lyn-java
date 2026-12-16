@@ -167,10 +167,18 @@ public final class BrowserRuntime {
         String jvBundle = emitJavaHelpers(usedJv);
         String inline = jvBundle + (compJs != null ? compJs : "");
         if (!inline.isEmpty()) {
-            inline = inline.replace("</script>", "<\\/script>").replace("</SCRIPT>", "<\\/SCRIPT>");
+            inline = escapeInlineScript(inline);
             sb.append("<script>\n").append(inline).append("\n</script>\n");
         }
         if (stateHtml != null && !stateHtml.isEmpty()) sb.append(stateHtml);
         return sb.toString();
+    }
+
+    private static final java.util.regex.Pattern SCRIPT_CLOSE = java.util.regex.Pattern.compile("</(script)", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** Makes JS safe inside an inline <script>: no closing tag in any letter case and no "<!--" (script-data escape states). */
+    public static String escapeInlineScript(String js) {
+        if (js == null) return "";
+        return SCRIPT_CLOSE.matcher(js).replaceAll("<\\\\/$1").replace("<!--", "<\\!--");
     }
 }

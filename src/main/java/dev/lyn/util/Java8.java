@@ -34,6 +34,26 @@ public final class Java8 {
         return out.toByteArray();
     }
 
+    /** Thrown by {@link #readAllBytes(InputStream, long)} when the stream exceeds the limit. */
+    public static final class TooLargeException extends IOException {
+        public TooLargeException(long limit) { super("Body exceeds " + limit + " bytes"); }
+    }
+
+    /** Reads at most {@code limit} bytes (limit <= 0: unlimited); throws TooLargeException beyond it. */
+    public static byte[] readAllBytes(InputStream in, long limit) throws IOException {
+        if (limit <= 0) return readAllBytes(in);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        long total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > limit) throw new TooLargeException(limit);
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
     public static byte[] readNBytes(InputStream in, int len) throws IOException {
         if (len <= 0) return new byte[0];
         byte[] buf = new byte[len];

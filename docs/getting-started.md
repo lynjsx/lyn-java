@@ -71,11 +71,22 @@ my-app/
   "dev": true,
   "studio": true,
   "rpc_path": "/_lyn/rpc",
-  "live_path": "/_lyn/live"
+  "live_path": "/_lyn/live",
+  "max_body_bytes": 10485760,
+  "login_path": "/login",
+  "csrf": true,
+  "studio_remote": false
 }
 ```
 
-Set `LYN_ENV=production` (or pass `--prod` to `lynj serve`) to disable hot-reload polling and ship **0 bytes JS** on static pages when `navigation` is `"mpa"`.
+Set `LYN_ENV=production` (or pass `--prod` to `lynj serve`) to disable hot-reload polling and ship **0 bytes JS** on static pages when `navigation` is `"mpa"`. Production mode also turns Lyn Studio off, hides versions in `/_lyn/health`, masks internal error messages, and requires `LYN_APP_SECRET`.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `max_body_bytes` | `10485760` | Largest accepted request body; bigger requests get `413` |
+| `login_path` | none | Where guests are redirected (with `?next=`) from `@Auth` pages; without it they get `401` |
+| `csrf` | `true` | Require `X-Lyn-Rpc` on RPC and refuse `Sec-Fetch-Site: cross-site` RPC/unsafe endpoint calls |
+| `studio_remote` | `false` | Serve Lyn Studio (dev only) to non-loopback clients, e.g. inside a dev container |
 
 ## Booting Programmatically from Java
 

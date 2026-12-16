@@ -41,8 +41,22 @@ public final class ServletAdapter {
         }
 
         byte[] body = new byte[0];
-        Object inObj = invoke(servletReq, "getInputStream");
-        if (inObj instanceof InputStream) body = Java8.readAllBytes((InputStream) inObj);
+        long max = app.config().maxBodyBytes;
+        try {
+            String cl = headers.get("content-length");
+            if (max > 0 && cl != null && Long.parseLong(cl.trim()) > max) throw new Java8.TooLargeException(max);
+            Object inObj = invoke(servletReq, "getInputStream");
+            if (inObj instanceof InputStream) body = Java8.readAllBytes((InputStream) inObj, max);
+        } catch (Java8.TooLargeException | NumberFormatException tooLarge) {
+            invoke(servletRes, "setStatus", new Class<?>[]{ int.class }, new Object[]{ tooLarge instanceof NumberFormatException ? 400 : 413 });
+            invoke(servletRes, "setHeader", new Class<?>[]{ String.class, String.class }, new Object[]{ "Content-Type", "application/json; charset=utf-8" });
+            Object outObj = invoke(servletRes, "getOutputStream");
+            if (outObj instanceof OutputStream) {
+                ((OutputStream) outObj).write("{\"ok\":false,\"error\":\"Request body too large\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                ((OutputStream) outObj).flush();
+            }
+            return;
+        }
 
         LynRequest lreq = new LynRequest(method, path, qs, headers, body, remoteAddr, user);
         LynResponse lres = app.handle(lreq);

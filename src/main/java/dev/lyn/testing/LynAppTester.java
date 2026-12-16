@@ -72,15 +72,28 @@ public final class LynAppTester {
         return request("POST", pathAndQuery, Java8.mapOf("Content-Type", "application/json"), bytes);
     }
 
+    /** Calls a server function the way the browser runtime does (JSON body + X-Lyn-Rpc header). */
     public Result rpc(String fn, Object... args) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("fn", fn);
         payload.put("args", Arrays.asList(args));
-        return postJson(app.config().rpcPath, payload);
+        return rpcRequest(payload);
     }
 
     public Result rpcBatch(List<Map<String, Object>> calls) {
-        return postJson(app.config().rpcPath, Java8.linkedMap("batch", calls));
+        return rpcRequest(Java8.linkedMap("batch", calls));
+    }
+
+    private Result rpcRequest(Object payload) {
+        byte[] bytes = LynJson.stringify(payload).getBytes(StandardCharsets.UTF_8);
+        return request("POST", app.config().rpcPath,
+            Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1"), bytes);
+    }
+
+    /** POSTs JSON to a Lyn Studio API the way the Studio UI does (X-Lyn-Studio header). */
+    public Result studioPost(String pathAndQuery, Object payload) {
+        byte[] bytes = LynJson.stringify(payload).getBytes(StandardCharsets.UTF_8);
+        return request("POST", pathAndQuery, Java8.mapOf("Content-Type", "application/json", "X-Lyn-Studio", "1"), bytes);
     }
 
     public Result postMultipart(String pathAndQuery, Map<String, String> fields, String fileField,

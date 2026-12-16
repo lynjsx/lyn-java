@@ -35,6 +35,7 @@ public final class LiveHub {
     private final LinkedList<Event> events = new LinkedList<>();
     private final Set<String> allowed = new HashSet<>();
     private boolean allowAll = true;
+    private volatile java.util.function.BiPredicate<String, Object> authorizer;
 
     public LiveHub() { this(500); }
     public LiveHub(int maxEvents) { this.maxEvents = maxEvents; }
@@ -55,6 +56,20 @@ public final class LiveHub {
         return false;
     }
 
+    /**
+     * Per-user channel authorization for /_lyn/live subscriptions, e.g.
+     * {@code hub.authorize((ch, user) -> !ch.startsWith("user:") || ch.equals("user:" + idOf(user)))}.
+     */
+    public LiveHub authorize(java.util.function.BiPredicate<String, Object> check) {
+        this.authorizer = check;
+        return this;
+    }
+
+    public boolean isAuthorized(String channel, Object user) {
+        java.util.function.BiPredicate<String, Object> a = authorizer;
+        return a == null || a.test(channel, user);
+    }
+
     public synchronized Event notify(String channel, Object payload) {
         cursor++;
         Event ev = new Event(cursor, channel, payload, System.currentTimeMillis());
@@ -66,11 +81,13 @@ public final class LiveHub {
     public synchronized long cursor() { return cursor; }
 
     public synchronized List<Map<String, Object>> since(long afterCursor, List<String> channels) {
-        Set<String> want = (channels == null || channels.isEmpty()) ? Collections.<String>emptySet() : new HashSet<String>(channels);
         List<Map<String, Object>> out = new ArrayList<>();
+        // No channels requested: no events. Never fall back to "every channel" (that would bypass allow()/authorize()).
+        if (channels == null || channels.isEmpty()) return out;
+        Set<String> want = new HashSet<String>(channels);
         for (Event ev : events) {
             if (ev.id() <= afterCursor) continue;
-            if (!want.isEmpty() && !want.contains(ev.channel())) continue;
+            if (!want.contains(ev.channel())) continue;
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", ev.id());
             m.put("channel", ev.channel());

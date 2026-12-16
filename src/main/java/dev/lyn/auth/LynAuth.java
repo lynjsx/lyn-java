@@ -32,13 +32,52 @@ public final class LynAuth {
 
     public static void setSecret(String s) { SECRET = s; }
 
+    private static final String DEV_SECRET = "lyn-dev-secret-change-in-production";
+    private static volatile boolean warnedDefault, warnedShort;
+
+    /**
+     * The HMAC key for sessions: setSecret(), else LYN_APP_SECRET (process env or a .env loaded by LynEnv).
+     * In production (LYN_ENV=production) a missing secret is an error — never a guessable default.
+     */
     public static String secret() {
-        if (SECRET != null && !SECRET.isEmpty()) return SECRET;
-        String env = System.getenv("LYN_APP_SECRET");
-        return (env != null && !env.isEmpty()) ? env : "lyn-dev-secret-change-in-production";
+        String s = SECRET;
+        if (s == null || s.isEmpty()) s = dev.lyn.env.LynEnv.get("LYN_APP_SECRET");
+        if (s != null && !s.isEmpty()) {
+            if (s.getBytes(StandardCharsets.UTF_8).length < 32 && !warnedShort) {
+                warnedShort = true;
+                System.err.println("[lyn] WARNING: LYN_APP_SECRET is shorter than 32 bytes; use a long random value.");
+            }
+            return s;
+        }
+        if (dev.lyn.LynConfig.isProductionEnv()) {
+            throw new IllegalStateException("LYN_APP_SECRET must be set in production (LYN_ENV=production): "
+                + "refusing to sign or verify sessions with the built-in development secret");
+        }
+        if (!warnedDefault) {
+            warnedDefault = true;
+            System.err.println("[lyn] WARNING: LYN_APP_SECRET is not set; using the insecure development secret.");
+        }
+        return DEV_SECRET;
     }
 
-    public static String hashPassword(String password) { return hashPassword(password, 100_000); }
+    /** OWASP (2023) guidance for PBKDF2-HMAC-SHA256. */
+    public static final int DEFAULT_ITERATIONS = 600_000;
+    private static final int MIN_ITERATIONS = 1_000;
+    private static final int MAX_ITERATIONS = 10_000_000;
+
+    public static String hashPassword(String password) { return hashPassword(password, DEFAULT_ITERATIONS); }
+
+    /** True when a stored hash uses fewer iterations than the current default (re-hash after a successful login). */
+    public static boolean needsRehash(String stored) {
+        if (stored == null) return true;
+        String[] parts = stored.split("\\$");
+        if (parts.length != 4 || !"pbkdf2".equals(parts[0])) return true;
+        try {
+            return Integer.parseInt(parts[1]) < DEFAULT_ITERATIONS;
+        } catch (NumberFormatException e) {
+            return true;
+        }
+    }
 
     public static String hashPassword(String password, int iterations) {
         byte[] salt = new byte[16];
@@ -53,7 +92,9 @@ public final class LynAuth {
         String[] parts = stored.split("\\$");
         if (parts.length != 4 || !"pbkdf2".equals(parts[0])) return false;
         try {
-            String dk = pbkdf2(password, parts[2], Integer.parseInt(parts[1]));
+            int iterations = Integer.parseInt(parts[1]);
+            if (iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS || password == null) return false;
+            String dk = pbkdf2(password, parts[2], iterations);
             return secureCompare(dk, parts[3]);
         } catch (Exception e) {
             return false;
@@ -70,7 +111,7 @@ public final class LynAuth {
     }
 
     public static Map<String, Object> decodeSession(String token) {
-        if (token == null) return null;
+        if (token == null || token.length() > 16_384) return null;
         int dot = token.indexOf('.');
         if (dot <= 0 || dot == token.length() - 1) return null;
         String b64 = token.substring(0, dot);

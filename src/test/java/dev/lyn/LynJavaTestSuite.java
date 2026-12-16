@@ -55,6 +55,7 @@ public final class LynJavaTestSuite {
         test("Battery: LynEvents & LynService (HMAC signing)", LynJavaTestSuite::testEventsAndService);
         test("CLI (new, check, list, cache, clear) & LSP 3.17 (diagnostics, symbols, hover, completion)", LynJavaTestSuite::testCliAndLsp);
         test("Live JDK HttpServer + Real Node.js Hydration & HTML5 Drag-and-Drop E2E", LynJavaTestSuite::testLiveServerAndNodeDnD);
+        test("Security hardening (feedback #1): Studio, RPC/CSRF, @Auth, limits, escaping, DB, mail, live", LynJavaTestSuite::testSecurityHardening);
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }
@@ -202,12 +203,12 @@ public final class LynJavaTestSuite {
         app.get("/_lyn/studio/api/overview").assertOk().assertJsonPath("framework", "lyn-java");
         app.get("/_lyn/studio/api/routes").assertOk().assertSee("TaskBoard");
         app.get("/_lyn/studio/api/live").assertOk().assertSee("tasks");
-        app.postJson("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "tasks", "payload", Java8.linkedMap("ping", true)))
+        app.studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "tasks", "payload", Java8.linkedMap("ping", true)))
            .assertOk().assertJsonPath("ok", true);
         app.get("/_lyn/studio/api/queue").assertOk().assertSee("queued");
         app.get("/_lyn/studio/api/diagnostics").assertOk().assertJsonPath("ok", true);
         app.get("/_lyn/studio/api/profiler").assertOk().assertSee("entries");
-        app.postJson("/_lyn/studio/api/profiler/clear", Collections.emptyMap()).assertOk().assertJsonPath("ok", true);
+        app.studioPost("/_lyn/studio/api/profiler/clear", Collections.emptyMap()).assertOk().assertJsonPath("ok", true);
     }
 
     private static void testCustomRoutesAndGuards() throws IOException {
@@ -551,4 +552,303 @@ public final class LynJavaTestSuite {
             srv.stop();
         }
     }
+
+    @SuppressWarnings("unchecked")
+    private static void testSecurityHardening() throws Exception {
+        Path tmp = Files.createTempDirectory("lynj-sec-");
+        Files.createDirectories(tmp.resolve("ui/pages"));
+        Files.createDirectories(tmp.resolve("ui/api"));
+        Files.createDirectories(tmp.resolve("public/.well-known"));
+        Java8.writeString(tmp.resolve("lyn.json"), "{\"dev\":false,\"navigation\":\"mpa\"}");
+        Java8.writeString(tmp.resolve("ui/pages/admin.lynj"), String.join("\n",
+            "@Auth(\"admin\")",
+            "public LynNode AdminPage() { return (<h1>Admin area</h1>); }"));
+        Java8.writeString(tmp.resolve("ui/pages/link.lynj"),
+            "public LynNode LinkPage() { String u = Page.query(\"u\"); return (<a href={u} title={u}>go</a>); }");
+        Java8.writeString(tmp.resolve("ui/api/fns.lynj"), String.join("\n",
+            "private Map<String, Object> hidden() { return mapOf(\"x\", 1); }",
+            "protected Map<String, Object> alsoHidden() { return mapOf(\"x\", 2); }",
+            "public Map<String, Object> visible() { return mapOf(\"y\", hidden().get(\"x\")); }",
+            "public Map<String, Object> boom() { throw new IllegalStateException(\"db password=hunter2\"); }",
+            "@Auth(\"admin\")",
+            "@Route(value = \"/api/admin\", methods = {\"POST\"})",
+            "public Map<String, Object> adminEp() { return mapOf(\"ok\", true); }",
+            "@RateLimit(max = 1, per = 60)",
+            "@Route(\"/api/rl\")",
+            "public Map<String, Object> rlEp() { return mapOf(\"ok\", true); }",
+            "@Route(value = \"/api/hdr\", methods = {\"GET\"})",
+            "public LynResponse hdrEp() { return new LynResponse(200, mapOf2(\"X-Evil\", \"a\\r\\nSet-Cookie: pwned=1\", \"Bad Name\", \"x\"), new byte[0]); }",
+            "private static Map<String, String> mapOf2(String a, String b, String c, String d) { Map<String, String> m = new LinkedHashMap<>(); m.put(a, b); m.put(c, d); return m; }"));
+        Java8.writeString(tmp.resolve("public/style.css"), "body{}");
+        Java8.writeString(tmp.resolve("public/.env"), "SECRET=1");
+        Java8.writeString(tmp.resolve("public/.well-known/security.txt"), "Contact: x");
+        Path outside = Files.createTempFile("lynj-outside-", ".txt");
+        Java8.writeString(outside, "outside-secret");
+        boolean symlinked = false;
+        try { Files.createSymbolicLink(tmp.resolve("public/leak.txt"), outside); symlinked = true; } catch (Exception ignored) {}
+
+        LynApp app = LynApp.fromDir(tmp);
+        app.project().serverRegistry().setAuthChecker((user, ability) -> {
+            if (!(user instanceof Map)) return false;
+            return ability == null || ability.equals(((Map<String, Object>) user).get("role"));
+        });
+        Map<String, Object> admin = Java8.linkedMap("id", 1, "role", "admin");
+        Map<String, Object> viewer = Java8.linkedMap("id", 2, "role", "viewer");
+
+        // SEC-02: private/protected helpers are not RPCs, public ones still work (and may call them)
+        new LynAppTester(app).rpc("hidden").assertStatus(404);
+        new LynAppTester(app).rpc("alsoHidden").assertStatus(404);
+        new LynAppTester(app).rpc("visible").assertOk().assertJsonPath("result.y", 1);
+        try {
+            FileCompiler.compileSource(String.join("\n",
+                "private Map<String, Object> secretOp() { return mapOf(); }",
+                "public LynNode Btn() { int n = state(0); return (<button onClick={() -> { secretOp(); }}>{n}</button>); }"),
+                "inline.lynj", "F_sec_private");
+            ok(false, "Calling a private function from a browser handler must be a compile error");
+        } catch (LynErrors.CompileError ce) {
+            ok(ce.getMessage().contains("secretOp") && ce.getMessage().contains("private"), "Compile error names the private function");
+        }
+
+        // SEC-03: @Auth on pages
+        new LynAppTester(app).get("/admin").assertStatus(401).assertDontSee("Admin area");
+        new LynAppTester(app).actingAs(viewer).get("/admin").assertStatus(403).assertDontSee("Admin area");
+        new LynAppTester(app).actingAs(admin).get("/admin").assertOk().assertSee("Admin area");
+        app.config().loginPath = "/login";
+        LynAppTester.Result login = new LynAppTester(app).get("/admin?tab=1").assertStatus(302);
+        eq("/login?next=%2Fadmin%3Ftab%3D1", login.header("Location"), "Guest is sent to login_path with next=");
+        app.config().loginPath = null;
+
+        // SEC-04: endpoint ability + rate limit
+        new LynAppTester(app).actingAs(viewer).request("POST", "/api/admin", Collections.<String, String>emptyMap(), new byte[0]).assertStatus(403);
+        new LynAppTester(app).actingAs(admin).request("POST", "/api/admin", Collections.<String, String>emptyMap(), new byte[0]).assertOk();
+        new LynAppTester(app).fromIp("10.9.9.9").get("/api/rl").assertOk();
+        new LynAppTester(app).fromIp("10.9.9.9").get("/api/rl").assertStatus(429);
+
+        // SEC-05: CSRF — RPC needs X-Lyn-Rpc; cross-site fetch metadata refused; text/plain form trick refused
+        new LynAppTester(app).postJson("/_lyn/rpc", Java8.linkedMap("fn", "visible", "args", Collections.emptyList())).assertStatus(403);
+        new LynAppTester(app).post("/_lyn/rpc", "{\"fn\":\"visible\",\"args\":[],\"x\":\"=\"}".getBytes(StandardCharsets.UTF_8), "text/plain").assertStatus(403);
+        new LynAppTester(app).withHeader("Sec-Fetch-Site", "cross-site").rpc("visible").assertStatus(403);
+        new LynAppTester(app).withHeader("Sec-Fetch-Site", "same-origin").rpc("visible").assertOk();
+        new LynAppTester(app).actingAs(admin).withHeader("Sec-Fetch-Site", "cross-site")
+            .request("POST", "/api/admin", Collections.<String, String>emptyMap(), new byte[0]).assertStatus(403);
+        new LynAppTester(app).fromIp("10.9.9.9").withHeader("Sec-Fetch-Site", "cross-site").get("/api/rl?x=cross").assertStatus(429); // GET still allowed (then rate-limited)
+
+        // SEC-07: body limit, batch cap
+        app.config().maxBodyBytes = 1024;
+        new LynAppTester(app).post("/_lyn/rpc", new byte[4096], "application/json").assertStatus(413);
+        app.config().maxBodyBytes = 10L * 1024 * 1024;
+        List<Map<String, Object>> big = new ArrayList<>();
+        for (int i = 0; i < 51; i++) big.add(Java8.linkedMap("fn", "visible", "args", Collections.emptyList()));
+        new LynAppTester(app).rpcBatch(big).assertStatus(413);
+
+        // SEC-14: batch errors are masked in production; validation/HTTP errors still explained
+        LynAppTester.Result batch = new LynAppTester(app).rpcBatch(Java8.listOf(
+            Java8.linkedMap("fn", "boom", "args", Collections.emptyList()),
+            Java8.linkedMap("fn", "nope", "args", Collections.emptyList()))).assertOk();
+        ok(!batch.body().contains("hunter2"), "Batch RPC must not leak exception text in production");
+        ok(batch.body().contains("Internal server error") && batch.body().contains("Unknown server function"), "Batch error policy");
+
+        // SEC-13 + SEC-15: header sanitizing and default security headers
+        LynAppTester.Result hdr = new LynAppTester(app).get("/api/hdr").assertOk();
+        ok(hdr.header("X-Evil") != null && !hdr.header("X-Evil").contains("\n") && !hdr.header("X-Evil").contains("\r"), "CRLF stripped from header values");
+        ok(hdr.header("Bad Name") == null, "Invalid header names dropped");
+        hdr.assertHeader("X-Content-Type-Options", "nosniff").assertHeader("X-Frame-Options", "SAMEORIGIN").assertHeader("Referrer-Policy", "strict-origin");
+
+        // SEC-10: dangerous URL schemes neutralized in SSR
+        LynAppTester.Result js = new LynAppTester(app).get("/link?u=" + java.net.URLEncoder.encode(" Java\tScript:alert(1)", "UTF-8")).assertOk();
+        ok(js.body().contains("href=\"about:invalid#lyn-blocked\""), "javascript: href blocked");
+        ok(js.body().contains("title=\" Java\tScript:alert(1)\""), "Non-URL attributes keep their (escaped) value");
+        new LynAppTester(app).get("/link?u=" + java.net.URLEncoder.encode("data:text/html,<script>", "UTF-8")).assertOk().assertSee("about:invalid#lyn-blocked");
+        new LynAppTester(app).get("/link?u=%2Fdocs%3Fa%3D1").assertOk().assertSee("href=\"/docs?a=1\"");
+
+        // SEC-11: script-context escaping
+        String stateJson = dev.lyn.runtime.ComponentContext.jsonForScript(LynJson.stringify(Java8.linkedMap("s", "</script><!--<script> &")));
+        ok(!stateJson.contains("<") && !stateJson.contains(">") && !stateJson.contains(" "), "State JSON has no raw < > U+2028");
+        eq("</script><!--<script> &", ((Map<String, Object>) LynJson.parse(stateJson)).get("s"), "State JSON round-trips");
+        String inline = BrowserRuntime.escapeInlineScript("var a='</ScRiPt><!--';");
+        ok(!inline.toLowerCase(Locale.ROOT).contains("</script") && !inline.contains("<!--"), "Inline JS escapes any-case </script and <!--");
+
+        // SEC-16: static files — dotfiles and symlinks out of public/ refused
+        new LynAppTester(app).get("/style.css").assertOk();
+        new LynAppTester(app).get("/.env").assertStatus(404).assertDontSee("SECRET");
+        new LynAppTester(app).get("/.well-known/security.txt").assertOk().assertSee("Contact");
+        if (symlinked) new LynAppTester(app).get("/leak.txt").assertStatus(404).assertDontSee("outside-secret");
+
+        // SEC-17: production health hides versions
+        LynAppTester.Result health = new LynAppTester(app).get("/_lyn/health").assertOk();
+        ok(!health.body().contains("\"java\"") && !health.body().contains("\"version\""), "Prod health hides versions");
+
+        // SEC-01: Studio — off in prod, loopback-only + header-guarded in dev
+        new LynAppTester(app).get("/_lyn/studio").assertStatus(404);
+        LynConfig devCfg = LynConfig.load(tmp);
+        devCfg.dev = true;
+        devCfg.studio = true;
+        LynApp devApp = new LynApp(devCfg);
+        new LynAppTester(devApp).get("/_lyn/studio/api/overview").assertOk();
+        new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertStatus(404);
+        new LynAppTester(devApp).postJson("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(403);
+        new LynAppTester(devApp).withHeader("Sec-Fetch-Site", "cross-site")
+            .studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(403);
+        new LynAppTester(devApp).studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertOk();
+        devCfg.studioRemote = true;
+        new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertOk();
+
+        // SEC-09: live hub — no channel list means no events; per-user authorizer; bad cursor/too many channels
+        LiveHub hub = app.project().liveHub();
+        hub.notify("user:2", Java8.linkedMap("private", "inbox"));
+        new LynAppTester(app).get("/_lyn/live?cursor=0").assertOk().assertDontSee("inbox");
+        hub.authorize((ch, user) -> !ch.startsWith("user:") || (user instanceof Map && ch.equals("user:" + ((Map<String, Object>) user).get("id"))));
+        new LynAppTester(app).actingAs(admin).get("/_lyn/live?channels=user:2&cursor=0").assertStatus(403);
+        new LynAppTester(app).actingAs(viewer).get("/_lyn/live?channels=user:2&cursor=0").assertOk().assertSee("inbox");
+        hub.authorize(null);
+        new LynAppTester(app).get("/_lyn/live?channels=tasks&cursor=abc").assertStatus(400);
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i < 51; i++) many.append(i == 0 ? "" : ",").append("c").append(i);
+        new LynAppTester(app).get("/_lyn/live?channels=" + many).assertStatus(400);
+
+        // SEC-06: no default secret in production
+        Path envFile = Files.createTempFile("lynj-env-", ".env");
+        Java8.writeString(envFile, "LYN_ENV=production\n");
+        LynAuth.setSecret(null);
+        String realSecretEnv = System.getenv("LYN_APP_SECRET");
+        try {
+            LynEnv.load(envFile, true);
+            if (realSecretEnv == null || realSecretEnv.isEmpty()) {
+                try {
+                    LynAuth.secret();
+                    ok(false, "LynAuth.secret() must refuse the dev secret in production");
+                } catch (IllegalStateException expected) {
+                    ok(expected.getMessage().contains("LYN_APP_SECRET"), "Production secret error names LYN_APP_SECRET");
+                }
+            }
+            ok(!LynConfig.load(tmp).studio && !LynConfig.load(tmp).dev, "LYN_ENV=production forces dev=false, studio=false");
+        } finally {
+            LynEnv.clear();
+            LynAuth.setSecret("unit-test-secret-that-is-at-least-32-bytes");
+        }
+
+        // SEC-21: password hashing parameters
+        ok(LynAuth.needsRehash(LynAuth.hashPassword("pw", 10_000)), "Old iteration counts need a rehash");
+        ok(!LynAuth.verifyPassword("pw", "pbkdf2$999999999$00$00"), "Absurd iteration counts are refused");
+        ok(!LynAuth.verifyPassword("pw", "pbkdf2$1$00$00"), "Tiny iteration counts are refused");
+
+        // SEC-08: SQLite CLI driver — control characters, odd Numbers, no values in errors
+        Path dbFile = Files.createTempDirectory("lynj-sec-db-").resolve("sec.sqlite");
+        LynDb.Conn conn = LynDb.connect(dbFile.toString(), "sec", false);
+        conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT);");
+        String evil = "line1\n'); DROP TABLE t; --\r\n.shell echo pwned end";
+        conn.table("t").insert(Java8.linkedMap("v", evil));
+        Number weird = new Number() {
+            public int intValue() { return 1; }
+            public long longValue() { return 1; }
+            public float floatValue() { return 1; }
+            public double doubleValue() { return 1; }
+            @Override public String toString() { return "1); DROP TABLE t; --"; }
+        };
+        conn.table("t").insert(Java8.linkedMap("v", weird));
+        conn.table("t").insert(Java8.linkedMap("v", Double.NaN));
+        List<Map<String, Object>> rows = conn.query("SELECT v FROM t ORDER BY id;");
+        eq(3, rows.size(), "All rows inserted, table intact");
+        eq(evil, rows.get(0).get("v"), "Control characters round-trip through the CLI driver");
+        eq("1); DROP TABLE t; --", rows.get(1).get("v"), "Unknown Number subclasses are quoted strings");
+        ok(rows.get(2).get("v") == null, "NaN is stored as NULL");
+        try {
+            conn.query("SELECT * FROM missing_table WHERE v = ?;", Java8.<Object>listOf("hunter2-secret"));
+            ok(false, "Query on a missing table must fail");
+        } catch (RuntimeException e) {
+            ok(!e.getMessage().contains("hunter2-secret") && e.getMessage().contains("WHERE v = ?"), "SQLite errors show the template, never bound values");
+        }
+        LynDb.reset();
+
+        // SEC-12: SMTP — injection refused, dot-stuffing on the wire
+        LynMail.reset();
+        for (String[] bad : new String[][] {
+            {"a@x.com>\r\nRCPT TO:<victim@y.com", "Hi"}, {"a@x.com", "Hi\r\nBcc: victim@y.com"}, {"not-an-address", "Hi"}}) {
+            try {
+                LynMail.deliver(bad[0], bad[1], null, "body");
+                ok(false, "Mail injection must be refused: " + bad[0] + " / " + bad[1]);
+            } catch (IllegalArgumentException expected) { /* ok */ }
+        }
+        LynMail.deliver("Ada <ada@example.com>", "App <noreply@example.com>", "Hi", null, "ok");
+        java.net.ServerSocket smtp = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress());
+        StringBuilder wire = new StringBuilder();
+        Thread smtpThread = new Thread(() -> {
+            try (java.net.Socket c = smtp.accept()) {
+                BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
+                OutputStream out = c.getOutputStream();
+                out.write("220 test\r\n".getBytes(StandardCharsets.UTF_8));
+                String line;
+                boolean data = false;
+                while ((line = in.readLine()) != null) {
+                    wire.append(line).append('\n');
+                    if (data) {
+                        if (line.equals(".")) { data = false; out.write("250 queued\r\n".getBytes(StandardCharsets.UTF_8)); }
+                        continue;
+                    }
+                    if (line.startsWith("DATA")) { data = true; out.write("354 go\r\n".getBytes(StandardCharsets.UTF_8)); }
+                    else if (line.startsWith("QUIT")) { out.write("221 bye\r\n".getBytes(StandardCharsets.UTF_8)); break; }
+                    else out.write("250 ok\r\n".getBytes(StandardCharsets.UTF_8));
+                }
+            } catch (IOException ignored) {}
+        });
+        smtpThread.start();
+        LynMail.use(new LynMail.SmtpDriver("127.0.0.1", smtp.getLocalPort(), "test"));
+        LynMail.deliver("App <ada@example.com>", "noreply@example.com", "Héllo", null, "line\n.\nMAIL FROM:<x@y>\n.end");
+        smtpThread.join(5000);
+        smtp.close();
+        LynMail.reset();
+        String w = wire.toString();
+        ok(w.contains("RCPT TO:<ada@example.com>"), "Envelope uses the bare address");
+        ok(w.contains("\n..\n") && w.contains("\n..end\n"), "Body dot-stuffed (no early end of DATA)");
+        ok(w.split("MAIL FROM:", -1).length == 3 && w.contains("=?UTF-8?B?"), "Smuggled MAIL FROM stays inside the body; subject RFC 2047-encoded");
+
+        // SEC-18: upload filenames
+        eq("passwd", new UploadedFile("f", "../../etc/passwd", null, new byte[0]).safeFilename(), "Unix traversal stripped");
+        eq("x.txt", new UploadedFile("f", "..\\..\\x.txt", null, new byte[0]).safeFilename(), "Windows traversal stripped");
+        eq("htaccess", new UploadedFile("f", ".htaccess", null, new byte[0]).safeFilename(), "Leading dots stripped");
+        eq("upload.bin", new UploadedFile("f", "..", null, new byte[0]).safeFilename(), "Empty names get a default");
+        Path updir = Files.createTempDirectory("lynj-up-");
+        Path saved = new UploadedFile("f", "../evil.txt", null, "x".getBytes(StandardCharsets.UTF_8)).saveInto(updir);
+        ok(saved.getParent().equals(updir.toAbsolutePath().normalize()), "saveInto stays inside the directory");
+
+        // SEC-20: timestamped service signatures
+        String body = "{\"fn\":\"bill\"}";
+        String ts = String.valueOf(System.currentTimeMillis() / 1000L);
+        Map<String, String> sh = Java8.mapOf("X-Lyn-Service-Ts", ts, "X-Lyn-Service-Sig-V2", LynService.signV2(ts, body, "svc"));
+        ok(LynService.verifyRequest(new LynRequest("POST", "/_lyn/rpc", "", sh, body.getBytes(StandardCharsets.UTF_8), "10.0.0.1"), "svc", 300), "V2 signature verifies");
+        ok(!LynService.verifyRequest(new LynRequest("POST", "/_lyn/rpc", "", sh, "{\"fn\":\"x\"}".getBytes(StandardCharsets.UTF_8), "10.0.0.1"), "svc", 300), "V2 rejects a changed body");
+        String oldTs = String.valueOf(System.currentTimeMillis() / 1000L - 3600);
+        Map<String, String> oldH = Java8.mapOf("X-Lyn-Service-Ts", oldTs, "X-Lyn-Service-Sig-V2", LynService.signV2(oldTs, body, "svc"));
+        ok(!LynService.verifyRequest(new LynRequest("POST", "/_lyn/rpc", "", oldH, body.getBytes(StandardCharsets.UTF_8), "10.0.0.1"), "svc", 300), "V2 rejects replays outside the window");
+
+        // SEC-22 / SEC-24: escaping helpers and local redirects
+        dev.lyn.runtime.Page.reset("t", "/", null, null);
+        dev.lyn.runtime.Page.meta("description", "\"><script>x</script>");
+        ok(!dev.lyn.runtime.Page.snapshot().head.get(0).contains("<script>"), "Page.meta escapes content");
+        ok(dev.lyn.runtime.Page.isLocalPath("/ok?x=1") && !dev.lyn.runtime.Page.isLocalPath("//evil.com")
+            && !dev.lyn.runtime.Page.isLocalPath("/\\evil.com") && !dev.lyn.runtime.Page.isLocalPath("https://evil.com"), "Local redirect check");
+        eq("/", dev.lyn.runtime.Page.redirectLocal("//evil.com"), "redirectLocal falls back to /");
+
+        // SEC-07 (live TCP) + SEC-23: oversized bodies refused on the wire; stop() ends the worker threads
+        LynConfig small = LynConfig.load(tmp);
+        small.maxBodyBytes = 1024;
+        DevServer srv = new DevServer(new LynApp(small), "127.0.0.1", 0, true).start();
+        try {
+            Java8.HttpResult r = Java8.httpRequest("POST", srv.baseUrl() + "/_lyn/rpc",
+                Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1"), new byte[8192], 5000);
+            eq(413, r.status, "Live TCP oversized body -> 413");
+        } finally {
+            srv.stop();
+        }
+        boolean alive = true;
+        for (int i = 0; i < 50 && alive; i++) {
+            alive = false;
+            for (Thread th : Thread.getAllStackTraces().keySet()) {
+                if (th.getName().startsWith("lyn-http-") && th.isAlive()) alive = true;
+            }
+            if (alive) Thread.sleep(100);
+        }
+        ok(!alive, "DevServer.stop() shuts its worker threads down");
+    }
+
 }

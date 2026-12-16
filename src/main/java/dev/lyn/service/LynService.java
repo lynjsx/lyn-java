@@ -52,6 +52,27 @@ public final class LynService {
         return LynAuth.secureCompare(providedSig, sign(body, secret));
     }
 
+    /** V2 signature: HMAC over "<unix-seconds>.<body>", so a captured request can't be replayed later. */
+    public static String signV2(String timestamp, String body, String secret) {
+        return LynAuth.hmacHex(timestamp + "." + body, secret);
+    }
+
+    /**
+     * Verifies a service request on the receiving side: X-Lyn-Service-Sig-V2 over X-Lyn-Service-Ts + body, with the
+     * timestamp within {@code maxSkewSeconds} of now (e.g. 300). Prefer this to {@link #verifySignature}.
+     */
+    public static boolean verifyRequest(dev.lyn.http.LynRequest req, String secret, long maxSkewSeconds) {
+        if (req == null || secret == null || secret.isEmpty()) return false;
+        String ts = req.header("x-lyn-service-ts");
+        String sig = req.header("x-lyn-service-sig-v2");
+        if (ts == null || sig == null) return false;
+        long t;
+        try { t = Long.parseLong(ts.trim()); } catch (NumberFormatException e) { return false; }
+        long now = System.currentTimeMillis() / 1000L;
+        if (Math.abs(now - t) > Math.max(1, maxSkewSeconds)) return false;
+        return LynAuth.secureCompare(sig, signV2(ts.trim(), req.rawBody(), secret));
+    }
+
     public static Object call(String serviceName, String fnName, List<Object> args) {
         Target t = REGISTRY.get(serviceName);
         if (t == null) throw new IllegalArgumentException("Unknown Lyn service '" + serviceName + "'");
@@ -65,7 +86,10 @@ public final class LynService {
         hdrs.put("Accept", "application/json");
         hdrs.put("X-Lyn-Rpc", "1");
         if (t.secret() != null && !t.secret().isEmpty()) {
-            hdrs.put("X-Lyn-Service-Sig", sign(body, t.secret()));
+            String ts = String.valueOf(System.currentTimeMillis() / 1000L);
+            hdrs.put("X-Lyn-Service-Sig", sign(body, t.secret())); // legacy, body-only (other Lyn ports)
+            hdrs.put("X-Lyn-Service-Ts", ts);
+            hdrs.put("X-Lyn-Service-Sig-V2", signV2(ts, body, t.secret()));
         }
 
         try {

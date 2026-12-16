@@ -65,8 +65,19 @@ public Map<String, Object> createProject(String name) {
 }
 ```
 
-- `@Auth` returns HTTP `401` when `req.user == null` (or delegates to a custom `project.serverRegistry().setAuthChecker(...)` returning `403` for role/ability checks).
-- `@RateLimit(max = N, per = S)` enforces a thread-safe per-IP sliding window and returns HTTP `429` when exceeded.
+- `@Auth` returns HTTP `401` when `req.user == null` (or delegates to a custom `project.serverRegistry().setAuthChecker(...)` returning `403` for role/ability checks). The same check applies to RPCs, `@Route` endpoints, and `@Auth` page components.
+- `@RateLimit(max = N, per = S)` enforces a thread-safe per-IP sliding window and returns HTTP `429` when exceeded, on RPCs and `@Route` endpoints alike. Limits key on the socket address: behind a reverse proxy, build `LynRequest` with the real client IP.
+
+## What Is Callable from the Browser
+
+Every **public** lowercase top-level method in a `.lynj` file is a server function that browsers can call through `/_lyn/rpc`. Declare helpers `private` (or `protected`) to keep them server-only: they can still be called from your other server code, but never over RPC. Calling a private function from browser event-handler code is a compile error.
+
+```java
+private Map<String, Object> chargeCard(String userId, int cents) { /* server-only */ }
+
+@Auth
+public Map<String, Object> checkout(String cartId) { return chargeCard(currentUserId(), total(cartId)); }
+```
 
 ## Multipart File Uploads
 
@@ -77,7 +88,8 @@ public Map<String, Object> upload(LynRequest req) {
     if (file == null) {
         throw new LynErrors.HttpError("Missing file field", 400);
     }
-    String key = "uploads/" + System.currentTimeMillis() + "-" + file.filename;
+    // safeFilename(): basename only, no traversal or control characters. Use it whenever the name touches a path.
+    String key = "uploads/" + System.currentTimeMillis() + "-" + file.safeFilename();
     LynStorage.disk("local").put(key, file.bytes);
     return mapOf("ok", true, "filename", file.filename, "size", file.bytes.length, "key", key);
 }
@@ -85,7 +97,7 @@ public Map<String, Object> upload(LynRequest req) {
 
 ## Single & Batch Server RPCs
 
-`POST /_lyn/rpc` supports both single calls and batched calls:
+`POST /_lyn/rpc` supports both single calls and batched calls (up to 50 per batch). Requests must carry the `X-Lyn-Rpc: 1` header, which the browser runtime, `LynAppTester.rpc()` and `LynService` send. Because a cross-site form cannot set that header, this blocks CSRF. Requests whose browser reports `Sec-Fetch-Site: cross-site` are refused with `403`, as are non-GET `@Route` requests marked that way. Set `"csrf": false` in `lyn.json` only if you enforce CSRF yourself.
 
 ```json
 { "fn": "moveTask", "args": ["t4", "done"] }

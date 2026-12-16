@@ -56,3 +56,7 @@ LynMail.use(new LynMail.SmtpDriver(
 ```
 
 Combine with `LynQueue` to send emails asynchronously without blocking HTTP responses.
+
+## Header Safety
+
+`to`, `from` and `subject` must not contain line breaks, and addresses must be a single `user@host` or `Name <user@host>`. Anything else throws `IllegalArgumentException` before a connection is made, which blocks header and SMTP command injection. `SmtpDriver` normalizes body line endings, dot-stuffs lines that start with `.` (so a body can't end the message early), RFC 2047-encodes non-ASCII subjects, and uses 10 s connect / 30 s read timeouts.

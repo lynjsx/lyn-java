@@ -4,7 +4,14 @@ Lyn Java ships with the same built-in developer experience shared across the Lyn
 
 ## Lyn Studio (`/_lyn/studio`)
 
-Enabled automatically in development (`"studio": true` in `lyn.json`), Lyn Studio gives you 6 live inspection tabs:
+Enabled automatically in development (`"studio": true` in `lyn.json`), Lyn Studio gives you 6 live inspection tabs.
+
+Studio is a development tool and exposes your routes, environment and RPC playground, so it is locked down:
+- it is served only in dev mode. `LYN_ENV=production` and `lynj serve --prod` turn it off, whatever `lyn.json` says;
+- only loopback clients (`127.0.0.1`, `::1`) can open it. Set `"studio_remote": true` for a dev container you reach over the network;
+- its actions (`POST`) require the `X-Lyn-Studio: 1` header the Studio UI sends, and cross-site requests are refused (in tests, use `LynAppTester.studioPost(...)`).
+
+The tabs:
 
 1. **Overview**: Host Java version, `.lynj` counts, static vs interactive component breakdown, live cursor, and **redacted environment variables** (`*SECRET*`, `*TOKEN*`, `*PASSWORD*`, `*KEY*`, `*DSN*` automatically masked).
 2. **Routes & RPC**: Inspect every file-based & `@Route` page, JSON endpoint, and test server functions live inside the **RPC Playground**.

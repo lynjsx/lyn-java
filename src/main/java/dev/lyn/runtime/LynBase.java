@@ -74,9 +74,36 @@ public abstract class LynBase {
         return _esc(val);
     }
 
+    private static final java.util.regex.Pattern ATTR_NAME = java.util.regex.Pattern.compile("[A-Za-z_:][-A-Za-z0-9_:.]*");
+    private static final Set<String> URL_ATTRS = Java8.setOf(
+        "href", "src", "action", "formaction", "xlink:href", "poster", "cite", "background",
+        "data", "ping", "manifest", "codebase", "longdesc", "lowsrc", "dynsrc"
+    );
+    public static final String BLOCKED_URL = "about:invalid#lyn-blocked";
+    private static final java.util.regex.Pattern SAFE_DATA_IMAGE =
+        java.util.regex.Pattern.compile("^data:image/(?:png|gif|jpe?g|webp|avif|bmp|x-icon);", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Neutralizes script-capable URLs (javascript:, vbscript:, non-image data:) in URL attributes. Browsers ignore
+     * ASCII whitespace/control characters inside the scheme, so those are stripped before checking.
+     */
+    public static String sanitizeUrl(String url) {
+        if (url == null) return null;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c > 0x20 && c != 0x7f) sb.append(c);
+        }
+        String compact = sb.toString().toLowerCase(Locale.ROOT);
+        if (compact.startsWith("javascript:") || compact.startsWith("vbscript:")) return BLOCKED_URL;
+        if (compact.startsWith("data:") && !SAFE_DATA_IMAGE.matcher(compact).find()) return BLOCKED_URL;
+        return url;
+    }
+
     protected static String _renderAttr(String name, Object val) {
         if (val == null || "html".equals(name)) return "";
         String attr = "className".equals(name) ? "class" : ("htmlFor".equals(name) ? "for" : name);
+        if (attr == null || !ATTR_NAME.matcher(attr).matches()) return "";
         if (BOOL_ATTRS.contains(attr.toLowerCase(Locale.ROOT))) {
             return truthy(val) ? (" " + attr) : "";
         }
@@ -92,6 +119,9 @@ public abstract class LynBase {
                 parts.add(k + ": " + e.getValue());
             }
             return parts.isEmpty() ? "" : (" style=\"" + _attrEsc(String.join("; ", parts)) + "\"");
+        }
+        if (URL_ATTRS.contains(attr.toLowerCase(Locale.ROOT))) {
+            return " " + attr + "=\"" + _attrEsc(sanitizeUrl(String.valueOf(val))) + "\"";
         }
         return " " + attr + "=\"" + _attrEsc(val) + "\"";
     }

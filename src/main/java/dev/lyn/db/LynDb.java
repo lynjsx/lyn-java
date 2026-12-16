@@ -87,15 +87,69 @@ public final class LynDb {
 
         public boolean isJdbc() { return jdbc != null; }
 
+        private static volatile Boolean SAFE_SUPPORTED;
+
+        /** sqlite3 >= 3.37 supports -safe (no ATTACH, load_extension, readfile/writefile or shell dot-commands). */
+        static boolean sqliteSafeSupported() {
+            Boolean v = SAFE_SUPPORTED;
+            if (v != null) return v;
+            boolean ok;
+            try {
+                Process p = new ProcessBuilder("sqlite3", "-safe", ":memory:", "SELECT 1;").redirectErrorStream(true).start();
+                String out = new String(Java8.readAllBytes(p.getInputStream()), StandardCharsets.UTF_8).trim();
+                ok = p.waitFor() == 0 && out.equals("1");
+            } catch (Exception e) {
+                ok = false;
+            }
+            SAFE_SUPPORTED = ok;
+            return ok;
+        }
+
+        /** sqlite3 echoes the failing input on later lines; keep the first line only, with quoted literals masked. */
+        private static String redactStderr(String stderr) {
+            String first = stderr.split("\\r?\\n", 2)[0].trim();
+            first = first.replaceAll("'(?:[^']|'')*'", "'…'");
+            return first.length() > 300 ? first.substring(0, 300) + "…" : first;
+        }
+
         public String quoteIdent(String name) {
             return "\"" + name.replaceAll("[^A-Za-z0-9_]", "") + "\"";
         }
 
+        /**
+         * Renders a bound value as a SQLite literal for the CLI driver. Only well-known numeric types are
+         * emitted bare; strings with control characters (NUL/CR/LF…) are sent as hex so the CLI's line reader
+         * never sees them; anything else is a quoted string.
+         */
         public String quoteVal(Object val) {
             if (val == null) return "NULL";
             if (val instanceof Boolean) return ((Boolean) val).booleanValue() ? "1" : "0";
-            if (val instanceof Number) return val.toString();
-            return "'" + String.valueOf(val).replace("'", "''") + "'";
+            if (val instanceof Integer || val instanceof Long || val instanceof Short || val instanceof Byte
+                || val instanceof java.math.BigInteger || val instanceof java.util.concurrent.atomic.AtomicInteger
+                || val instanceof java.util.concurrent.atomic.AtomicLong) {
+                return val instanceof java.math.BigInteger ? val.toString() : Long.toString(((Number) val).longValue());
+            }
+            if (val instanceof Double || val instanceof Float) {
+                double d = ((Number) val).doubleValue();
+                return (Double.isNaN(d) || Double.isInfinite(d)) ? "NULL" : Double.toString(d);
+            }
+            if (val instanceof java.math.BigDecimal) return ((java.math.BigDecimal) val).toPlainString();
+            if (val instanceof byte[]) return "X'" + hex((byte[]) val) + "'";
+            String str = String.valueOf(val);
+            for (int i = 0; i < str.length(); i++) {
+                char c = str.charAt(i);
+                if (c < 0x20 || c == 0x7f || c == '\u2028' || c == '\u2029') {
+                    return "CAST(X'" + hex(str.getBytes(StandardCharsets.UTF_8)) + "' AS TEXT)";
+                }
+            }
+            return "'" + str.replace("'", "''") + "'";
+        }
+
+        private static String hex(byte[] b) {
+            char[] digits = "0123456789ABCDEF".toCharArray();
+            StringBuilder sb = new StringBuilder(b.length * 2);
+            for (byte x : b) sb.append(digits[(x >> 4) & 0xf]).append(digits[x & 0xf]);
+            return sb.toString();
         }
 
         private String interpolate(String sql, List<Object> params) {
@@ -117,16 +171,19 @@ public final class LynDb {
         private synchronized void ensureWal() {
             if (wal && !walApplied && !":memory:".equals(path)) {
                 walApplied = true;
-                runSqliteCli("PRAGMA journal_mode = WAL;", false);
+                runSqliteCli("PRAGMA journal_mode = WAL;", "PRAGMA journal_mode = WAL;", false);
             }
         }
 
-        private String runSqliteCli(String sql, boolean asJson) {
+        /** @param sql the SQL to run; @param template the parameterized SQL, the only text that may appear in errors. */
+        private String runSqliteCli(String sql, String template, boolean asJson) {
             try {
                 List<String> cmd = new ArrayList<>();
                 cmd.add("sqlite3");
+                cmd.add("-bail");
+                if (sqliteSafeSupported()) cmd.add("-safe");
                 if (asJson) cmd.add("-json");
-                cmd.add(path);
+                cmd.add(path.startsWith("-") ? "./" + path : path);
                 Process p = new ProcessBuilder(cmd).start();
                 try (OutputStream os = p.getOutputStream()) {
                     os.write((sql + "\n").getBytes(StandardCharsets.UTF_8));
@@ -134,7 +191,7 @@ public final class LynDb {
                 String stdout = new String(Java8.readAllBytes(p.getInputStream()), StandardCharsets.UTF_8);
                 String stderr = new String(Java8.readAllBytes(p.getErrorStream()), StandardCharsets.UTF_8);
                 int code = p.waitFor();
-                if (code != 0) throw new RuntimeException("SQLite error: " + stderr.trim() + " (SQL: " + sql + ")");
+                if (code != 0) throw new RuntimeException("SQLite error: " + redactStderr(stderr.trim()) + " (SQL: " + template + ")");
                 return stdout;
             } catch (RuntimeException re) {
                 throw re;
@@ -154,7 +211,7 @@ public final class LynDb {
                 }
             }
             ensureWal();
-            runSqliteCli(interpolate(sql, params), false);
+            runSqliteCli(interpolate(sql, params), sql, false);
             return true;
         }
 
@@ -181,7 +238,7 @@ public final class LynDb {
                 }
             }
             ensureWal();
-            String raw = runSqliteCli(interpolate(sql, params), true).trim();
+            String raw = runSqliteCli(interpolate(sql, params), sql, true).trim();
             if (raw.isEmpty()) return new ArrayList<>();
             List<Object> arr = LynJson.parseArray(raw);
             List<Map<String, Object>> out = new ArrayList<>();

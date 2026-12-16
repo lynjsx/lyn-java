@@ -11,6 +11,8 @@ String hash = LynAuth.hashPassword("s3cr3t-passphrase");
 boolean ok = LynAuth.verifyPassword("s3cr3t-passphrase", hash); // true (constant-time)
 ```
 
+`hashPassword` uses 600,000 iterations (OWASP 2023). Hashes made with fewer iterations still verify; call `LynAuth.needsRehash(stored)` after a successful login and store a fresh hash when it returns `true`.
+
 ## HMAC-SHA256 Signed Stateless Sessions
 
 ```java
@@ -30,7 +32,11 @@ LynApp app = LynApp.fromDir(Paths.get("."));
 app.use(LynApp.sessionMiddleware("lyn_session"));
 ```
 
+The signing key is `LynAuth.setSecret(...)`, else `LYN_APP_SECRET` (environment or a `.env` loaded with `LynEnv`). With `LYN_ENV=production` a missing secret is an error, never the built-in development secret. Use at least 32 random bytes.
+
 ## CSRF Protection
+
+`/_lyn/rpc` is protected automatically: it requires the `X-Lyn-Rpc` header (a cross-site form can't send it), and Lyn refuses RPC and non-GET `@Route` requests that the browser marks `Sec-Fetch-Site: cross-site`. For classic HTML form posts, use a token as well:
 
 ```java
 String token = LynAuth.generateCsrfToken();
@@ -72,6 +78,16 @@ public Map<String, Object> deleteWorkspace(String id) {
     return mapOf("deleted", id);
 }
 ```
+
+`@Auth` works the same on RPCs, `@Route` endpoints and page components:
+
+```java
+@Auth("admin")
+@Route("/admin")
+public LynNode AdminPage() { return (<h1>Admin</h1>); }
+```
+
+Guests get `401`, or a redirect to `login_path` (from `lyn.json`) with `?next=` when you set one. Signed-in users without the ability get `403`. When sending users back to `next`, use `Page.redirectLocal(next)`: it only follows same-site paths, so it can't be an open redirect.
 
 Register a custom ability/role checker on `ServerRegistry`:
 

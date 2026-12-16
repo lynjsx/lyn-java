@@ -46,6 +46,45 @@ public final class LynResponse {
     public String body() { return new String(bodyBytes, StandardCharsets.UTF_8); }
     public String bodyString() { return body(); }
 
+    private static final java.util.regex.Pattern HEADER_TOKEN = java.util.regex.Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
+
+    /** Strips CR, LF and NUL so a header value can never split the response (CRLF injection). */
+    public static String sanitizeHeaderValue(String v) {
+        if (v == null) return "";
+        StringBuilder sb = null;
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (c == '\r' || c == '\n' || c == '\0') {
+                if (sb == null) { sb = new StringBuilder(v.length()); sb.append(v, 0, i); }
+            } else if (sb != null) {
+                sb.append(c);
+            }
+        }
+        return sb == null ? v : sb.toString();
+    }
+
+    public static boolean isValidHeaderName(String name) {
+        return name != null && HEADER_TOKEN.matcher(name).matches();
+    }
+
+    /** Drops invalid header names and strips CR/LF/NUL from every value, in place. */
+    public LynResponse sanitizeHeaders() {
+        Map<String, String> clean = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (!isValidHeaderName(e.getKey())) continue;
+            clean.put(e.getKey(), sanitizeHeaderValue(e.getValue()));
+        }
+        headers.clear();
+        headers.putAll(clean);
+        return this;
+    }
+
+    /** Sets a header unless one with the same name (any case) is already present. */
+    public LynResponse headerIfAbsent(String name, String value) {
+        if (header(name) == null) headers.put(name, value);
+        return this;
+    }
+
     public String header(String name) {
         for (Map.Entry<String, String> e : headers.entrySet()) {
             if (e.getKey().equalsIgnoreCase(name)) return e.getValue();

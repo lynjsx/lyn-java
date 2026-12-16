@@ -142,6 +142,8 @@ public final class Analyzer {
         public final AuthAnn auth;
         public final RateLimitAnn rateLimit;
         public boolean calledFromHandlers;
+        /** Declared private/protected: callable from server code only, never registered as an RPC. */
+        public boolean isPrivate;
 
         public FnDef(String returnType, String name, List<Param> params, String body, int line,
                      RouteAnn route, AuthAnn auth, RateLimitAnn rateLimit) {
@@ -191,6 +193,7 @@ public final class Analyzer {
     private static final Pattern METHOD_HEAD = Pattern.compile(
         "\\A(?:public|private|protected)?\\s*(?:static\\s+)?([A-Za-z_][A-Za-z0-9_.<>?,\\[\\]\\s]*?)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\("
     );
+    private static final Pattern PRIVATE_HEAD = Pattern.compile("\\A(?:private|protected)\\b");
     private static final Pattern JSX_REF = Pattern.compile("__lyn_jsx__\\((\\d+)\\)");
     private static final Pattern CALL_RE = Pattern.compile("\\b([a-z_][A-Za-z0-9_]*)\\s*\\(");
     private static final Pattern IDENT_RE = Pattern.compile("\\b([A-Za-z_][A-Za-z0-9_]*)\\b");
@@ -272,7 +275,9 @@ public final class Analyzer {
                         CompDef cd = analyzeComponent(name, params, body, line, pendingRoute, pendingAuth, pendingRate, jsx);
                         components.add(cd);
                     } else {
-                        functions.add(new FnDef(retType, name, params, body, line, pendingRoute, pendingAuth, pendingRate));
+                        FnDef fd = new FnDef(retType, name, params, body, line, pendingRoute, pendingAuth, pendingRate);
+                        fd.isPrivate = PRIVATE_HEAD.matcher(rest).find();
+                        functions.add(fd);
                     }
                     pendingRoute = null;
                     pendingAuth = null;
@@ -431,6 +436,11 @@ public final class Analyzer {
         while (m.find()) {
             FnDef fn = fnByName.get(m.group(1));
             if (fn != null) {
+                if (fn.isPrivate) {
+                    throw new CompileError("Server function " + fn.name + "() is private and cannot be called from browser code in <"
+                        + comp.name + ">; make it public (it becomes a /_lyn/rpc endpoint) or call it from a public function",
+                        file, comp.line, 1);
+                }
                 fn.calledFromHandlers = true;
                 comp.usesServer = true;
             }

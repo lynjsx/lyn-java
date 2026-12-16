@@ -86,6 +86,26 @@ public final class ComponentContext {
     public List<String> usedJv() { return new ArrayList<>(usedJv); }
     public List<Island> islands() { return islands; }
 
+    /**
+     * JSON safe inside a <script type="application/json"> element: '<', '>', '&', U+2028 and U+2029 become \\uXXXX
+     * escapes (identical value for JSON.parse), so no closing tag or "<!--" escape state can ever appear.
+     */
+    public static String jsonForScript(String json) {
+        StringBuilder sb = new StringBuilder(json.length() + 16);
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            switch (c) {
+                case '<': sb.append("\\u003c"); break;
+                case '>': sb.append("\\u003e"); break;
+                case '&': sb.append("\\u0026"); break;
+                case '\u2028': sb.append("\\u2028"); break;
+                case '\u2029': sb.append("\\u2029"); break;
+                default: sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
     public String renderStateScripts() {
         StringBuilder sb = new StringBuilder();
         for (Island isl : islands) {
@@ -93,7 +113,7 @@ public final class ComponentContext {
             payload.put("state", isl.state());
             payload.put("props", isl.props());
             if (!isl.live().isEmpty()) payload.put("live", isl.live());
-            String json = LynJson.stringify(payload).replace("</", "<\\/");
+            String json = jsonForScript(LynJson.stringify(payload));
             sb.append("<script type=\"application/json\" data-pe-state=\"")
               .append(isl.id()).append("\">").append(json).append("</script>\n");
         }

@@ -18,7 +18,9 @@ Object invoice = LynService.call("billing", "createInvoice", Arrays.asList("acct
 Every outbound request carries:
 - `Content-Type: application/json`
 - `X-Lyn-Rpc: 1`
-- `X-Lyn-Service-Sig: <hmac-sha256-hex>` (computed over the exact JSON body)
+- `X-Lyn-Service-Ts: <unix-seconds>`
+- `X-Lyn-Service-Sig-V2: <hmac-sha256-hex>` (computed over `<ts>.<exact JSON body>`)
+- `X-Lyn-Service-Sig: <hmac-sha256-hex>` (legacy, body only, kept for other Lyn ports)
 
 ## Verifying Signatures on Worker Services
 
@@ -29,14 +31,16 @@ String secret = LynEnv.require("LYN_SERVICE_SECRET");
 
 app.use((req, next) -> {
     if (req.path.equals("/_lyn/rpc")) {
-        String sig = req.header("x-lyn-service-sig");
-        if (!LynService.verifySignature(req.rawBody(), sig, secret)) {
+        // V2: signature + timestamp within 5 minutes, so captured requests can't be replayed later
+        if (!LynService.verifyRequest(req, secret, 300)) {
             return LynResponse.json(mapOf("ok", false, "error", "Invalid service signature"), 401);
         }
     }
     return next.apply(req);
 });
 ```
+
+`LynService.verifySignature(body, sig, secret)` still checks the legacy body-only signature, but a captured legacy request can be replayed. Use `verifyRequest`.
 
 ## Splitting Services via CLI (`--split`)
 

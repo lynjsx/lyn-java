@@ -158,8 +158,8 @@ public final class LynCli {
 
         LynConfig cfg = LynConfig.load(dir);
         if (forceProd) {
-            cfg = new LynConfig(cfg.root, cfg.uiDir, cfg.publicDir, cfg.cacheDir,
-                cfg.title, cfg.navigation, cfg.rpcPath, cfg.livePath, false, cfg.studio);
+            cfg.dev = false;
+            cfg.studio = false; // Studio is a development tool: never served by --prod
         }
 
         if (splitSpec != null && !Java8.isBlank(splitSpec)) {
@@ -177,7 +177,12 @@ public final class LynCli {
         server.start();
         out.println("Lyn Java " + LynConfig.VERSION + " serving " + cfg.root + " (Java " + System.getProperty("java.version") + ")");
         out.println("  App:    " + server.baseUrl() + "/");
-        if (cfg.studio) out.println("  Studio: " + server.baseUrl() + "/_lyn/studio");
+        if (cfg.studioEnabled()) {
+            out.println("  Studio: " + server.baseUrl() + "/_lyn/studio" + (cfg.studioRemote ? "" : " (loopback clients only)"));
+        }
+        if (cfg.dev && !LynApp.isLoopback(host)) {
+            err.println("WARNING: dev mode (hot reload, Studio, detailed errors) on non-loopback host " + host + "; use --prod to deploy.");
+        }
         out.println("  Health: " + server.baseUrl() + "/_lyn/health");
 
         Runtime.getRuntime().addShutdownHook(new Thread(server::stop));

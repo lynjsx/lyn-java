@@ -45,8 +45,8 @@ public final class Page {
 
     public static void meta(String name, String content) {
         if (name == null || content == null) return;
-        String n = name.replace("\"", "&quot;");
-        String c = content.replace("\"", "&quot;");
+        String n = dev.lyn.LynProject.escHtml(name);
+        String c = dev.lyn.LynProject.escHtml(content);
         head("<meta name=\"" + n + "\" content=\"" + c + "\">");
     }
 
@@ -66,6 +66,26 @@ public final class Page {
         s.redirectUrl = url;
         s.redirectStatus = code;
         return url;
+    }
+
+    /**
+     * Redirects only to a same-origin path (e.g. a user-supplied ?next=): absolute URLs, scheme-relative
+     * "//host" and "/\\host" forms fall back to {@code fallback} (default "/"), so it can't be an open redirect.
+     */
+    public static String redirectLocal(String url) { return redirectLocal(url, "/", 302); }
+
+    public static String redirectLocal(String url, String fallback, int code) {
+        return redirect(isLocalPath(url) ? url : (fallback == null ? "/" : fallback), code);
+    }
+
+    public static boolean isLocalPath(String url) {
+        if (url == null || url.isEmpty() || url.charAt(0) != '/') return false;
+        if (url.length() > 1 && (url.charAt(1) == '/' || url.charAt(1) == '\\')) return false;
+        for (int i = 0; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c < 0x20 || c == 0x7f) return false;
+        }
+        return true;
     }
 
     public static String path() { return CURRENT.get().path; }

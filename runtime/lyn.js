@@ -94,9 +94,22 @@
   // ---------------------------------------------------------------------------------------------
   // Attributes
 
+  // URL attributes never get script-capable schemes (javascript:, vbscript:, non-image data:)
+  const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'poster', 'cite', 'background',
+    'data', 'ping', 'manifest', 'codebase', 'longdesc', 'lowsrc', 'dynsrc']);
+  const BLOCKED_URL = 'about:invalid#lyn-blocked';
+
+  function safeUrl(value) {
+    const compact = String(value).replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+    if (/^(?:javascript|vbscript):/.test(compact)) return BLOCKED_URL;
+    if (compact.indexOf('data:') === 0 && !/^data:image\/(?:png|gif|jpe?g|webp|avif|bmp|x-icon);/.test(compact)) return BLOCKED_URL;
+    return value;
+  }
+
   function applyAttr(el, name, val) {
     const attrName = name === 'className' ? 'class' : (name === 'htmlFor' ? 'for' : name);
     const lower = attrName.toLowerCase();
+    if (!/^[A-Za-z_:][-A-Za-z0-9_:.]*$/.test(attrName)) return;
 
     // html={...}: trusted HTML as the element's content
     if (attrName === 'html') {
@@ -171,7 +184,8 @@
     } else if (val === true) {
       el.setAttribute(attrName, '');
     } else {
-      el.setAttribute(attrName, php.strval(val));
+      const str = php.strval(val);
+      el.setAttribute(attrName, URL_ATTRS.has(lower) ? safeUrl(str) : str);
     }
   }
 

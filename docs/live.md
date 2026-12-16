@@ -52,6 +52,15 @@ Restrict which channels browsers may subscribe to (supports exact match and `pre
 app.project().liveHub().allow("tasks", "uploads", "job:*");
 ```
 
+For channels that belong to a user, add a per-user check (receives the channel and `req.user`; returning `false` gives `403`):
+
+```java
+app.project().liveHub().authorize((channel, user) ->
+    !channel.startsWith("user:") || channel.equals("user:" + ((Map<?, ?>) user).get("id")));
+```
+
+A request must name its channels: `GET /_lyn/live` without `channels` returns no events, never all channels. A request may name at most 50 channels, and a malformed `cursor` gives `400`.
+
 ## Protocol Details (`/_lyn/live`)
 
 - **SSE**: `GET /_lyn/live?channels=tasks&cursor=0&stream=1` (or `Accept: text/event-stream`) returns `event: batch` frames.

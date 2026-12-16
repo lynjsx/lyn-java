@@ -66,29 +66,8 @@ public final class ServerRegistry {
         Entry entry = fns.get(name);
         if (entry == null) throw new HttpError("Unknown server function: " + name, 404);
 
-        if (entry.auth() != null) {
-            if (authChecker != null) {
-                if (!authChecker.check(user, entry.auth().ability())) {
-                    throw new HttpError("Unauthorized", user != null ? 403 : 401);
-                }
-            } else if (user == null) {
-                throw new HttpError("Authentication required", 401);
-            }
-        }
-
-        if (entry.rateLimit() != null) {
-            String key = name + "|" + (clientIp == null ? "127.0.0.1" : clientIp);
-            long now = System.currentTimeMillis();
-            long cutoff = now - (entry.rateLimit().perSeconds() * 1000L);
-            Deque<Long> q = rateCounts.computeIfAbsent(key, k -> new ArrayDeque<Long>());
-            synchronized (q) {
-                while (!q.isEmpty() && q.peekFirst() < cutoff) q.pollFirst();
-                if (q.size() >= entry.rateLimit().max()) {
-                    throw new HttpError("Rate limit exceeded for " + name + "()", 429);
-                }
-                q.addLast(now);
-            }
-        }
+        checkAuth(entry.auth(), user);
+        checkRateLimit(name, entry.rateLimit(), clientIp);
 
         Class<?>[] pTypes = entry.method().getParameterTypes();
         Object[] callArgs = new Object[pTypes.length];
@@ -108,6 +87,62 @@ public final class ServerRegistry {
             throw new RuntimeException(e.getMessage(), e);
         }
     }
+
+    /** Enforces an @Auth annotation (null: public). 401 for guests, 403 when the ability check fails. */
+    public void checkAuth(AuthAnn auth, Object user) {
+        if (auth == null) return;
+        if (authChecker != null) {
+            if (!authChecker.check(user, auth.ability())) {
+                throw new HttpError(user != null ? "Forbidden" : "Authentication required", user != null ? 403 : 401);
+            }
+        } else if (user == null) {
+            throw new HttpError("Authentication required", 401);
+        }
+    }
+
+    /** Returns the HTTP status an @Auth check would fail with, or 0 when it passes. */
+    public int authStatus(AuthAnn auth, Object user) {
+        try {
+            checkAuth(auth, user);
+            return 0;
+        } catch (HttpError e) {
+            return e.status;
+        }
+    }
+
+    /** Sliding-window rate limit keyed by name and client IP (null limit: no-op). */
+    public void checkRateLimit(String name, RateLimitAnn limit, String clientIp) {
+        if (limit == null) return;
+        String key = name + "|" + (clientIp == null ? "127.0.0.1" : clientIp);
+        long now = System.currentTimeMillis();
+        long window = limit.perSeconds() * 1000L;
+        if (rateCounts.size() > MAX_RATE_KEYS) pruneRateCounts(now);
+        Deque<Long> q = rateCounts.computeIfAbsent(key, k -> new ArrayDeque<Long>());
+        synchronized (q) {
+            while (!q.isEmpty() && q.peekFirst() < now - window) q.pollFirst();
+            if (q.size() >= limit.max()) {
+                throw new HttpError("Rate limit exceeded for " + name + "()", 429);
+            }
+            q.addLast(now);
+        }
+    }
+
+    private static final int MAX_RATE_KEYS = 10_000;
+    /** Longest window kept for pruning: buckets idle longer than this are dropped. */
+    private static final long PRUNE_IDLE_MS = 3_600_000L;
+
+    private void pruneRateCounts(long now) {
+        Iterator<Map.Entry<String, Deque<Long>>> it = rateCounts.entrySet().iterator();
+        while (it.hasNext()) {
+            Deque<Long> q = it.next().getValue();
+            synchronized (q) {
+                Long last = q.peekLast();
+                if (last == null || last < now - PRUNE_IDLE_MS) it.remove();
+            }
+        }
+    }
+
+    int rateKeyCount() { return rateCounts.size(); }
 
     public static Object coerce(Object raw, Class<?> target) {
         if (raw == null) {

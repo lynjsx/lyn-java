@@ -1,5 +1,6 @@
 package dev.lyn;
 
+import dev.lyn.env.LynEnv;
 import dev.lyn.json.LynJson;
 import dev.lyn.util.Java8;
 
@@ -21,29 +22,52 @@ public final class LynConfig {
     public String title = "Lyn Java App";
     public String host = "127.0.0.1";
     public int port = 8084;
+    /** Maximum accepted request body in bytes (413 above it). */
+    public long maxBodyBytes = 10L * 1024 * 1024;
+    /** Serve Lyn Studio to non-loopback clients (dev only). Off by default. */
+    public boolean studioRemote = false;
+    /** Cross-site request protection for RPC and unsafe endpoint methods. */
+    public boolean csrf = true;
+    /** Where anonymous users are redirected for @Auth pages (null: respond 401). */
+    public String loginPath = null;
 
     public LynConfig(Path root) {
         this.root = root.toAbsolutePath().normalize();
         this.uiDir = this.root.resolve("ui");
         this.publicDir = this.root.resolve("public");
         this.cacheDir = this.root.resolve(".lyn-cache");
-        String env = System.getenv("LYN_ENV");
-        if ("production".equalsIgnoreCase(env)) this.dev = false;
+        if (isProductionEnv()) {
+            this.dev = false;
+            this.studio = false;
+        }
     }
+
+    /** True when LYN_ENV (process environment or a loaded .env) is "production". */
+    public static boolean isProductionEnv() {
+        return "production".equalsIgnoreCase(LynEnv.get("LYN_ENV"));
+    }
+
+    /** Studio is only ever served in dev mode with studio enabled. */
+    public boolean studioEnabled() { return dev && studio; }
 
     public LynConfig(Path root, Path uiDir, Path publicDir, Path cacheDir,
                      String title, String navigation, String rpcPath, String livePath,
                      boolean dev, boolean studio) {
         this.root = root.toAbsolutePath().normalize();
-        this.uiDir = uiDir;
-        this.publicDir = publicDir;
-        this.cacheDir = cacheDir;
+        this.uiDir = norm(uiDir, this.root, "ui");
+        this.publicDir = norm(publicDir, this.root, "public");
+        this.cacheDir = norm(cacheDir, this.root, ".lyn-cache");
         this.title = title;
         this.navigation = navigation;
         this.rpcPath = rpcPath;
         this.livePath = livePath;
         this.dev = dev;
         this.studio = studio;
+    }
+
+    private static Path norm(Path p, Path root, String def) {
+        Path use = p != null ? p : root.resolve(def);
+        return (use.isAbsolute() ? use : root.resolve(use)).toAbsolutePath().normalize();
     }
 
     public static LynConfig load(Path dir) {
@@ -68,7 +92,19 @@ public final class LynConfig {
                 if (m.get("publicDir") instanceof String) cfg.publicDir = cfg.root.resolve((String) m.get("publicDir")).normalize();
                 if (m.get("cache") instanceof String) cfg.cacheDir = cfg.root.resolve((String) m.get("cache")).normalize();
                 if (m.get("cacheDir") instanceof String) cfg.cacheDir = cfg.root.resolve((String) m.get("cacheDir")).normalize();
+                if (m.get("max_body_bytes") instanceof Number) cfg.maxBodyBytes = ((Number) m.get("max_body_bytes")).longValue();
+                if (m.get("maxBodyBytes") instanceof Number) cfg.maxBodyBytes = ((Number) m.get("maxBodyBytes")).longValue();
+                if (m.get("studio_remote") instanceof Boolean) cfg.studioRemote = (Boolean) m.get("studio_remote");
+                if (m.get("studioRemote") instanceof Boolean) cfg.studioRemote = (Boolean) m.get("studioRemote");
+                if (m.get("csrf") instanceof Boolean) cfg.csrf = (Boolean) m.get("csrf");
+                if (m.get("login_path") instanceof String) cfg.loginPath = (String) m.get("login_path");
+                if (m.get("loginPath") instanceof String) cfg.loginPath = (String) m.get("loginPath");
             } catch (Exception ignored) {}
+        }
+        // LYN_ENV=production always wins over lyn.json: no dev mode, no Studio.
+        if (isProductionEnv()) {
+            cfg.dev = false;
+            cfg.studio = false;
         }
         return cfg;
     }

@@ -343,6 +343,8 @@ public final class LynProject {
                             fn.name, instance, m, fn.params, fn.auth, fn.rateLimit, path.toString(), fn.line
                         ));
                     }
+                    // private/protected helpers stay server-only: never reachable through /_lyn/rpc
+                    if (fn.isPrivate) continue;
                     serverReg.register(new ServerRegistry.Entry(
                         fn.name, instance, m, path.toString(), fn.line, fn.params, fn.auth, fn.rateLimit
                     ));
@@ -547,10 +549,10 @@ public final class LynProject {
         boolean spa = "spa".equals(config.navigation);
 
         List<String> metas = new ArrayList<>();
-        metas.add("<meta name=\"lyn-version\" content=\"" + versionHash + "\">");
+        metas.add("<meta name=\"lyn-version\" content=\"" + escHtml(versionHash) + "\">");
         if (spa) metas.add("<meta name=\"lyn-navigation\" content=\"spa\">");
-        metas.add("<meta name=\"lyn-rpc\" content=\"" + config.rpcPath + "\">");
-        if (!layouts.isEmpty()) metas.add("<meta name=\"lyn-layouts\" content=\"" + String.join(",", layouts) + "\">");
+        metas.add("<meta name=\"lyn-rpc\" content=\"" + escHtml(config.rpcPath) + "\">");
+        if (!layouts.isEmpty()) metas.add("<meta name=\"lyn-layouts\" content=\"" + escHtml(String.join(",", layouts)) + "\">");
         metas.addAll(snap.head);
         String metaHtml = String.join("\n    ", metas);
         String scripts = runtimeScriptsForCtx(ctx, null, null);
@@ -649,6 +651,6 @@ public final class LynProject {
     }
 
     public static String escHtml(String s) {
-        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
     }
 }

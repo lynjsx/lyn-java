@@ -18,6 +18,12 @@ public final class LynRequest {
     public Object user;
     public Map<String, String> routeParams = new LinkedHashMap<>();
 
+    private static final Pattern BOUNDARY_RE = Pattern.compile("boundary=(?:\"([^\"]+)\"|([^\\s;]+))", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NAME_RE = Pattern.compile("\\bname=\"([^\"]+)\"");
+    private static final Pattern FILENAME_RE = Pattern.compile("\\bfilename=\"([^\"]*)\"");
+    /** Multipart parts beyond this are ignored (the body size limit bounds memory; this bounds work). */
+    public static final int MAX_MULTIPART_PARTS = 1000;
+
     private Map<String, String> parsedQuery;
     private Object parsedJson;
     private boolean jsonParsed;
@@ -108,14 +114,15 @@ public final class LynRequest {
         parsedForm = new LinkedHashMap<>();
         parsedFiles = new LinkedHashMap<>();
 
-        Matcher bm = Pattern.compile("boundary=(?:\"([^\"]+)\"|([^\\s;]+))", Pattern.CASE_INSENSITIVE).matcher(contentType());
+        Matcher bm = BOUNDARY_RE.matcher(contentType());
         if (!bm.find()) return;
         String boundary = bm.group(1) != null ? bm.group(1) : bm.group(2);
         String delim = "--" + boundary;
         String raw = new String(rawBytes, StandardCharsets.ISO_8859_1);
 
-        String[] parts = raw.split(Pattern.quote(delim), -1);
-        for (int i = 1; i < parts.length; i++) {
+        String[] parts = raw.split(Pattern.quote(delim), MAX_MULTIPART_PARTS + 2);
+        int limit = Math.min(parts.length, MAX_MULTIPART_PARTS + 1);
+        for (int i = 1; i < limit; i++) {
             String part = parts[i];
             if (part.startsWith("--")) break;
             if (part.startsWith("\r\n")) part = part.substring(2);
@@ -136,10 +143,10 @@ public final class LynRequest {
                 if (col > 0) ph.put(line.substring(0, col).trim().toLowerCase(Locale.ROOT), line.substring(col + 1).trim());
             }
             String disp = ph.getOrDefault("content-disposition", "");
-            Matcher nm = Pattern.compile("\\bname=\"([^\"]+)\"").matcher(disp);
+            Matcher nm = NAME_RE.matcher(disp);
             if (!nm.find()) continue;
             String field = nm.group(1);
-            Matcher fm = Pattern.compile("\\bfilename=\"([^\"]*)\"").matcher(disp);
+            Matcher fm = FILENAME_RE.matcher(disp);
             byte[] partBytes = bodyLatin.getBytes(StandardCharsets.ISO_8859_1);
             if (fm.find()) {
                 parsedFiles.put(field, new UploadedFile(
