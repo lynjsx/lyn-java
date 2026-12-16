@@ -1,0 +1,50 @@
+#!/usr/bin/env sh
+# Builds Lyn Java from scratch and runs the full test suite (dev.lyn.LynJavaTestSuite), which also runs the
+# browser-runtime tests in Node. Uses $JAVA_HOME when set, else java/javac on PATH. Needs node and sqlite3 on PATH.
+#
+#   bin/test
+#
+# Main sources compile to Java 8 bytecode (--release 8; -source/-target 8 on a JDK 8 javac). Output goes to
+# build/test-run/, which is recreated every run, so a class deleted from src/ can't linger.
+set -eu
+
+ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+OUT="$ROOT_DIR/build/test-run"
+CLASSES="$OUT/classes"
+TEST_CLASSES="$OUT/test-classes"
+
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/javac" ]; then
+  JAVA_BIN="$JAVA_HOME/bin/java"
+  JAVAC_BIN="$JAVA_HOME/bin/javac"
+else
+  JAVA_BIN="java"
+  JAVAC_BIN="javac"
+fi
+
+for tool in "$JAVAC_BIN" node sqlite3; do
+  command -v "$tool" >/dev/null 2>&1 || { echo "bin/test: $tool not found (needed to run the tests)" >&2; exit 1; }
+done
+
+if "$JAVAC_BIN" -version 2>&1 | grep -q ' 1\.8\.'; then
+  RELEASE="-source 8 -target 8"
+else
+  RELEASE="--release 8"
+fi
+
+cd "$ROOT_DIR"
+rm -rf "$OUT"
+mkdir -p "$CLASSES/dev/lyn/runtime/dist" "$TEST_CLASSES"
+
+echo "Compiling src/main/java ($RELEASE) with $("$JAVAC_BIN" -version 2>&1)"
+# shellcheck disable=SC2086 # RELEASE is two or three words on purpose
+find src/main/java -name '*.java' > "$OUT/main-sources.txt"
+"$JAVAC_BIN" $RELEASE -encoding UTF-8 -nowarn -Xlint:-options -d "$CLASSES" @"$OUT/main-sources.txt"
+cp runtime/dist/* "$CLASSES/dev/lyn/runtime/dist/"
+cp -R src/main/resources/. "$CLASSES/"
+
+echo "Compiling src/test/java"
+find src/test/java -name '*.java' > "$OUT/test-sources.txt"
+# shellcheck disable=SC2086
+"$JAVAC_BIN" $RELEASE -encoding UTF-8 -nowarn -Xlint:-options -cp "$CLASSES" -d "$TEST_CLASSES" @"$OUT/test-sources.txt"
+
+exec "$JAVA_BIN" -cp "$CLASSES:$TEST_CLASSES" dev.lyn.LynJavaTestSuite "$@"

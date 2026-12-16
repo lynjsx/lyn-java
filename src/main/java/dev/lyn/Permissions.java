@@ -64,6 +64,8 @@ public final class Permissions {
     private static volatile Function<Object, List<String>> resolver;
     private static volatile List<String> grantedOverride;
     private static final Map<String, List<String>> CACHE = new ConcurrentHashMap<>();
+    /** LynDb.generation() the CACHE entries were read under: another database (LynDb.reset/connect) empties it. */
+    private static volatile long cacheGeneration = -1;
     private static volatile boolean tablesEnsured = false;
 
     // Thread-safe in-memory fallback store used when no LynDb connection is attached
@@ -238,6 +240,14 @@ public final class Permissions {
 
         String cacheKey = userCacheKey(target);
         if (cacheKey != null) {
+            // Cached rows belong to the database they were read from: LynDb.reset() or a new connection (another
+            // test suite, tenant or database) must not see them. The generation in the key covers a racing put
+            long generation = LynDb.generation();
+            if (generation != cacheGeneration) {
+                CACHE.clear();
+                cacheGeneration = generation;
+            }
+            cacheKey = generation + ":" + cacheKey;
             List<String> cached = CACHE.get(cacheKey);
             if (cached != null) return new ArrayList<>(cached);
         }

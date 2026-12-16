@@ -74,6 +74,8 @@ LynSchedule.dailyAt("nightly_backup", "02:30", () -> LynQueue.dispatch("backup_d
 LynSchedule.weekly("monday_digest", 1, "09:00", () -> LynQueue.dispatch("weekly_digest", mapOf()));
 ```
 
+Times are wall-clock times in the zone of the `ZonedDateTime` passed to `runDue` (the JVM's default zone for `lynj schedule:run`). Daylight-saving changes follow Vixie cron. A fixed-time task (minute and hour both set, such as `dailyAt("02:30")`) runs once on the day clocks go back, not again in the repeated hour, and when clocks go forward past its time (02:30 doesn't exist that night in New York) it runs at the first minute after the change (03:00). Tasks whose minute or hour is `*` follow the real clock: an hourly task runs in both copies of a repeated hour and not in a skipped one.
+
 Trigger due jobs from system cron every minute:
 
 ```bash
