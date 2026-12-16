@@ -58,6 +58,7 @@ public final class LynJavaTestSuite {
         test("Security hardening (feedback #1): Studio, RPC/CSRF, @Auth, limits, escaping, DB, mail, live", LynJavaTestSuite::testSecurityHardening);
         test("Security hardening (feedback #2): Studio hosts, secrets, mass assignment, live, attrs, mesh, coercion, uploads", LynJavaTestSuite::testSecurityHardening2);
         test("Source mapping: runtime stack traces and javac errors point at .lynj lines", LynJavaTestSuite::testSourceMapping);
+        test("Build dirs: no lynj-build-* leaks (rebuild, failed build, close, exit, kill -9 sweep) & javac -g", LynJavaTestSuite::testBuildDirsAndDebugInfo);
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }
@@ -1113,6 +1114,140 @@ public final class LynJavaTestSuite {
         System.setErr(new PrintStream(buf, true, "UTF-8"));
         try { body.run(); } finally { System.setErr(old); }
         return new String(buf.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static void testBuildDirsAndDebugInfo() throws Exception {
+        Path tmp = Files.createTempDirectory("lynj-bd-");
+        Files.createDirectories(tmp.resolve("ui/api"));
+        Java8.writeString(tmp.resolve("lyn.json"), "{\"navigation\":\"mpa\"}");
+        Path fns = tmp.resolve("ui/api/fns.lynj");
+        String good = String.join("\n",
+            "public Map<String, Object> nul(int n) {",
+            "    String label = n > 100 ? \"big\" : null;",
+            "    return mapOf(\"len\", label.length());",
+            "}");
+        Java8.writeString(fns, good);
+        LynApp app = LynApp.fromDir(tmp);
+        LynProject proj = app.project();
+
+        Path first = proj.buildDir();
+        ok(first != null && Files.isDirectory(first), "Build directory exists while the build is live");
+        ok(first.getFileName().toString().startsWith(BuildDirs.PREFIX), "Build directory keeps the lynj-build- prefix");
+        ok(Files.isRegularFile(first.resolve(BuildDirs.LOCK_FILE)) && BuildDirs.isLive(first), "Build directory is locked and tracked");
+
+        // Debug info: javac -g writes the LocalVariableTable, so names survive into debuggers and NPE messages
+        Path cls;
+        try (java.util.stream.Stream<Path> s = Files.walk(first)) {
+            cls = s.filter(p -> p.toString().endsWith(".class")).findFirst().orElse(null);
+        }
+        ok(cls != null && new String(Files.readAllBytes(cls), StandardCharsets.ISO_8859_1).contains("LocalVariableTable"),
+            "Generated classes carry the LocalVariableTable");
+        String log = captureStderr(() -> new LynAppTester(app).rpc("nul", 1).assertStatus(500));
+        int major = javaMajor();
+        if (major >= 14) {
+            ok(log.contains("\"label\" is null") && !log.contains("<local"), "NPE message names the .lynj variable:\n" + log);
+        } else {
+            ok(log.contains("NullPointerException"), "NPE logged");
+        }
+
+        // Rebuild: the replaced build's directory is deleted, the new one is live
+        proj.rebuild();
+        Path second = proj.buildDir();
+        ok(second != null && !second.equals(first) && Files.isDirectory(second), "Rebuild makes a new build directory");
+        ok(!Files.exists(first) && !BuildDirs.isLive(first), "Rebuild deletes the replaced build directory");
+
+        // Failed build: its directory is deleted at once; the previous build's directory stays
+        int liveBefore = BuildDirs.liveCount();
+        Java8.writeString(fns, good.replace("String label = n > 100 ? \"big\" : null;", "int label = \"oops\";"));
+        boolean threw = false;
+        try { proj.rebuild(); } catch (CompileError e) { threw = true; }
+        ok(threw, "Broken .lynj fails the build");
+        eq(liveBefore, BuildDirs.liveCount(), "Failed build deletes its own directory at once");
+        ok(second.equals(proj.buildDir()) && Files.isDirectory(second), "Previous build directory survives a failed build");
+
+        // close(): the live build's directory goes too
+        Java8.writeString(fns, good);
+        proj.rebuild();
+        Path third = proj.buildDir();
+        ok(!Files.exists(second), "Recovering build deletes the old directory");
+        proj.close();
+        ok(!Files.exists(third) && proj.buildDir() == null, "close() deletes the live build directory");
+
+        // Sweep (unit): only lock-file directories whose lock is free and that are older than a minute
+        Path root = Files.createTempDirectory("lynj-sweep-");
+        Path dead = makeBuildDir(root, "dead", true, true);
+        Path legacy = makeBuildDir(root, "legacy", false, true);
+        Path fresh = makeBuildDir(root, "fresh", true, false);
+        Path held = makeBuildDir(root, "held", true, true);
+        try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(held.resolve(BuildDirs.LOCK_FILE),
+                StandardOpenOption.WRITE); java.nio.channels.FileLock l = ch.lock()) {
+            eq(1, BuildDirs.sweepAbandoned(root), "Sweep deletes exactly the abandoned directory");
+        }
+        ok(!Files.exists(dead), "Abandoned directory (free lock) is deleted");
+        ok(Files.isDirectory(legacy), "Directory without a lock file (older lyn-java) is left alone");
+        ok(Files.isDirectory(fresh), "Directory younger than a minute is left alone");
+        ok(Files.isDirectory(held), "Directory whose lock is held is left alone");
+
+        // Real processes: a JVM that exits deletes its build directory; one killed with -9 leaves a directory the
+        // next sweep removes, but only after the process is gone
+        String javaBin = Paths.get(System.getProperty("java.home"), "bin", "java").toString();
+        String cp = System.getProperty("java.class.path");
+        Path childTmp = Files.createTempDirectory("lynj-child-tmp-");
+        Process check = new ProcessBuilder(javaBin, "-Djava.io.tmpdir=" + childTmp, "-cp", cp, "dev.lyn.cli.LynCli", "check", tmp.toString())
+            .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(childTmp.resolve("check.log").toFile())).start();
+        ok(check.waitFor(120, java.util.concurrent.TimeUnit.SECONDS) && check.exitValue() == 0,
+            "lynj check runs in a child JVM: " + new String(Files.readAllBytes(childTmp.resolve("check.log")), StandardCharsets.UTF_8));
+        eq(0, buildDirNames(childTmp).size(), "A JVM that exits normally leaves no lynj-build-* directory");
+
+        int port;
+        try (java.net.ServerSocket ss = new java.net.ServerSocket(0)) { port = ss.getLocalPort(); }
+        Process serve = new ProcessBuilder(javaBin, "-Djava.io.tmpdir=" + childTmp, "-cp", cp, "dev.lyn.cli.LynCli", "serve", tmp.toString(),
+                "--port", String.valueOf(port), "--host", "127.0.0.1")
+            .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(childTmp.resolve("serve.log").toFile())).start();
+        try {
+            Path childDir = null;
+            long until = System.currentTimeMillis() + 120_000;
+            while (childDir == null && System.currentTimeMillis() < until && serve.isAlive()) {
+                for (String n : buildDirNames(childTmp)) {
+                    Path d = childTmp.resolve(n);
+                    if (Files.isRegularFile(d.resolve(BuildDirs.LOCK_FILE)) && Files.isDirectory(d.resolve("dev/lyn/compiled"))) childDir = d;
+                }
+                if (childDir == null) Thread.sleep(100);
+            }
+            ok(childDir != null, "Serving child JVM has a build directory: "
+                + new String(Files.readAllBytes(childTmp.resolve("serve.log")), StandardCharsets.UTF_8));
+            Files.setLastModifiedTime(childDir, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 3_600_000));
+            eq(0, BuildDirs.sweepAbandoned(childTmp), "Sweep never deletes a running process's build directory");
+            ok(Files.isDirectory(childDir), "Running process keeps its build directory");
+            serve.destroyForcibly();
+            ok(serve.waitFor(30, java.util.concurrent.TimeUnit.SECONDS), "Child JVM killed");
+            ok(Files.isDirectory(childDir), "kill -9 runs no shutdown hook: the directory is left behind");
+            eq(1, BuildDirs.sweepAbandoned(childTmp), "Next sweep deletes the killed process's directory");
+            ok(!Files.exists(childDir), "Killed process's build directory is gone");
+        } finally {
+            serve.destroyForcibly();
+        }
+    }
+
+    private static int javaMajor() {
+        String v = System.getProperty("java.specification.version", "8");
+        return v.startsWith("1.") ? Integer.parseInt(v.substring(2)) : Integer.parseInt(v.replaceAll("[^0-9].*$", ""));
+    }
+
+    private static Set<String> buildDirNames(Path root) throws IOException {
+        Set<String> names = new TreeSet<>();
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(root, BuildDirs.PREFIX + "*")) {
+            for (Path d : ds) names.add(d.getFileName().toString());
+        }
+        return names;
+    }
+
+    private static Path makeBuildDir(Path root, String tag, boolean withLock, boolean old) throws IOException {
+        Path d = Files.createDirectories(root.resolve(BuildDirs.PREFIX + "1-" + tag));
+        Files.createDirectories(d.resolve("dev/lyn/compiled"));
+        if (withLock) Files.createFile(d.resolve(BuildDirs.LOCK_FILE));
+        if (old) Files.setLastModifiedTime(d, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 3_600_000));
+        return d;
     }
 
     private static void testSourceMapping() throws Exception {

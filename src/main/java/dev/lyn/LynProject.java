@@ -186,10 +186,31 @@ public final class LynProject {
     private volatile PageRoute notFoundRoute;
     private volatile String versionHash = "";
     private volatile URLClassLoader currentLoader;
+    /** The temp directory holding the classes currentLoader serves (deleted when a newer build replaces it). */
+    private volatile Path currentWorkDir;
 
     public LynProject(LynConfig config) {
         this.config = config;
     }
+
+    /**
+     * Releases this project's compiled classes and deletes their temp directory. Optional: every build directory
+     * still alive is also deleted when the JVM exits. The project must not render or handle requests afterwards.
+     */
+    public synchronized void close() {
+        if (currentLoader != null) {
+            try { currentLoader.close(); } catch (IOException ignored) {}
+            currentLoader = null;
+        }
+        Path dir = currentWorkDir;
+        currentWorkDir = null;
+        if (dir != null) BuildDirs.release(dir);
+        for (String fqcn : sourceMapped) LynSourceMap.unregister(fqcn);
+        sourceMapped.clear();
+    }
+
+    /** The temp directory the live build's classes are loaded from (null before the first build or after close). */
+    Path buildDir() { return currentWorkDir; }
 
     public static LynProject fromDir(Path dir) {
         return new LynProject(LynConfig.load(dir)).load();
@@ -272,99 +293,100 @@ public final class LynProject {
         }
 
         int buildId = BUILD_SEQ.incrementAndGet();
-        Path workDir;
-        try {
-            workDir = Files.createTempDirectory("lynj-build-" + buildId + "-");
-            workDir.toFile().deleteOnExit();
-            Files.createDirectories(workDir.resolve("dev/lyn/compiled"));
-        } catch (IOException e) {
-            throw new RuntimeException("Cannot create compile directory", e);
-        }
-
-        List<File> javaFiles = new ArrayList<>();
+        Path workDir = BuildDirs.create(buildId);
         List<String> hashes = new ArrayList<>();
-        int seq = 0;
-
-        for (Path p : paths) {
-            long mt = mtime(p);
-            fileMtimes.put(p, mt);
-            String cls = "F_" + buildId + "_" + (++seq) + "_" + FileCompiler.sha1Hex(p.toString()).substring(0, 8);
-            try {
-                CompiledFile cf = FileCompiler.compileFile(p, cls);
-                compiledFiles.put(p, cf);
-                hashes.add(cf.hash());
-                Path srcOut = workDir.resolve("dev/lyn/compiled/" + cls + ".java");
-                Java8.writeString(srcOut, cf.javaCode());
-                javaFiles.add(srcOut.toFile());
-            } catch (IOException e) {
-                throw new RuntimeException("Failed reading " + p, e);
-            }
-        }
-
-        Path projSrc = config.root.resolve("src");
-        if (Files.isDirectory(projSrc)) {
-            try (Stream<Path> s = Files.walk(projSrc)) {
-                s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".java"))
-                 .forEach(p -> javaFiles.add(p.toFile()));
-            } catch (IOException ignored) {}
-        }
-
-        Map<String, CompiledFile> byClass = new HashMap<>();
-        for (Map.Entry<Path, CompiledFile> e : compiledFiles.entrySet()) {
-            CompiledFile cf = e.getValue();
-            byClass.put(cf.className(), cf);
-            LynSourceMap.register(cf.fqcn(), cf.file(), displayPath(e.getKey()), cf.lineMap());
-            sourceMapped.add(cf.fqcn());
-        }
-        compileJavaBatch(javaFiles, workDir, byClass);
-
+        boolean built = false;
         try {
-            if (currentLoader != null) {
-                try { currentLoader.close(); } catch (IOException ignored) {}
-            }
-            currentLoader = new URLClassLoader(new URL[] { workDir.toUri().toURL() }, LynProject.class.getClassLoader());
+            List<File> javaFiles = new ArrayList<>();
+            int seq = 0;
 
+            for (Path p : paths) {
+                long mt = mtime(p);
+                fileMtimes.put(p, mt);
+                String cls = "F_" + buildId + "_" + (++seq) + "_" + FileCompiler.sha1Hex(p.toString()).substring(0, 8);
+                try {
+                    CompiledFile cf = FileCompiler.compileFile(p, cls);
+                    compiledFiles.put(p, cf);
+                    hashes.add(cf.hash());
+                    Path srcOut = workDir.resolve("dev/lyn/compiled/" + cls + ".java");
+                    Java8.writeString(srcOut, cf.javaCode());
+                    javaFiles.add(srcOut.toFile());
+                } catch (IOException e) {
+                    throw new RuntimeException("Failed reading " + p, e);
+                }
+            }
+
+            Path projSrc = config.root.resolve("src");
+            if (Files.isDirectory(projSrc)) {
+                try (Stream<Path> s = Files.walk(projSrc)) {
+                    s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".java"))
+                     .forEach(p -> javaFiles.add(p.toFile()));
+                } catch (IOException ignored) {}
+            }
+
+            Map<String, CompiledFile> byClass = new HashMap<>();
             for (Map.Entry<Path, CompiledFile> e : compiledFiles.entrySet()) {
-                Path path = e.getKey();
                 CompiledFile cf = e.getValue();
-                Class<?> clazz = currentLoader.loadClass(cf.fqcn());
-                Object instance = clazz.getDeclaredConstructor().newInstance();
-
-                for (CompDef cd : cf.analysis().components()) {
-                    Method m = clazz.getMethod(cd.name, Map.class);
-                    components.put(cd.name, new CompEntry(
-                        cd.name, instance, m, cf.jsComponents().getOrDefault(cd.name, ""),
-                        cf.meta().get(cd.name), path.toString(), cd.line, cd.route, cd.auth, cd.params
-                    ));
-                    if (cd.route != null) {
-                        CompiledPattern pat = compilePattern(cd.route.path());
-                        pageRoutes.add(new PageRoute(
-                            cd.route.path(), pat.regex, pat.names, cd.name, layoutsForFile(path), path.toString(), true
-                        ));
-                    }
-                }
-
-                for (FnDef fn : cf.analysis().functions()) {
-                    Method m = findMethodByName(clazz, fn.name, fn.params.size());
-                    if (m == null) continue;
-                    if (fn.route != null) {
-                        CompiledPattern pat = compilePattern(fn.route.path());
-                        endpoints.add(new EndpointRoute(
-                            fn.route.path(), pat.regex, pat.names, fn.route.methods(),
-                            fn.name, instance, m, fn.params, fn.auth, fn.rateLimit, path.toString(), fn.line
-                        ));
-                    }
-                    // private/protected helpers stay server-only: never reachable through /_lyn/rpc
-                    if (fn.isPrivate) continue;
-                    serverReg.register(new ServerRegistry.Entry(
-                        fn.name, instance, m, path.toString(), fn.line, fn.params, fn.auth, fn.rateLimit
-                    ));
-                }
+                byClass.put(cf.className(), cf);
+                LynSourceMap.register(cf.fqcn(), cf.file(), displayPath(e.getKey()), cf.lineMap());
+                sourceMapped.add(cf.fqcn());
             }
-        } catch (RuntimeException re) {
-            throw re;
-        } catch (Exception ex) {
-            throw new RuntimeException("Failed loading compiled .lynj classes: " + ex.getMessage(), ex);
+            compileJavaBatch(javaFiles, workDir, byClass);
+
+            try {
+                if (currentLoader != null) {
+                    try { currentLoader.close(); } catch (IOException ignored) {}
+                }
+                currentLoader = new URLClassLoader(new URL[] { workDir.toUri().toURL() }, LynProject.class.getClassLoader());
+                Path previous = currentWorkDir;
+                currentWorkDir = workDir;
+                built = true;
+                if (previous != null && !previous.equals(workDir)) BuildDirs.release(previous);
+
+                for (Map.Entry<Path, CompiledFile> e : compiledFiles.entrySet()) {
+                    Path path = e.getKey();
+                    CompiledFile cf = e.getValue();
+                    Class<?> clazz = currentLoader.loadClass(cf.fqcn());
+                    Object instance = clazz.getDeclaredConstructor().newInstance();
+
+                    for (CompDef cd : cf.analysis().components()) {
+                        Method m = clazz.getMethod(cd.name, Map.class);
+                        components.put(cd.name, new CompEntry(
+                            cd.name, instance, m, cf.jsComponents().getOrDefault(cd.name, ""),
+                            cf.meta().get(cd.name), path.toString(), cd.line, cd.route, cd.auth, cd.params
+                        ));
+                        if (cd.route != null) {
+                            CompiledPattern pat = compilePattern(cd.route.path());
+                            pageRoutes.add(new PageRoute(
+                                cd.route.path(), pat.regex, pat.names, cd.name, layoutsForFile(path), path.toString(), true
+                            ));
+                        }
+                    }
+
+                    for (FnDef fn : cf.analysis().functions()) {
+                        Method m = findMethodByName(clazz, fn.name, fn.params.size());
+                        if (m == null) continue;
+                        if (fn.route != null) {
+                            CompiledPattern pat = compilePattern(fn.route.path());
+                            endpoints.add(new EndpointRoute(
+                                fn.route.path(), pat.regex, pat.names, fn.route.methods(),
+                                fn.name, instance, m, fn.params, fn.auth, fn.rateLimit, path.toString(), fn.line
+                            ));
+                        }
+                        // private/protected helpers stay server-only: never reachable through /_lyn/rpc
+                        if (fn.isPrivate) continue;
+                        serverReg.register(new ServerRegistry.Entry(
+                            fn.name, instance, m, path.toString(), fn.line, fn.params, fn.auth, fn.rateLimit
+                        ));
+                    }
+                }
+            } catch (RuntimeException re) {
+                throw re;
+            } catch (Exception ex) {
+                throw new RuntimeException("Failed loading compiled .lynj classes: " + ex.getMessage(), ex);
+            }
+        } finally {
+            if (!built) BuildDirs.release(workDir); // a failed build leaves nothing behind
         }
 
         versionHash = FileCompiler.sha1Hex(String.join(":", hashes) + ":" + BrowserRuntime.version()).substring(0, 12);
@@ -389,7 +411,9 @@ public final class LynProject {
             Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromFiles(files);
             String cp = System.getProperty("java.class.path", "");
             // Compile for host JDK (supports Java 8 through Java 27+ natively without forcing a single version)
-            List<String> opts = Arrays.asList("-d", outDir.toString(), "-classpath", cp);
+            // -g: local variable names too (javac's default is lines + source only), so debuggers and
+            // NullPointerException messages say "s" instead of "<local3>"
+            List<String> opts = Arrays.asList("-g", "-d", outDir.toString(), "-classpath", cp);
             boolean ok = Boolean.TRUE.equals(javac.getTask(null, fm, diags, opts, null, units).call());
             if (!ok) {
                 // Report each javac error at the .lynj line it came from (generated files are an implementation detail)

@@ -47,6 +47,16 @@ Point VS Code, Neovim, Helix, IntelliJ LSP4IJ, or Emacs `eglot` at `./bin/lynj l
   - An error inside a component's JSX (`return (<div>{x.name()}</div>)`) maps to the `return` statement's first line, because all of the JSX becomes one generated expression.
   - Columns of javac errors are reported as `1`.
 - Call `LynSourceMap.apply(throwable)` yourself to rewrite an exception you catch and log elsewhere.
+- **Variable names.** Generated classes are compiled with `javac -g`, so local variables keep their `.lynj` names. On JDK 14+, a `NullPointerException` says `because "label" is null` instead of `"<local3>"`, and a debugger shows real names in its variables view. (A debugger steps through the generated `F_*.java` source, not the `.lynj` file; run `lynj cache` to write those sources to `.lyn-cache/`.)
+
+### Build Directories
+
+Each build writes its generated sources and classes to a temp directory named `lynj-build-*` under `java.io.tmpdir`. A directory lives only as long as its build:
+
+- A rebuild (dev hot reload) deletes the directory of the build it replaces. A build that fails deletes its own at once.
+- When the JVM exits, the directories still in use are deleted. `LynProject.close()` deletes a project's directory earlier, e.g. in a test that creates many projects.
+- A process killed outright (`kill -9`, a crash, an IDE's hard stop) can't clean up. Each directory holds an OS file lock while its process runs, so the next lyn-java process to build deletes the `lynj-build-*` directories whose lock is free and that are over a minute old. A running process's directory is never touched.
+- Directories left by lyn-java versions before this change have no lock file, so the sweep leaves them alone. Delete them by hand once no older lyn-java process is running: `rm -rf "${TMPDIR:-/tmp}"/lynj-build-*`.
 
 ## Testing with `LynAppTester`
 
