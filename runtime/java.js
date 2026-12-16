@@ -7,6 +7,8 @@
     return v !== null && typeof v === 'object' && !Array.isArray(v);
   }
   function isPlainMap(v) {
+    // A map as data: a plain object (JSON's, mapOf's). DOM elements, events, Dates, Sets... are not maps, whatever
+    // their keys: they are compared by identity and passed through untouched
     if (!isMap(v)) return false;
     const proto = Object.getPrototypeOf(v);
     return proto === Object.prototype || proto === null;
@@ -83,6 +85,15 @@
     // String.compareTo: by UTF-16 code unit, as JavaScript's < compares strings
     return a < b ? -1 : (a > b ? 1 : 0);
   }
+  function holdsOther(v) {
+    // Whether v is or holds an object that isn't data (an element, an event, a Date, a Set): its String.valueOf
+    // ("[object HTMLDivElement]") says nothing about which one it is
+    if (v === null || (typeof v !== 'object' && typeof v !== 'function')) return false;
+    if (Array.isArray(v)) return v.some(holdsOther);
+    if (!isPlainMap(v)) return true;
+    for (const k of Object.keys(v)) if (holdsOther(v[k])) return true;
+    return false;
+  }
   function javaEquals(a, b) {
     // Objects.equals(a, b): lists item by item, maps by their entries (in any order)
     if (a === undefined) a = null;
@@ -128,8 +139,10 @@
       return toNum(v);
     },
     eq(a, b) {
-      // Objects.equals(a, b), or both non-null with the same String.valueOf
+      // Objects.equals(a, b), or both non-null with the same String.valueOf. An object that isn't data (an element,
+      // an event, a Date) is equal to itself only: two elements both print "[object HTMLDivElement]"
       if (javaEquals(a, b)) return true;
+      if (holdsOther(a) || holdsOther(b)) return false;
       return a !== null && a !== undefined && b !== null && b !== undefined && javaString(a) === javaString(b);
     },
     ne(a, b) {
@@ -145,9 +158,12 @@
         if (typeof key !== 'number') return fb;
         const i = toIntValue(key);
         val = i >= 0 && i < obj.length ? obj[i] : null;
-      } else if (isMap(obj)) {
+      } else if (isPlainMap(obj)) {
         const k = String(key);
         val = Object.prototype.hasOwnProperty.call(obj, k) ? obj[k] : null;
+      } else if (isMap(obj)) {
+        // Not data: URLSearchParams, FormData, a JS Map answer get(key); anything else is read as it is
+        val = typeof obj.get === 'function' ? obj.get(key) : obj[key];
       } else {
         return fb;
       }
@@ -219,26 +235,29 @@
       return Array.isArray(item) ? base.concat(item) : base.concat([item]);
     },
     keys(m) {
-      return isMap(m) ? mapKeys(m) : [];
+      return isPlainMap(m) ? mapKeys(m) : [];
     },
     values(m) {
-      return isMap(m) ? mapKeys(m).map((k) => m[k]) : [];
+      return isPlainMap(m) ? mapKeys(m).map((k) => m[k]) : [];
     },
     key(k) {
       // A computed key of mapOf(...) / Map.of(...): the String.valueOf the server's map gets
       return javaString(k);
     },
     copyMap(m) {
-      // new HashMap<>(m) / new LinkedHashMap<>(m): a copy with m's keys in their order
-      if (php.copyMap) return php.copyMap(isMap(m) ? m : {});
+      // new HashMap<>(m) / new LinkedHashMap<>(m): a copy with m's keys in their order (an object that isn't a map
+      // as data, such as a Set, as it is)
+      if (isMap(m) && !isPlainMap(m)) return m;
+      if (php.copyMap) return php.copyMap(isPlainMap(m) ? m : {});
       const out = {};
-      if (isMap(m)) for (const k of mapKeys(m)) putKey(out, k, m[k]);
+      if (isPlainMap(m)) for (const k of mapKeys(m)) putKey(out, k, m[k]);
       return out;
     },
     sortedMap(m) {
       // new TreeMap<>(m): a copy with m's keys sorted, as String.compareTo sorts them
+      if (isMap(m) && !isPlainMap(m)) return m;
       const out = {};
-      if (isMap(m)) for (const k of mapKeys(m).sort(compareStr)) putKey(out, k, m[k]);
+      if (isPlainMap(m)) for (const k of mapKeys(m).sort(compareStr)) putKey(out, k, m[k]);
       return out;
     },
     min(...args) {
@@ -291,7 +310,7 @@
       // A copy in m's key order, the key in its place or last when new (as LinkedHashMap.put), copied as own data
       // properties: a "__proto__" key from data never replaces the map's prototype
       const out = {};
-      if (isMap(m)) for (const k of mapKeys(m)) putKey(out, k, m[k]);
+      if (isPlainMap(m)) for (const k of mapKeys(m)) putKey(out, k, m[k]);
       putKey(out, toStr(key), value);
       return out;
     },
@@ -299,7 +318,7 @@
       // A failed validate(...) in a server function arrives as err.data.errors (field => message, or list of messages)
       const errs = err && err.data && err.data.errors;
       const out = {};
-      if (!isMap(errs)) return out;
+      if (!isPlainMap(errs)) return out;
       for (const k of mapKeys(errs)) {
         const v = errs[k];
         putKey(out, k, Array.isArray(v) ? (v.length ? v[0] : '') : v);

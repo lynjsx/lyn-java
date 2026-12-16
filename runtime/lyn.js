@@ -176,7 +176,7 @@
   // obj[key] = v as an own data property, never a prototype write ("__proto__" from data stays a plain key). A new
   // key of a map goes last, as LinkedHashMap.put() puts it (see ORDER).
   function setOwn(obj, key, v) {
-    if (typeof key !== 'symbol' && !Array.isArray(obj) && !hasOwn(obj, key)) track(obj, String(key));
+    if (typeof key !== 'symbol' && isPlainObject(obj) && !hasOwn(obj, key)) track(obj, String(key)); // (maps as data only)
     if (PROTO_KEYS.has(String(key))) {
       Object.defineProperty(obj, key, { value: v, writable: true, enumerable: true, configurable: true });
     } else {
@@ -795,7 +795,7 @@
     // The array without obj[key]. A list stays a list when its last item goes; otherwise it becomes a map
     // with its other keys, as in PHP ([2, 1] without key 0 is [1 => 1], not [null, 1])
     unset(obj, key) {
-      if (obj === null || typeof obj !== 'object') return obj;
+      if (obj === null || typeof obj !== 'object' || !isArrayLike(raw(obj))) return obj; // (a Set, an element...: untouched)
       if (Array.isArray(obj)) {
         const k = String(key);
         if (!INDEX.test(k) || Number(k) >= obj.length) return obj;
@@ -818,7 +818,7 @@
     setKey: (obj, key, value) => { if (raw(obj) !== obj) obj[key] = value; else setOwn(obj, key, value); },
     delKey: (obj, key) => (raw(obj) !== obj ? delete obj[key] : delKey(obj, key)),
     object: orderedObject,
-    copyMap: copyOwn,
+    copyMap: (m) => (isPlainObject(raw(m)) ? copyOwn(m) : m), // (anything else isn't a map as data: as it is)
     json: toJson,
     parseJson,
     raise(error) { throw error; },

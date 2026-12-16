@@ -229,7 +229,7 @@ public final class ParityTest {
             }
         }
         Set<String> used = new LinkedHashSet<>(j2j.usedJv());
-        used.add("str");
+        used.addAll(Arrays.asList("str", "eq", "ne", "contains", "without", "get", "keys", "values", "copyMap", "sortedMap", "withKey", "size"));
 
         List<StateCase> states = stateCases();
         List<String> stateJson = new ArrayList<>();
@@ -289,6 +289,27 @@ public final class ParityTest {
             "  } catch (e) { res.error = String(e && e.stack); }",
             "  out.states.push(res);",
             "});",
+            "// Objects that aren't data (elements, events, Dates, Sets) have no own keys: compared by identity, passed through",
+            "class El {}",
+            "const a = new El(), b = new El(), set = new Set([1]), usp = new URLSearchParams('q=1'), when = new Date(0);",
+            "const jv = __pe.jv;",
+            "const st2 = reactive({ m: { x: 1 } }, () => {}, () => {});",
+            "out.identity = [",
+            "  ['eq(a, b)', jv.eq(a, b), false], ['eq(a, a)', jv.eq(a, a), true], ['ne(a, b)', jv.ne(a, b), true],",
+            "  ['eq(a, {})', jv.eq(a, {}), false], ['eq([a], [b])', jv.eq([a], [b]), false], ['eq([a], [a])', jv.eq([a], [a]), true],",
+            "  ['eq(Date, Date)', jv.eq(when, new Date(0)), false], ['eq(set, new Set)', jv.eq(set, new Set([1])), false],",
+            "  ['contains([a], b)', jv.contains([a], b), false], ['contains([a], a)', jv.contains([a], a), true],",
+            "  ['without([a, b], a)', jv.without([a, b], a).length === 1 && jv.without([a, b], a)[0] === b, true],",
+            "  ['copyMap(set) is set', jv.copyMap(set) === set && set.has(1), true],",
+            "  ['sortedMap(usp) is usp', jv.sortedMap(usp) === usp && typeof usp.get === 'function', true],",
+            "  ['get(usp, q)', jv.get(usp, 'q'), '1'],",
+            "  ['keys(el)', jv.keys(a).length, 0], ['values(set)', jv.values(set).length, 0],",
+            "  ['php.copy(el)', php.copy(a) === a, true], ['php.copy(set)', php.copy(set) === set, true],",
+            "  ['php.unset(set)', php.unset(set, 'has') === set && typeof set.has === 'function', true],",
+            "  ['php.copyMap(usp)', php.copyMap ? php.copyMap(usp) === usp : true, true],",
+            "  ['state keeps an element', (st2.m.x = a, st2.m.x === a), true],",
+            "  ['state element eq', jv.eq(st2.m.x, b), false],",
+            "].map(([name, got, want]) => [name, String(got), String(want)]);",
             "console.log(JSON.stringify(out));");
         Path tmp = Files.createTempFile("lyn-parity-", ".cjs");
         String nodeOut;
@@ -340,7 +361,13 @@ public final class ParityTest {
             if (sentDump.isEmpty()) failures.add("state: " + c.name + ": empty dump");
         }
 
-        int total = plain + 2 * known + 8 * states.size();
+        @SuppressWarnings("unchecked") List<Object> identity = (List<Object>) js.get("identity");
+        for (Object row : identity) {
+            List<?> r = (List<?>) row;
+            check(failures, "identity: " + r.get(0), String.valueOf(r.get(2)), String.valueOf(r.get(1)));
+        }
+
+        int total = plain + 2 * known + 8 * states.size() + identity.size();
         if (report) {
             System.out.println("ParityTest: " + failures.size() + " of " + total + " checks differ" + (failures.isEmpty() ? "" : ":\n  - " + String.join("\n  - ", failures)));
             return assertions;

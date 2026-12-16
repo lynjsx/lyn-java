@@ -35,7 +35,7 @@ Lyn Java lets you write idiomatic Java collection, string, and math helpers insi
 - `str(x)` / `String.valueOf(x)` — null-safe string conversion, as Java writes values: `[1, a]` for a list, `{k=v}` for a map, `1.0E-4` for a double
 - `num(x)` — parse a number as `Double.parseDouble` does (`"1e3"`, `" 2 "`, `"1.5d"`, `"NaN"`), `0` for anything else (`"0x10"`, `""`, `true`)
 - `truthy(x)` — consistent Java/JS truthiness
-- `eq(a, b)` / `a.equals(b)` / `ne(a, b)` — `Objects.equals` (lists item by item, maps by their entries in any order), or the same `String.valueOf`
+- `eq(a, b)` / `a.equals(b)` / `ne(a, b)` — `Objects.equals` (lists item by item, maps by their entries in any order), or the same `String.valueOf`. In the browser an object that isn't data (an element, an event, a `Date`, a `Set`) equals itself only, and the map helpers pass it through as it is
 - `upper(s)`, `lower(s)`, `trim(s)`
 - `contains(haystack, needle)`, `startsWith(s, p)`, `endsWith(s, p)`
 - `join(sep, list)`, `split(sep, s)`
