@@ -178,6 +178,8 @@ public final class LynProject {
     private volatile ServerRegistry serverReg = new ServerRegistry();
     private final Map<Path, Long> fileMtimes = new LinkedHashMap<>();
     private final Map<Path, CompiledFile> compiledFiles = new LinkedHashMap<>();
+    /** Generated classes this project registered with LynSourceMap (replaced on every rebuild). */
+    private final List<String> sourceMapped = new ArrayList<>();
     private final Map<String, CompEntry> components = new LinkedHashMap<>();
     private final List<PageRoute> pageRoutes = new ArrayList<>();
     private final List<EndpointRoute> endpoints = new ArrayList<>();
@@ -254,6 +256,8 @@ public final class LynProject {
 
     public synchronized void rebuild() {
         List<Path> paths = discoverFiles();
+        for (String fqcn : sourceMapped) LynSourceMap.unregister(fqcn);
+        sourceMapped.clear();
         fileMtimes.clear();
         compiledFiles.clear();
         components.clear();
@@ -305,7 +309,14 @@ public final class LynProject {
             } catch (IOException ignored) {}
         }
 
-        compileJavaBatch(javaFiles, workDir);
+        Map<String, CompiledFile> byClass = new HashMap<>();
+        for (Map.Entry<Path, CompiledFile> e : compiledFiles.entrySet()) {
+            CompiledFile cf = e.getValue();
+            byClass.put(cf.className(), cf);
+            LynSourceMap.register(cf.fqcn(), cf.file(), displayPath(e.getKey()), cf.lineMap());
+            sourceMapped.add(cf.fqcn());
+        }
+        compileJavaBatch(javaFiles, workDir, byClass);
 
         try {
             if (currentLoader != null) {
@@ -362,7 +373,13 @@ public final class LynProject {
         endpoints.sort(Comparator.comparingInt((EndpointRoute r) -> routeWeight(r.pattern())).thenComparing(EndpointRoute::pattern));
     }
 
-    private void compileJavaBatch(List<File> files, Path outDir) {
+    /** A .lynj path as stack traces show it: relative to the project root (ui/api/fns.lynj) when inside it. */
+    private String displayPath(Path p) {
+        Path abs = p.toAbsolutePath().normalize();
+        return (abs.startsWith(config.root) ? config.root.relativize(abs) : abs).toString().replace('\\', '/');
+    }
+
+    private void compileJavaBatch(List<File> files, Path outDir, Map<String, CompiledFile> byClass) {
         JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
         if (javac == null) {
             throw new IllegalStateException("JDK JavaCompiler unavailable — run lyn-java with a JDK 8+ (not JRE-only)");
@@ -375,14 +392,29 @@ public final class LynProject {
             List<String> opts = Arrays.asList("-d", outDir.toString(), "-classpath", cp);
             boolean ok = Boolean.TRUE.equals(javac.getTask(null, fm, diags, opts, null, units).call());
             if (!ok) {
-                StringBuilder msg = new StringBuilder("Java compilation failed:\n");
+                // Report each javac error at the .lynj line it came from (generated files are an implementation detail)
+                List<CompileError> errors = new ArrayList<>();
                 for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
-                    if (d.getKind() == Diagnostic.Kind.ERROR) {
-                        msg.append(d.getSource() != null ? d.getSource().getName() : "<unknown>")
-                           .append(':').append(d.getLineNumber()).append(": ").append(d.getMessage(null)).append('\n');
+                    if (d.getKind() != Diagnostic.Kind.ERROR) continue;
+                    String gen = d.getSource() != null ? d.getSource().getName() : null;
+                    String msg = d.getMessage(null);
+                    CompiledFile cf = null;
+                    if (gen != null) {
+                        String base = Paths.get(gen).getFileName().toString();
+                        if (base.endsWith(".java")) cf = byClass.get(base.substring(0, base.length() - 5));
+                    }
+                    int genLine = (int) Math.max(0, d.getLineNumber());
+                    if (cf != null) {
+                        int src = cf.sourceLine(genLine);
+                        errors.add(new CompileError(msg + (src > 0 ? "" : " (in generated code, " + cf.className() + ".java:" + genLine + ")"),
+                            cf.file(), src > 0 ? src : 1, 1));
+                    } else {
+                        errors.add(new CompileError(msg, gen != null ? gen : config.uiDir.toString(), Math.max(1, genLine),
+                            (int) Math.max(1, d.getColumnNumber())));
                     }
                 }
-                throw new CompileError(msg.toString().trim(), config.uiDir.toString(), 1, 1);
+                if (errors.isEmpty()) errors.add(new CompileError("Java compilation failed", config.uiDir.toString(), 1, 1));
+                throw errors.size() == 1 ? errors.get(0) : new LynErrors.CompileErrors(errors);
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -614,7 +646,10 @@ public final class LynProject {
         try {
             rebuild();
         } catch (CompileError ce) {
-            diags.add(Java8.linkedMap("file", ce.file, "line", ce.line, "col", ce.col, "severity", "error", "message", ce.rawMessage));
+            List<CompileError> all = ce instanceof LynErrors.CompileErrors ? ((LynErrors.CompileErrors) ce).errors : Collections.singletonList(ce);
+            for (CompileError e : all) {
+                diags.add(Java8.linkedMap("file", e.file, "line", e.line, "col", e.col, "severity", "error", "message", e.rawMessage));
+            }
         } catch (Exception ex) {
             diags.add(Java8.linkedMap("file", config.uiDir.toString(), "line", 1, "col", 1, "severity", "error", "message", String.valueOf(ex.getMessage())));
         }

@@ -85,8 +85,9 @@ public final class ServerRegistry {
         try {
             return entry.method().invoke(entry.target(), callArgs);
         } catch (InvocationTargetException ite) {
-            Throwable cause = ite.getCause();
+            Throwable cause = LynSourceMap.apply(ite.getCause());
             if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
             throw new RuntimeException(cause != null ? cause.getMessage() : "RPC error", cause);
         } catch (Exception e) {
             throw new RuntimeException(e.getMessage(), e);

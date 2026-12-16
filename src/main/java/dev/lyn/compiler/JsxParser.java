@@ -123,6 +123,8 @@ public final class JsxParser {
                 int idx = nodes.size();
                 nodes.add(node);
                 out.append("__lyn_jsx__(").append(idx).append(')');
+                // Keep the source's line count: code after a multi-line JSX block stays on its own line number
+                for (int k = i; k < nextPos[0]; k++) if (src.charAt(k) == '\n') out.append('\n');
                 i = nextPos[0];
                 jsxAllowed = false;
                 continue;

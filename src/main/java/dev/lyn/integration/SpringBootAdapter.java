@@ -42,7 +42,12 @@ public final class SpringBootAdapter {
 
         public String render(String componentName, Map<String, Object> props) {
             if (app.config().dev) app.project().reloadIfChanged();
-            return app.project().renderFragment(componentName, props, ctx).html();
+            try {
+                return app.project().renderFragment(componentName, props, ctx).html();
+            } catch (RuntimeException | Error e) {
+                LynSourceMap.apply(e); // Spring's error page/logs then show .lynj file:line frames
+                throw e;
+            }
         }
 
         public String scripts() {

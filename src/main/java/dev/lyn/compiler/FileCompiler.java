@@ -24,6 +24,7 @@ public final class FileCompiler {
         private final Map<String, String> jsComponents;
         private final Map<String, CompMeta> meta;
         private final Analysis analysis;
+        private int[] lineMap = new int[0];
 
         public CompiledFile(String file, String className, String fqcn, String hash, String javaCode,
                             Map<String, String> jsComponents, Map<String, CompMeta> meta, Analysis analysis) {
@@ -45,6 +46,14 @@ public final class FileCompiler {
         public Map<String, String> jsComponents() { return jsComponents; }
         public Map<String, CompMeta> meta() { return meta; }
         public Analysis analysis() { return analysis; }
+
+        /** lineMap()[g] is the .lynj line generated Java line g (1-based) came from, or 0 for framework code. */
+        public int[] lineMap() { return lineMap; }
+
+        /** The .lynj line for a generated Java line, or 0 when the line is framework code. */
+        public int sourceLine(int generatedLine) {
+            return generatedLine > 0 && generatedLine < lineMap.length ? lineMap[generatedLine] : 0;
+        }
     }
 
     private FileCompiler() {}
@@ -62,14 +71,31 @@ public final class FileCompiler {
         String metaBlock = emitMetaMethods(js.meta());
         String javaCode = emitted.javaCode().replace("    // __LYN_META_SLOT__", metaBlock);
 
-        return new CompiledFile(
+        CompiledFile cf = new CompiledFile(
             file, cls, "dev.lyn.compiled." + cls, hash, javaCode, js.components(), js.meta(), analysis
         );
+        cf.lineMap = buildLineMap(emitted.lineMarks(), javaCode);
+        return cf;
     }
 
     public static CompiledFile compileFile(Path path, String className) throws IOException {
         String src = Java8.readString(path);
         return compileSource(src, path.toAbsolutePath().normalize().toString(), className);
+    }
+
+    /** Expands the emitter's marks into one entry per generated line (the meta block at the end maps to 0). */
+    static int[] buildLineMap(List<int[]> marks, String javaCode) {
+        int lines = 1;
+        for (int i = 0; i < javaCode.length(); i++) if (javaCode.charAt(i) == '\n') lines++;
+        int[] map = new int[lines + 1];
+        for (int k = 0; k < marks.size(); k++) {
+            int[] m = marks.get(k);
+            int end = k + 1 < marks.size() ? marks.get(k + 1)[0] : lines + 1;
+            for (int g = m[0]; g < end && g <= lines; g++) {
+                map[g] = m[1] == 0 ? 0 : (m[2] == 1 ? m[1] + (g - m[0]) : m[1]);
+            }
+        }
+        return map;
     }
 
     private static String emitMetaMethods(Map<String, CompMeta> meta) {

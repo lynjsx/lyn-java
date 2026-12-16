@@ -57,6 +57,7 @@ public final class LynJavaTestSuite {
         test("Live JDK HttpServer + Real Node.js Hydration & HTML5 Drag-and-Drop E2E", LynJavaTestSuite::testLiveServerAndNodeDnD);
         test("Security hardening (feedback #1): Studio, RPC/CSRF, @Auth, limits, escaping, DB, mail, live", LynJavaTestSuite::testSecurityHardening);
         test("Security hardening (feedback #2): Studio hosts, secrets, mass assignment, live, attrs, mesh, coercion, uploads", LynJavaTestSuite::testSecurityHardening2);
+        test("Source mapping: runtime stack traces and javac errors point at .lynj lines", LynJavaTestSuite::testSourceMapping);
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }
@@ -1104,6 +1105,134 @@ public final class LynJavaTestSuite {
         String w = wire.toString();
         ok(!w.substring(0, w.indexOf("EHLO", 1) > 0 ? w.indexOf("EHLO", 1) : w.length()).contains("AUTH"), "No credentials sent when STARTTLS is missing");
         ok(w.contains("AUTH PLAIN " + Base64.getEncoder().encodeToString("\0u\0p".getBytes(StandardCharsets.UTF_8))), "AUTH PLAIN to a loopback relay");
+    }
+
+    private static String captureStderr(ThrowingRunnable body) throws Exception {
+        PrintStream old = System.err;
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(buf, true, "UTF-8"));
+        try { body.run(); } finally { System.setErr(old); }
+        return new String(buf.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static void testSourceMapping() throws Exception {
+        // Unit: a multi-line JSX block must not shift the lines of code after it
+        String src = String.join("\n",
+            "public LynNode Card(String title) {",                       // 1
+            "    return (",                                              // 2
+            "        <div class=\"card\">",                              // 3
+            "            <h2>{title}</h2>",                              // 4
+            "        </div>",                                            // 5
+            "    );",                                                    // 6
+            "}",                                                         // 7
+            "public Map<String, Object> boom(int n) {",                  // 8
+            "    int x = 10 / n;",                                       // 9
+            "    return mapOf(\"x\", x);",                               // 10
+            "}");
+        FileCompiler.CompiledFile cf = FileCompiler.compileSource(src, "ui/api/map.lynj", "F_map_unit");
+        String[] gen = cf.javaCode().split("\n", -1);
+        int divLine = -1;
+        for (int i = 0; i < gen.length; i++) if (gen[i].contains("10 / n")) divLine = i + 1;
+        eq(9, cf.sourceLine(divLine), "Function body line maps through a preceding multi-line JSX block");
+        int retLine = -1;
+        for (int i = 0; i < gen.length; i++) if (gen[i].contains("class=\\\"card\\\"")) retLine = i + 1;
+        eq(2, cf.sourceLine(retLine), "Component return maps to its statement line");
+        eq(0, cf.sourceLine(1), "Generated package line is framework code");
+
+        Path tmp = Files.createTempDirectory("lynj-map-");
+        Files.createDirectories(tmp.resolve("ui/api"));
+        Files.createDirectories(tmp.resolve("ui/pages"));
+        Java8.writeString(tmp.resolve("lyn.json"), "{\"navigation\":\"mpa\"}");
+        Java8.writeString(tmp.resolve("ui/api/fns.lynj"), String.join("\n",
+            "// helpers",                                                         // 1
+            "public Map<String, Object> boom(int n) {",                           // 2
+            "    int x = 10 / n;",                                                // 3
+            "    return mapOf(\"x\", x);",                                        // 4
+            "}",                                                                  // 5
+            "public Map<String, Object> inLambda() {",                            // 6
+            "    List<Object> xs = Java8.listOf(1, 0);",                          // 7
+            "    List<Object> out = new ArrayList<>();",                          // 8
+            "    xs.forEach(v -> {",                                              // 9
+            "        out.add(10 / ((Number) v).intValue());",                     // 10
+            "    });",                                                            // 11
+            "    return mapOf(\"out\", out);",                                    // 12
+            "}"));
+        Java8.writeString(tmp.resolve("ui/pages/broken.lynj"), String.join("\n",
+            "public LynNode BrokenPage() {",                                      // 1
+            "    String q = Page.query(\"q\");",                                  // 2
+            "    String upper =",                                                 // 3
+            "        q.toUpperCase();",                                           // 4
+            "    return (<p>{upper}</p>);",                                       // 5
+            "}"));
+        LynApp app = LynApp.fromDir(tmp); // dev mode
+
+        // Runtime: RPC stack trace (log) names the .lynj file and line, lambdas included
+        String log = captureStderr(() -> new LynAppTester(app).rpc("boom", 0).assertStatus(500));
+        ok(log.contains("(ui/api/fns.lynj:3)") && log.contains(" at ui/api/fns.lynj:3 in boom()"), "RPC frame mapped:\n" + log);
+        ok(!log.matches("(?s).*F_[0-9a-z_]+\\.java:\\d+\\).*\\bboom\\b.*"), "No generated-file frame for boom");
+        String lam = captureStderr(() -> new LynAppTester(app).rpc("inLambda").assertStatus(500));
+        ok(lam.contains("(ui/api/fns.lynj:10)") && lam.contains("at ui/api/fns.lynj:10 in inLambda()"), "Lambda frame mapped:\n" + lam);
+
+        // Runtime: page render error, multi-line statement; the dev error page shows the location
+        String[] page = new String[1];
+        String plog = captureStderr(() -> page[0] = new LynAppTester(app).get("/broken").assertStatus(500).body());
+        ok(plog.contains("(ui/pages/broken.lynj:4)"), "Page frame mapped to the exact line of a multi-line statement:\n" + plog);
+        ok(page[0].contains("ui/pages/broken.lynj:4 in BrokenPage()"), "Dev error page shows the .lynj location");
+
+        // Production: location only in the server log, never in the response
+        app.config().dev = false;
+        String[] prodBody = new String[1];
+        String prodLog = captureStderr(() -> prodBody[0] = new LynAppTester(app).rpc("boom", 0).assertStatus(500).body());
+        ok(prodLog.contains("ui/api/fns.lynj:3") && !prodBody[0].contains("lynj"), "Production keeps locations in the log only");
+        app.config().dev = true;
+
+        // Hot reload replaces the mapping (old generated classes are dropped)
+        String oldFqcn = app.project().compiledFiles().values().iterator().next().fqcn();
+        ok(LynSourceMap.sourceFile(oldFqcn) != null, "Compiled classes are registered");
+        app.project().rebuild();
+        ok(LynSourceMap.sourceFile(oldFqcn) == null, "Rebuild unregisters the previous build's classes");
+
+        // javac errors: every error at its .lynj line, through lynj check as well
+        Java8.writeString(tmp.resolve("ui/api/fns.lynj"), String.join("\n",
+            "public Map<String, Object> a() {",                                   // 1
+            "    String s = 5;",                                                  // 2
+            "    return mapOf();",                                                // 3
+            "}",                                                                  // 4
+            "public Map<String, Object> b() {",                                   // 5
+            "    int n = \"x\";",                                                 // 6
+            "    return mapOf();",                                                // 7
+            "}"));
+        try {
+            app.project().rebuild();
+            ok(false, "Type errors must fail the build");
+        } catch (LynErrors.CompileError ce) {
+            ok(ce.file.endsWith("fns.lynj") && ce.line == 2, "First javac error at fns.lynj:2 (got " + ce.file + ":" + ce.line + ")");
+            ok(ce instanceof LynErrors.CompileErrors && ((LynErrors.CompileErrors) ce).errors.size() == 2
+                && ((LynErrors.CompileErrors) ce).errors.get(1).line == 6, "Both javac errors mapped");
+            ok(!ce.getMessage().contains("lynj-build-") && !ce.getMessage().contains(".java:"), "No generated paths in the message: " + ce.getMessage());
+        }
+        LynProject.CheckResult chk = new LynProject(LynConfig.load(tmp)).checkAll();
+        ok(!chk.ok() && chk.diagnostics().size() == 2 && Integer.valueOf(6).equals(chk.diagnostics().get(1).get("line"))
+            && String.valueOf(chk.diagnostics().get(0).get("file")).endsWith("fns.lynj"), "lynj check reports each javac error at its .lynj line: " + chk.diagnostics());
+
+        // Analyzer errors after a multi-line JSX block report the right line too
+        try {
+            FileCompiler.compileSource(String.join("\n",
+                "public LynNode A() {",          // 1
+                "    return (",                  // 2
+                "        <div>",                 // 3
+                "            hi",                // 4
+                "        </div>",                // 5
+                "    );",                        // 6
+                "}",                             // 7
+                "public LynNode B() {",          // 8
+                "    String u = \"\";",          // 9
+                "    return (<a onclick={u}>x</a>);",
+                "}"), "ui/pages/two.lynj", "F_map_two");
+            ok(false, "onclick={u} must not compile");
+        } catch (LynErrors.CompileError ce) {
+            eq(8, ce.line, "Analyzer error line after a multi-line JSX block");
+        }
     }
 
 }

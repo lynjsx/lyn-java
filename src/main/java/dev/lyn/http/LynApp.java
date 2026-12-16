@@ -333,9 +333,12 @@ public final class LynApp {
      */
     static String logUnexpected(Throwable err, LynRequest req) {
         String ref = Long.toHexString(REF_RNG.nextLong() & 0xffffffffffffL);
+        LynSourceMap.apply(err); // frames of compiled .lynj code name the .lynj file and line
+        String where = LynSourceMap.location(err);
         java.io.StringWriter sw = new java.io.StringWriter();
         err.printStackTrace(new java.io.PrintWriter(sw));
-        System.err.println("[lyn] error ref=" + ref + " " + req.method + " " + LynResponse.sanitizeHeaderValue(req.path) + "\n" + sw);
+        System.err.println("[lyn] error ref=" + ref + " " + req.method + " " + LynResponse.sanitizeHeaderValue(req.path)
+            + (where != null ? " at " + where : "") + "\n" + sw);
         return ref;
     }
 
@@ -545,6 +548,8 @@ public final class LynApp {
         }
         String msg = err.getMessage() != null ? err.getMessage() : err.toString();
         String ref = logUnexpected(err, req);
+        String where = config.dev ? LynSourceMap.location(err) : null;
+        if (where != null) msg = msg + "\n    at " + where;
         String accept = req.header("accept");
         boolean isApi = req.path.startsWith("/_lyn/") || (accept != null && accept.toLowerCase(Locale.ROOT).contains("json"));
         if (isApi) {

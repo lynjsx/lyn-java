@@ -25,6 +25,26 @@ public final class LynErrors {
         }
     }
 
+    /** Several compile errors at once (javac reports every error in a build); the first is this error's location. */
+    public static class CompileErrors extends CompileError {
+        public final java.util.List<CompileError> errors;
+
+        public CompileErrors(java.util.List<CompileError> errors) {
+            super(errors.get(0).rawMessage, errors.get(0).file, errors.get(0).line, errors.get(0).col);
+            this.errors = java.util.Collections.unmodifiableList(new java.util.ArrayList<>(errors));
+        }
+
+        @Override
+        public String getMessage() {
+            StringBuilder sb = new StringBuilder();
+            for (CompileError e : errors) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(e.file).append(':').append(e.line).append(':').append(e.col).append(": ").append(e.rawMessage);
+            }
+            return sb.toString();
+        }
+    }
+
     public static class HttpError extends LynException {
         public final int status;
 

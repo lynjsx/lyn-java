@@ -100,6 +100,8 @@ public final class Analyzer {
     }
 
     public static final class CompDef {
+        /** Source line of each entry in {@link #stmts} (same order). */
+        public List<Integer> stmtLines = new ArrayList<>();
         public final String name;
         public final List<Param> params;
         public final String body;
@@ -133,6 +135,8 @@ public final class Analyzer {
     }
 
     public static final class FnDef {
+        /** Source line of the body's opening brace: body line k (0-based) is source line bodyLine + k. */
+        public int bodyLine;
         public final String returnType;
         public final String name;
         public final List<Param> params;
@@ -271,11 +275,14 @@ public final class Analyzer {
                     String body = src.substring(cur + 1, bEnd);
                     List<Param> params = parseParams(rawParams);
 
+                    int bodyLine = lineAt(src, cur);
                     if (Character.isUpperCase(name.charAt(0))) {
                         CompDef cd = analyzeComponent(name, params, body, line, pendingRoute, pendingAuth, pendingRate, jsx);
+                        cd.stmtLines = statementLines(body, bodyLine);
                         components.add(cd);
                     } else {
                         FnDef fd = new FnDef(retType, name, params, body, line, pendingRoute, pendingAuth, pendingRate);
+                        fd.bodyLine = bodyLine;
                         fd.isPrivate = PRIVATE_HEAD.matcher(rest).find();
                         functions.add(fd);
                     }
@@ -624,6 +631,21 @@ public final class Analyzer {
             int[] end = new int[1];
             String stmt = readStatement(body, pos, end).trim();
             if (!stmt.isEmpty()) out.add(stmt);
+            pos = end[0] > pos ? end[0] : pos + 1;
+        }
+        return out;
+    }
+
+    /** The source line where each statement of {@link #splitTopStatements} starts (body begins on bodyLine). */
+    static List<Integer> statementLines(String body, int bodyLine) {
+        List<Integer> out = new ArrayList<>();
+        int pos = 0, len = body.length();
+        while (pos < len) {
+            pos = skipWsAndComments(body, pos);
+            if (pos >= len) break;
+            int[] end = new int[1];
+            String stmt = readStatement(body, pos, end).trim();
+            if (!stmt.isEmpty()) out.add(bodyLine + lineAt(body, pos) - 1);
             pos = end[0] > pos ? end[0] : pos + 1;
         }
         return out;

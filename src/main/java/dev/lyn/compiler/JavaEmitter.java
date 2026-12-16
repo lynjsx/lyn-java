@@ -75,12 +75,24 @@ public final class JavaEmitter {
         private final String className;
         private final String javaCode;
         private final Map<String, BindingPlan> plans;
+        private final List<int[]> lineMarks;
 
         public EmitResult(String className, String javaCode, Map<String, BindingPlan> plans) {
+            this(className, javaCode, plans, Collections.<int[]>emptyList());
+        }
+
+        public EmitResult(String className, String javaCode, Map<String, BindingPlan> plans, List<int[]> lineMarks) {
             this.className = className;
             this.javaCode = javaCode;
             this.plans = plans;
+            this.lineMarks = lineMarks;
         }
+
+        /**
+         * {generatedLine, sourceLine, linear}: from generatedLine on (until the next mark) code comes from sourceLine,
+         * advancing one source line per generated line when linear is 1. sourceLine 0 means framework code.
+         */
+        public List<int[]> lineMarks() { return lineMarks; }
 
         public String className() { return className; }
         public String javaCode() { return javaCode; }
@@ -101,8 +113,25 @@ public final class JavaEmitter {
         }
     }
 
+    private final List<int[]> marks = new ArrayList<>();
+    private int scannedUpTo = 0;
+    private int scannedLine = 1;
+
+    /** 1-based line the next character appended to sb lands on (sb is only ever appended to). */
+    private int genLine(StringBuilder sb) {
+        for (; scannedUpTo < sb.length(); scannedUpTo++) if (sb.charAt(scannedUpTo) == '\n') scannedLine++;
+        return scannedLine;
+    }
+
+    private void mark(StringBuilder sb, int sourceLine, boolean linear) {
+        int g = genLine(sb);
+        if (!marks.isEmpty() && marks.get(marks.size() - 1)[0] == g) marks.remove(marks.size() - 1);
+        marks.add(new int[] { g, sourceLine, linear ? 1 : 0 });
+    }
+
     public EmitResult emit() {
         StringBuilder sb = new StringBuilder();
+        mark(sb, 0, false);
         sb.append("package dev.lyn.compiled;\n\n");
         sb.append("import java.util.*;\n");
         sb.append("import dev.lyn.util.Java8;\n");
@@ -131,6 +160,7 @@ public final class JavaEmitter {
 
         for (FnDef fn : analysis.functions()) {
             emitFunction(sb, fn);
+            mark(sb, 0, false);
             sb.append('\n');
         }
 
@@ -138,6 +168,7 @@ public final class JavaEmitter {
         for (CompDef comp : analysis.components()) {
             BindingPlan plan = new BindingPlan(comp);
             emitComponent(sb, comp, plan);
+            mark(sb, 0, false);
             plans.put(comp.name, plan);
             sb.append('\n');
         }
@@ -145,16 +176,19 @@ public final class JavaEmitter {
         sb.append("    // __LYN_META_SLOT__\n");
         sb.append("}\n");
 
-        return new EmitResult(className, sb.toString(), plans);
+        return new EmitResult(className, sb.toString(), plans, new ArrayList<>(marks));
     }
 
     private void emitFunction(StringBuilder sb, FnDef fn) {
         List<String> sigs = new ArrayList<>();
         for (Param p : fn.params) sigs.add(p.type() + " " + p.name());
         String body = replaceStaticJsx(fn.body);
+        mark(sb, fn.line, false);
         sb.append("    public ").append(fn.returnType).append(' ').append(fn.name)
-          .append("(").append(String.join(", ", sigs)).append(") {\n")
-          .append(body).append("\n    }\n");
+          .append("(").append(String.join(", ", sigs)).append(") {\n");
+        // The body is copied as written (JSX placeholders keep their newlines), so its lines map one to one
+        mark(sb, fn.bodyLine, true);
+        sb.append(body).append("\n    }\n");
     }
 
     private void emitComponent(StringBuilder sb, CompDef comp, BindingPlan plan) {
@@ -163,6 +197,7 @@ public final class JavaEmitter {
         reactive.addAll(plan.derivedVars.keySet());
         reactive.addAll(plan.callVars.keySet());
 
+        mark(sb, comp.line, false);
         sb.append("    public LynNode ").append(comp.name).append("(Map<String, Object> __props) {\n");
         sb.append("        if (__props == null) __props = Collections.emptyMap();\n");
 
@@ -186,10 +221,12 @@ public final class JavaEmitter {
 
         Pattern pVar = Pattern.compile("\\A((?:var|[A-Za-z_][A-Za-z0-9_.<>?,\\[\\]\\s]*?))\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+)\\z", Pattern.DOTALL);
 
-        StringBuilder bodyBuf = new StringBuilder();
+        StringBuilder bodyBuf = sb; // statements go straight into sb so each can be mapped to its source line
         for (int i = 0; i < comp.stmts.size(); i++) {
             String s = comp.stmts.get(i).trim();
             if (s.isEmpty()) continue;
+            int stmtLine = i < comp.stmtLines.size() ? comp.stmtLines.get(i) : comp.line;
+            mark(sb, stmtLine, false);
             String noSemi = s.endsWith(";") ? s.substring(0, s.length() - 1).trim() : s;
 
             if (noSemi.startsWith("return ") || noSemi.startsWith("return(")) {
@@ -271,10 +308,11 @@ public final class JavaEmitter {
 
             String compiled = replaceStaticJsx(s);
             if (!compiled.endsWith(";") && !compiled.endsWith("}")) compiled += ";";
+            mark(sb, stmtLine, true); // copied as written: a multi-line statement keeps its line structure
             bodyBuf.append("        ").append(compiled).append('\n');
         }
 
-        sb.append(bodyBuf);
+        mark(sb, comp.line, false);
         sb.append("    }\n");
     }
 

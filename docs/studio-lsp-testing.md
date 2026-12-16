@@ -28,6 +28,26 @@ Point VS Code, Neovim, Helix, IntelliJ LSP4IJ, or Emacs `eglot` at `./bin/lynj l
 - Autocompletion for `state`, `call`, `live`, `context`, `navigate`, `zIndexNext`, `Page.*`, `validate`, `@Route`, `@Auth`, `@RateLimit`
 - Markdown hover documentation (`textDocument/hover`)
 
+## Errors Point at `.lynj` Lines
+
+`.lynj` files are compiled to Java classes named like `dev.lyn.compiled.F_1_1_6ca81547`. Lyn records which `.lynj` line every generated line comes from, so you never have to read the generated code:
+
+- **Runtime exceptions.** Stack frames of compiled `.lynj` code name the file (relative to the project root) and line, lambdas included. This applies to the stderr log line, the dev error page, and exceptions that reach Spring through `ViewHelper.render`:
+  ```
+  [lyn] error ref=d08d0a5584fe POST /_lyn/rpc at ui/api/fns.lynj:5 in boom()
+  java.lang.ArithmeticException: / by zero
+      at dev.lyn.compiled.F_1_1_966808a1.boom(ui/api/fns.lynj:5)
+      at dev.lyn.runtime.ServerRegistry.invoke(ServerRegistry.java:86)
+  ```
+  In dev mode the error page and JSON error also show `at ui/api/fns.lynj:5 in boom()`. In production the location only goes to the log next to the `ref`, never to the client.
+- **Java type errors.** javac reports problems in generated files. Lyn reports each one at its `.lynj` file and line instead (`ui/api/fns.lynj:5:1: incompatible types: int cannot be converted to java.lang.String`). `lynj check` lists every error, also with `--format json` and `--format github`.
+- **How exact it is.**
+  - Function bodies map line for line, as do statements in a component that are copied as written, multi-line ones included.
+  - Generated statements (`state(...)`, `live(...)`, `context(...)`) map to the line they were declared on.
+  - An error inside a component's JSX (`return (<div>{x.name()}</div>)`) maps to the `return` statement's first line, because all of the JSX becomes one generated expression.
+  - Columns of javac errors are reported as `1`.
+- Call `LynSourceMap.apply(throwable)` yourself to rewrite an exception you catch and log elsewhere.
+
 ## Testing with `LynAppTester`
 
 Test full-stack pages, RPCs, validation errors, auth guards, `live()` ETag/SSE responses, and multipart file uploads in-process in milliseconds (works with JUnit 4, JUnit 5, TestNG, or plain Java `main`):
