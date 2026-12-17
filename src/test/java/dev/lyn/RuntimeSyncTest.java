@@ -154,7 +154,8 @@ public final class RuntimeSyncTest {
      * SPA navigation between pages Java renders (test/fixtures/spa-state, node test/node_spa_state_test.mjs): / and
      * /beta both have islands i1 and i2, with their state at the end of <body>, outside the slot. Each page's islands
      * start from that page's state (nav.js swapState), the layout's island keeps its own, and /beta's blocks.js,
-     * which / doesn't load, is loaded once before its components run (loadScripts).
+     * which / doesn't load, is loaded once before its components run (loadScripts). A page fetch redirected to another
+     * site is a full page load, never swapped in; one redirected on this site is swapped in.
      */
     private static void spaStateInNode() throws Exception {
         LynApp app = LynApp.fromDir(Paths.get("test/fixtures/spa-state").toAbsolutePath());

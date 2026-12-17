@@ -3,7 +3,8 @@
 // i2, ...), so / and /beta both have an i1 and an i2. Checks that nav.js:
 //  - gives the new slot's islands the new page's state (swapState), never the page before's for the same id;
 //  - leaves the layout's island (kept, with its state) alone, also when a new island has the id it had;
-//  - loads a runtime module the new page needs and this one didn't (blocks.js), once, before its components run.
+//  - loads a runtime module the new page needs and this one didn't (blocks.js), once, before its components run;
+//  - never swaps in a page a fetch was redirected to on another site (a full page load instead).
 // Usage: node test/node_spa_state_test.mjs <baseUrl>
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -98,6 +99,31 @@ async function run() {
   assert.equal(text($('b-inc')), '20');
   assert.equal(text($('g-word')), 'gamma');
   assert.deepEqual(loaded, ['/_lyn/assets/blocks.js'], 'blocks.js is loaded once');
+
+  // Redirects: the page a fetch ends up at on another site is never swapped in (a full page load instead); one on
+  // this site is. (/away and /moved answer with a redirect to a Lyn page with this app's version: /'s)
+  const realFetch = sandbox.fetch;
+  sandbox.fetch = async (u, opts) => {
+    const path = new URL(u, baseUrl).pathname;
+    if (path !== '/away' && path !== '/moved') return realFetch(u, opts);
+    const res = await fetch(baseUrl + '/');
+    const body = await res.text();
+    const to = path === '/away' ? 'http://other.example/' : baseUrl + '/';
+    return { url: to, redirected: true, status: 200, headers: { get: (k) => res.headers.get(k) }, text: async () => body };
+  };
+  await lyn.navigate('/away');
+  await settle();
+  assert.deepEqual(fullLoads, ['http://other.example/'], 'a redirect to another site is a full page load');
+  assert.equal(sandbox.location.pathname, '/beta', 'the URL is not changed in place');
+  assert.equal(text($('b-name')), 'beta', 'and the page is not swapped');
+  assert.equal($('a-name'), null);
+  fullLoads.length = 0;
+  await lyn.navigate('/moved');
+  await settle();
+  assert.deepEqual(fullLoads, [], 'a redirect on this site is swapped in');
+  assert.equal(sandbox.location.pathname, '/', 'at the URL it ended up at');
+  assert.equal(text($('a-name')), 'alpha');
+  sandbox.fetch = realFetch;
   assert.deepEqual(errors, [], 'nothing reported');
   console.log('NODE SPA STATE PASSED!');
   process.exit(0);
