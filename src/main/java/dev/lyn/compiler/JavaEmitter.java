@@ -391,12 +391,48 @@ public final class JavaEmitter {
         return sb.toString();
     }
 
+    // Marks an element whose content is html={...}: the browser runtime never takes island markers in that content for
+    // Lyn's own (sanitized HTML keeps data-* attributes and comments)
+    private static final String HTML_MARK = "\" data-pe-html=\\\"\\\"\"";
+
+    /**
+     * rawHtml(x) between tags becomes _rawChild(x), which keeps Lyn's markers out of x. Not when x has JSX or a rendered
+     * component (.html()) in it, whose markers are Lyn's own.
+     */
+    static String rawChildren(String code) {
+        if (!code.contains("rawHtml")) return code;
+        StringBuilder sb = new StringBuilder();
+        int i = 0;
+        while (i < code.length()) {
+            char c = code.charAt(i);
+            if (c == '"' || c == '\'') {
+                int end = i + 1;
+                while (end < code.length() && code.charAt(end) != c) end += code.charAt(end) == '\\' ? 2 : 1;
+                end = Math.min(code.length(), end + 1);
+                sb.append(code, i, end);
+                i = end;
+                continue;
+            }
+            int paren = code.startsWith("rawHtml", i) && (i == 0 || !Character.isJavaIdentifierPart(code.charAt(i - 1)))
+                ? Analyzer.skipWsAndComments(code, i + 7) : code.length();
+            if (paren < code.length() && code.charAt(paren) == '(') {
+                String arg = Analyzer.readParens(code, paren, new int[1]);
+                sb.append(arg.contains(".html()") || JSX_REF.matcher(arg).find() ? "rawHtml" : "_rawChild");
+                i += 7;
+            } else {
+                sb.append(c);
+                i++;
+            }
+        }
+        return sb.toString();
+    }
+
     private String emitStaticJsx(JsxNode node) {
         if (node instanceof Text) {
             return "rawHtml(" + LynJson.quote(escapeStaticText(((Text) node).text())) + ")";
         }
         if (node instanceof Expr) {
-            return "_renderChild(" + replaceStaticJsx(((Expr) node).code()) + ")";
+            return "_renderChild(" + replaceStaticJsx(rawChildren(((Expr) node).code())) + ")";
         }
         if (node instanceof Fragment) {
             Fragment fr = (Fragment) node;
@@ -419,6 +455,7 @@ public final class JavaEmitter {
                 }
                 if (a.name().equals("html")) {
                     htmlAttr = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
+                    parts.add(HTML_MARK);
                     continue;
                 }
                 if (a.kind().equals("bool")) {
@@ -458,7 +495,7 @@ public final class JavaEmitter {
             return parts.isEmpty() ? "rawHtml(\"\")" : ("rawHtml(" + String.join(" + ", parts) + ")");
         }
         if (node instanceof Expr) {
-            String code = ((Expr) node).code();
+            String code = rawChildren(((Expr) node).code());
             boolean hasJsx = JSX_REF.matcher(code).find();
             boolean isReact = exprReactive(code, reactive);
             if (hasJsx) {
@@ -519,6 +556,7 @@ public final class JavaEmitter {
                 if (a.name().matches("on[A-Z].*")) continue;
                 if (a.name().equals("html")) {
                     htmlAttr = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
+                    parts.add(HTML_MARK);
                     continue;
                 }
                 if (a.kind().equals("bool")) {

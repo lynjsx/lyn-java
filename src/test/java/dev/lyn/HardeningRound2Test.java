@@ -75,6 +75,14 @@ public final class HardeningRound2Test {
         CASES.put("longMultipartBoundary", HardeningRound2Test::longMultipartBoundary);
         CASES.put("oneMailRecipient", HardeningRound2Test::oneMailRecipient);
         CASES.put("styleValuesStayInTheirProperty", HardeningRound2Test::styleValuesStayInTheirProperty);
+        CASES.put("attributesAreTheSameInTheBrowser", HardeningRound2Test::attributesAreTheSameInTheBrowser);
+        CASES.put("htmlContentHasNoMarkers", HardeningRound2Test::htmlContentHasNoMarkers);
+        CASES.put("rawHtmlHasNoMarkers", HardeningRound2Test::rawHtmlHasNoMarkers);
+        CASES.put("formsDoNotStopIslands", HardeningRound2Test::formsDoNotStopIslands);
+        CASES.put("htmlFromTheBrowserIsMarked", HardeningRound2Test::htmlFromTheBrowserIsMarked);
+        CASES.put("htmlContentCannotReachRowHandlers", HardeningRound2Test::htmlContentCannotReachRowHandlers);
+        CASES.put("navigationSwapsInOnlyPages", HardeningRound2Test::navigationSwapsInOnlyPages);
+        CASES.put("clobberedZIndexStore", HardeningRound2Test::clobberedZIndexStore);
         CASES.put("dataNeverBecomesScriptText", HardeningRound2Test::dataNeverBecomesScriptText);
         CASES.put("csvExportIsNeutralised", HardeningRound2Test::csvExportIsNeutralised);
     }
@@ -267,6 +275,7 @@ public final class HardeningRound2Test {
 
     private static final class Probe extends dev.lyn.runtime.LynBase {
         static String attr(String name, Object val) { return _renderAttr(name, val); }
+        static String css(String value) { return attr("style", Java8.linkedMap("a", value)).replaceAll("^ style=\"a: |\"$", "").replaceAll("&[a-z#0-9]+;", "_"); }
         static Map<String, Object> errors(Map<String, Object> data, Map<String, String> rules) {
             try {
                 validate(data, rules);
@@ -1255,22 +1264,137 @@ public final class HardeningRound2Test {
     // Rendering (H-48) and CSV (H-44)
 
     private static void styleValuesStayInTheirProperty() {
-        String out = Probe.attr("style", Java8.linkedMap("color", "red; position: fixed; inset: 0; background: url(//evil.example/x)", "width", "5px"));
-        ok(!out.contains("position") && !out.contains("evil"), "A style value can't add declarations of its own: " + out);
-        ok(out.contains("width: 5px"), "Other properties still render: " + out);
-        eq(" style=\"background-image: url(&quot;data:image/png;base64,AA==&quot;); --x: a\"",
-            Probe.attr("style", Java8.linkedMap("backgroundImage", "url(\"data:image/png;base64,AA==\")", "--x", "a")), "A ';' inside quotes or url() is part of the value");
-        eq(" style=\"background: url(data:image/png;base64,AA==)\"",
-            Probe.attr("style", Java8.linkedMap("background", "url(data:image/png;base64,AA==)")), "...unquoted as well");
-        for (String trick : new String[] { "url(a\"); position:fixed;\"", "/* \" */; position:fixed;\"", "\\75rl(a\"); position:fixed;\"",
-                "(]); position:fixed", "red\\\"; position:fixed;\"" }) {
-            ok(!Probe.attr("style", Java8.linkedMap("background", trick)).contains("position"), "Hidden ';' is found: " + trick);
-        }
-        ok(!Probe.attr("style", Java8.linkedMap("background", "\"\n; position:fixed;\"")).contains("\n"), "A line break (it would end the string) is gone");
-        for (String open : new String[] { "\"abc", "url(x", "calc(1px", "a /*", "x\\" }) {
-            eq("", Probe.attr("style", Java8.linkedMap("a", open)), "A value that would swallow the next declaration is dropped: " + open);
+        eq(" style=\"color: red\\; position: fixed\\; background: url(//evil.example/x); width: 5px\"",
+            Probe.attr("style", Java8.linkedMap("color", "red; position: fixed; background: url(//evil.example/x)", "width", "5px")), "A style value can't add declarations of its own");
+        eq(" style=\"background-image: url(&quot;data:image/png\\;base64,AA==&quot;); --x: a\"",
+            Probe.attr("style", Java8.linkedMap("backgroundImage", "url(\"data:image/png;base64,AA==\")", "--x", "a")), "An escaped ';' in a string is still a ';'");
+        for (String trick : new String[] { "url(a\"); position:fixed;\"", "/* \" */; position:fixed;\"", "red\\\\; position:fixed", "a\\", "}; position:fixed" }) {
+            ok(!java.util.regex.Pattern.compile("(?<!\\\\)(?:\\\\\\\\)*[;{}]").matcher(Probe.css(trick)).find(), "Every ';' is escaped: " + trick);
         }
         ok(!Probe.attr("style", Java8.linkedMap("color: red; position", "fixed")).contains("position"), "Nor can a property name");
+    }
+
+    /** Style maps and true/false come out of runtime/lyn.js as the server writes them. */
+    private static void attributesAreTheSameInTheBrowser() throws Exception {
+        Object[][] attrs = {
+            { "style", Java8.linkedMap("color", "red; position: fixed", "backgroundImage", "url(\"data:image/png;base64,AA==\")", "width", "a\\", "top", "x\\;y{z}") },
+            { "style", Java8.linkedMap("color: red; position", "fixed", "--x", "a", "left", null, "right", false, "z-index", 5) },
+            { "style", Java8.linkedMap("left", null) },
+            { "aria-expanded", true }, { "aria-expanded", false }, { "draggable", false }, { "spellcheck", true }, { "contenteditable", false },
+            { "data-open", true }, { "data-open", false }, { "disabled", true }, { "disabled", false }, { "title", "a" }, { "title", null },
+            { "data", "java\tscript:alert(1)" }, { "data", "/files/a.pdf" },
+        };
+        List<Object> given = new ArrayList<>();
+        List<String> server = new ArrayList<>();
+        for (Object[] a : attrs) {
+            given.add(Arrays.asList(a));
+            server.add(Probe.attr((String) a[0], a[1]));
+        }
+        Path probe = Files.createTempFile("lynj-attrs-", ".cjs");
+        Java8.writeString(probe, "global.document = { readyState: 'loading', addEventListener() {} };\nrequire(process.argv[2]);\n"
+            + "let apply; global.__lyn.extend('probe', (i) => { apply = i.applyAttr; return {}; });\n"
+            + "const esc = (v) => v.replace(/&/g, '&amp;').replace(/\"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/'/g, '&#39;');\n"
+            + "console.log(JSON.stringify(JSON.parse(process.argv[3]).map(([name, value]) => {\n"
+            + "  let out = ''; apply({ setAttribute(n, v) { out = ' ' + n + (n === 'disabled' ? '' : '=\"' + esc(String(v)) + '\"'); }, removeAttribute() { out = ''; } }, name, value); return out; })));\n");
+        String out = node(probe.toString(), dist("lyn.js"), dev.lyn.json.LynJson.stringify(given));
+        Files.deleteIfExists(probe);
+        List<?> browser = (List<?>) dev.lyn.json.LynJson.parse(out.trim());
+        for (int i = 0; i < attrs.length; i++) eq(server.get(i), browser.get(i), "Server and browser agree on " + attrs[i][0] + "=" + attrs[i][1]);
+        eq(" aria-expanded=\"false\"", server.get(4), "aria-* says false");
+        eq("", server.get(9), "Other attributes are left out when false");
+
+        // <a download> has no value on the server, so none in the browser
+        String js = FileCompilerProbe.js("public LynNode Home() { boolean open = state(true); return (<div onClick={() -> { open = !open; }}>{open ? (<a download disabled>x</a>) : null}</div>); }");
+        ok(js.contains("\"download\": \"\"") && js.contains("\"disabled\": true"), "An attribute without a value:\n" + js);
+    }
+
+    private static final class FileCompilerProbe {
+        static String js(String source) throws Exception {
+            LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", source));
+            return app.handle(req("GET", "/", "", headers("Host", "app.example"), null, "203.0.113.1")).body();
+        }
+    }
+
+    // What a sanitizer lets through: data-* attributes, and comments with some
+    private static final String PLANTED = "<i class='note'>note</i><a class='bait' data-pe-e='1'>x</a><b class='isle' data-pe-id='q1' data-pe-comp='Home' data-pe-e='1'>z</b>"
+        + "<u class='text'><!--pe:t:1-->mine<!--/pe:t:1--></u><!--pe:b:1--><!--/pe:b:1-->";
+    private static final String FORMS = "<form data-pe-id='x' data-pe-comp='y'><input name='getAttribute'><i data-pe-e='9'></i><!--c--></form>"
+        + "<form data-pe-e='8'><input name='closest'><i data-pe-e='6'></i><!--d--></form><form data-pe-e='7'><input name='parentElement'><input name='parentElement'><input name='parentNode'></form>";
+
+    private static String counter(String name, String html, String content) {
+        return "public LynNode " + name + "() {\n    int n = state(0);\n    String html = \"" + html + "\";\n"
+            + "    return (<div><button class=\"inc\" onClick={() -> { n++; }}>{n}</button>" + content + "</div>);\n}\n";
+    }
+
+    private static void htmlContentScenario(String scenario) throws Exception {
+        LynApp app = LynApp.fromDir(project("{\"navigation\":\"spa\",\"dev\":false,\"studio\":false}",
+            "ui/pages/layout.lynj", "public LynNode Layout(Object children) { return (<main>{children}</main>); }",
+            "ui/pages/index.lynj", counter("Home", PLANTED, "<section html={html}></section>"),
+            "ui/pages/raw.lynj", counter("Raw", PLANTED.replace("Home", "Raw"), "<section><em>by</em> {rawHtml(html)}</section>"),
+            "ui/pages/clobber.lynj", counter("Clobber", FORMS, "<section html={html}></section>"),
+            "ui/pages/about.lynj", "public LynNode About() { return (<h1>About</h1>); }",
+            "ui/pages/browser.lynj", "public LynNode Browser() {\n    boolean open = state(false);\n    String html = state(\"<p>first</p>\");\n"
+                + "    return (<div><button class=\"show\" onClick={() -> { html = \"" + PLANTED.replace("Home", "Browser") + "\"; open = true; }}>show</button><div class=\"plain\" html={html}></div>"
+                + "{html != \"\" ? (<div class=\"block\" html={html}></div>) : null}{open ? (<div class=\"late\" html={html}></div>) : null}"
+                + "{open ? (<div class=\"back\"><p>ours</p></div>) : (<div class=\"back\" html={html}></div>)}</div>);\n}\n"));
+        DevServer server = new DevServer(app, "127.0.0.1", 0, true).start();
+        try {
+            String out = node(Paths.get("test/node_html_content_test.mjs").toAbsolutePath().toString(), scenario, server.baseUrl());
+            ok(out.contains("NODE HTML CONTENT PASSED: " + scenario), out);
+        } finally {
+            server.stop();
+        }
+    }
+
+    private static void htmlContentHasNoMarkers() throws Exception { htmlContentScenario("markers"); }
+
+    private static void rawHtmlHasNoMarkers() throws Exception {
+        htmlContentScenario("raw");
+        LynApp app = LynApp.fromDir(project(PROD,
+            "ui/pages/index.lynj", "public LynNode Home() { String h = \"<b data-pe-e='1'>x</b><!--pe:t:1--><!pe:t:1>\"; return (<div>{rawHtml(h)}{\"rawHtml(1)\"}{h.isEmpty() ? null : rawHtml(h + \"2\")}{rawHtml(renderComponent(\"Tick\", mapOf()).html())}</div>); }",
+            "ui/components/tick.lynj", "public LynNode Tick() { int n = state(0); return (<button onClick={() -> { n++; }}>{n}</button>); }"));
+        String page = app.handle(req("GET", "/", "", headers("Host", "app.example"), null, "203.0.113.1")).body();
+        ok(page.contains("<b data-x-pe-e='1'>x</b><!-- pe:t:1--><! pe:t:1>rawHtml(1)<b data-x-pe-e='1'>x</b><!-- pe:t:1--><! pe:t:1>2<button data-pe-id=\""), "Strings keep their text, and rendered components their markers:\n" + page);
+    }
+
+    private static void formsDoNotStopIslands() throws Exception { htmlContentScenario("clobber"); }
+
+    private static void htmlFromTheBrowserIsMarked() throws Exception { htmlContentScenario("browser"); }
+
+    private static void htmlContentCannotReachRowHandlers() throws Exception { htmlContentScenario("rows"); }
+
+    private static void navigationSwapsInOnlyPages() throws Exception { htmlContentScenario("nav"); }
+
+    /** id="__lynZ" in the page is window.__lynZ until the runtime assigns it. */
+    private static void clobberedZIndexStore() throws Exception {
+        Path probe = Files.createTempFile("lynj-z-", ".cjs");
+        Java8.writeString(probe, "const element = Object.freeze(new (class HTMLElement {})());\nconst global = { __lynZ: element };\n"
+            + "const jv = eval(require('fs').readFileSync(process.argv[2], 'utf8'))({ php: {}, global });\n"
+            + "const first = jv.zIndexNext('modal');\nconst second = jv.zIndexNext('modal');\njv.zIndexRelease('modal', second);\n"
+            + "console.log(JSON.stringify([second - first, jv.zIndexNext('modal') - first, global.__lynZ !== element]));\n");
+        eq("[1,1,true]", node(probe.toString(), Paths.get("runtime/java.js").toAbsolutePath().toString()).trim(), "Layers stack whatever window.__lynZ was");
+        Files.deleteIfExists(probe);
+    }
+
+    private static String dist(String file) {
+        return Paths.get("runtime/dist", file).toAbsolutePath().toString();
+    }
+
+    private static String node(String... args) throws Exception {
+        List<String> cmd = new ArrayList<>(Arrays.asList(args));
+        cmd.add(0, "node");
+        Process proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        // A walk round in circles shows as a failure, not as a hung test run
+        Thread killer = new Thread(() -> {
+            try {
+                if (!proc.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) proc.destroyForcibly();
+            } catch (InterruptedException ignored) { /* the test ended */ }
+        });
+        killer.setDaemon(true);
+        killer.start();
+        String out = new String(Java8.readAllBytes(proc.getInputStream()), StandardCharsets.UTF_8);
+        eq(0, proc.waitFor(), "node " + String.join(" ", args) + "\n" + out);
+        return out;
     }
 
     private static void dataNeverBecomesScriptText() throws Exception {
@@ -1286,7 +1410,7 @@ public final class HardeningRound2Test {
         LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj",
             "public LynNode Home() { return (<div><script>{\"go(1)\"}</script><script html={\"go(2)\"}></script></div>); }"));
         String page = app.handle(req("GET", "/", "", headers(), null, "203.0.113.1")).body();
-        ok(page.contains("<script>go(1)</script>") && page.contains("<script>go(2)</script>"), "Literals and html={...} still work");
+        ok(page.contains("<script>go(1)</script>") && page.contains("<script data-pe-html=\"\">go(2)</script>"), "Literals and html={...} still work");
     }
 
     private static void csvExportIsNeutralised() throws Exception {

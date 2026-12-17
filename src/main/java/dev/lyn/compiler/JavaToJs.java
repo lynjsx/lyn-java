@@ -2,6 +2,7 @@ package dev.lyn.compiler;
 
 import dev.lyn.compiler.JsxAst.*;
 import dev.lyn.json.LynJson;
+import dev.lyn.runtime.LynBase;
 import dev.lyn.util.Java8;
 
 import java.util.*;
@@ -783,7 +784,8 @@ public final class JavaToJs {
                 } else if (a.kind().equals("string")) {
                     v = LynJson.quote(a.value());
                 } else if (a.kind().equals("bool")) {
-                    v = "true";
+                    // <a download>: the server writes no value, and true would be the value "true"
+                    v = LynBase._isBooleanAttr(a.name()) ? "true" : "\"\"";
                 } else {
                     v = emitExpr(a.value());
                 }

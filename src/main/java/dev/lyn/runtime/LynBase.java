@@ -20,6 +20,14 @@ public abstract class LynBase {
         "multiple", "hidden", "open", "autofocus", "novalidate"
     );
 
+    /** Whether an attribute is on or off by being there: disabled, checked, ... */
+    public static boolean _isBooleanAttr(String name) {
+        return BOOL_ATTRS.contains(name.toLowerCase(Locale.ROOT));
+    }
+
+    // Attributes whose values are the words "true" and "false", like every aria-* one (as in runtime/lyn.js)
+    private static final Set<String> STRING_BOOLEANS = Java8.setOf("draggable", "spellcheck", "contenteditable");
+
     // --- Java 8+ Collection Literals usable in every .lynj file ---
 
     protected static Map<String, Object> mapOf(Object... kv) {
@@ -113,44 +121,35 @@ public abstract class LynBase {
 
     private static final java.util.regex.Pattern CSS_PROPERTY = java.util.regex.Pattern.compile("[-a-z_][-a-z0-9_]*");
 
+    private static final java.util.regex.Pattern CSS_ESCAPE = java.util.regex.Pattern.compile("\\\\[\\s\\S]?|[;{}]");
+
     /**
-     * One value of a style map, kept inside its own declaration: a ';' outside quotes and parentheses would start
-     * another one ("red; position: fixed"), so the value ends there. Null (the declaration is dropped) for a value
-     * that would swallow what follows it: an open quote, parenthesis or comment.
+     * A style map's value kept in its own declaration: what would end it ("red; position: fixed") gets a backslash, as
+     * the browser does it too (cssEscape in runtime/lyn.js). Quoted strings and url(data:...;base64,...) keep working.
      */
-    static String cssValue(String raw) {
-        String s = raw.replace('\n', ' ').replace('\r', ' ').replace('\f', ' ');
-        if (s.contains("/*") || s.contains("*/")) return null;
-        if (s.indexOf('\\') >= 0 && (s.endsWith("\\") || s.indexOf('(') >= 0 || s.indexOf(';') >= 0)) return null;
-        char quote = 0;
-        int depth = 0;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '\\') {
-                i++;
-            } else if (quote != 0) {
-                if (c == quote) quote = 0;
-            } else if (c == '"' || c == '\'') {
-                quote = c;
-            } else if (c == '(') {
-                depth++;
-                if (i >= 3 && s.regionMatches(true, i - 3, "url", 0, 3)) {
-                    // An unquoted url(...) runs to the next ')', whatever is in between
-                    int at = i + 1;
-                    while (at < s.length() && s.charAt(at) == ' ') at++;
-                    if (at < s.length() && s.charAt(at) != '"' && s.charAt(at) != '\'') {
-                        int close = s.indexOf(')', at);
-                        if (close < 0) return null;
-                        i = close - 1;
-                    }
-                }
-            } else if (c == ')') {
-                if (--depth < 0) return null;
-            } else if (c == ';' && depth == 0) {
-                return s.substring(0, i);
-            }
+    static String cssEscape(String css) {
+        java.util.regex.Matcher m = CSS_ESCAPE.matcher(css);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String s = m.group();
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(s.length() == 2 ? s : "\\" + s));
         }
-        return quote != 0 || depth != 0 ? null : s;
+        return m.appendTail(sb).toString();
+    }
+
+    private static final java.util.regex.Pattern LYN_MARKERS =
+        java.util.regex.Pattern.compile("data-pe-|(?:<!(?:--)?|</)(?=/?pe:)", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /**
+     * {rawHtml(html)} written between tags. There is no element to mark with data-pe-html as html={...} does, so markers
+     * the browser runtime would take for Lyn's own (data-pe-* attributes, pe: comments) are renamed.
+     */
+    protected static LynNode _rawChild(String html) {
+        if (html == null) return rawHtml(html);
+        java.util.regex.Matcher m = LYN_MARKERS.matcher(html);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) m.appendReplacement(sb, m.group().charAt(0) == '<' ? "$0 " : "data-x-pe-");
+        return rawHtml(m.appendTail(sb).toString());
     }
 
     protected static String _renderAttr(String name, Object val) {
@@ -166,16 +165,16 @@ public abstract class LynBase {
             return truthy(val) ? (" " + attr) : "";
         }
         if (val instanceof Boolean) {
-            return ((Boolean) val).booleanValue() ? (" " + attr + "=\"true\"") : "";
+            if (((Boolean) val).booleanValue()) return " " + attr + "=\"true\"";
+            return STRING_BOOLEANS.contains(lowerName) || lowerName.startsWith("aria-") ? (" " + attr + "=\"false\"") : "";
         }
         if ("style".equals(attr) && val instanceof Map<?, ?>) {
             Map<?, ?> m = (Map<?, ?>) val;
             List<String> parts = new ArrayList<>();
             for (Map.Entry<?, ?> e : m.entrySet()) {
-                if (e.getValue() == null) continue;
+                if (e.getValue() == null || Boolean.FALSE.equals(e.getValue())) continue;
                 String k = String.valueOf(e.getKey()).replaceAll("([A-Z])", "-$1").toLowerCase(Locale.ROOT);
-                String v = cssValue(String.valueOf(e.getValue()));
-                if (v != null && CSS_PROPERTY.matcher(k).matches()) parts.add(k + ": " + v);
+                if (CSS_PROPERTY.matcher(k).matches()) parts.add(k + ": " + cssEscape(String.valueOf(e.getValue())));
             }
             return parts.isEmpty() ? "" : (" style=\"" + _attrEsc(String.join("; ", parts)) + "\"");
         }

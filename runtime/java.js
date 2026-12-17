@@ -45,6 +45,12 @@
     if (isPlainMap(v)) return '{' + mapKeys(v).map((k) => k + '=' + javaString(v[k])).join(', ') + '}';
     return String(v);
   }
+  function zStore() {
+    // Not just any value: an element with id="__lynZ" is window.__lynZ until something is assigned there
+    const z = global.__lynZ;
+    if (!z || Object.getPrototypeOf(z) !== Object.prototype) global.__lynZ = {};
+    return global.__lynZ;
+  }
   function toStr(v) {
     return v === null || v === undefined ? '' : javaString(v);
   }
@@ -333,7 +339,7 @@
       return (base[toStr(layer || 'base')] ?? 0) + toNum(offset);
     },
     zIndexNext(layer) {
-      const store = (global.__lynZ || (global.__lynZ = {}));
+      const store = zStore();
       const key = toStr(layer || 'modal');
       const cur = store[key] !== undefined ? store[key] : jv.zIndex(key, 0);
       const next = cur + 1;
@@ -341,7 +347,7 @@
       return next;
     },
     zIndexRelease(layer, val) {
-      const store = (global.__lynZ || (global.__lynZ = {}));
+      const store = zStore();
       const key = toStr(layer || 'modal');
       if (store[key] === val) store[key] = Math.max(jv.zIndex(key, 0), val - 1);
       return null;
