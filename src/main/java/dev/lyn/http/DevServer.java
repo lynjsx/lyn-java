@@ -143,7 +143,7 @@ public final class DevServer {
             } catch (Java8.TooLargeException | NumberFormatException tooLarge) {
                 byte[] msg = "{\"ok\":false,\"error\":\"Request body too large\"}".getBytes(StandardCharsets.UTF_8);
                 ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
-                ex.getResponseHeaders().set("Connection", "close");
+                endConnection(ex);
                 ex.sendResponseHeaders(tooLarge instanceof NumberFormatException ? 400 : 413, msg.length);
                 try (OutputStream os = ex.getResponseBody()) { os.write(msg); }
                 return;
@@ -200,10 +200,29 @@ public final class DevServer {
         return true;
     }
 
+    /**
+     * Closes the connection after this response: what follows a refused request must not be read as another one. The
+     * header is enough on current JDKs. JDK 8's server sends it and then reads on, unless its own flag is set too.
+     */
+    private static void endConnection(HttpExchange ex) {
+        ex.getResponseHeaders().set("Connection", "close");
+        if (!System.getProperty("java.specification.version", "").startsWith("1.")) return;
+        try {
+            java.lang.reflect.Field impl = ex.getClass().getDeclaredField("impl");
+            impl.setAccessible(true);
+            Object exchange = impl.get(ex);
+            java.lang.reflect.Field close = exchange.getClass().getDeclaredField("close");
+            close.setAccessible(true);
+            close.setBoolean(exchange, true);
+        } catch (ReflectiveOperationException | RuntimeException otherServer) {
+            // Not the JDK's own server: it has the header
+        }
+    }
+
     private static void badRequest(HttpExchange ex, String text) throws IOException {
         byte[] msg = text.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
-        ex.getResponseHeaders().set("Connection", "close");
+        endConnection(ex);
         ex.sendResponseHeaders(400, msg.length);
         try (OutputStream os = ex.getResponseBody()) { os.write(msg); }
     }

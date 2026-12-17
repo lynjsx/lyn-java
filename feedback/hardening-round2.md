@@ -4,7 +4,7 @@ Date: 2026-12-17 · Branch: `hardening-round-2` (from `main` at `a6e0c69`) · Fo
 
 Every finding was reproduced against the code before this branch, then fixed. Tests are in `src/test/java/dev/lyn/HardeningRound2Test.java` (group "Hardening round 2"); the "Test" column names the case. Each case fails on the old code, except where the table says otherwise. Four more cases record what was already sound: `underscoreHeadersAreOtherHeaders` (`X_Forwarded_For` doesn't stand in for `X-Forwarded-For`), `consoleAppliesFunctionGuards` (the Admin Console applies a function's own guards and `setAuthChecker`), `startupLoginIsNotEveryones` (a `login()` at startup doesn't sign visitors in) and `dataIsNeverMarkupOrAnOperator` (posted JSON can't forge trusted HTML, and a value in `where(column, value)` is never an operator). Run the class with `--all` to see every failing case, not only the first.
 
-**Suite:** `bin/test`, 33 groups, 1,929 assertions, passing on JDK 17 and JDK 27 (main sources compiled with `--release 8`). Before: 32 groups, 1,325 assertions.
+**Suite:** `bin/test`, 33 groups, 1,929 assertions, passing on JDK 8, 17 and 27 (main sources compiled with `--release 8`). Before: 32 groups, 1,325 assertions.
 
 ## Findings
 
@@ -113,4 +113,4 @@ Every finding was reproduced against the code before this branch, then fixed. Te
 - **Queue files** stay on disk with their payloads after a job finishes. A job whose worker is killed stays `running`.
 - **The sqlite3 command** has no time limit of its own.
 - **JDBC transactions you begin on the connection yourself** (`setAutoCommit(false)`) aren't protected from other threads' writes.
-- **Not tested:** a real Redis server (a fake one for the caps; `SET NX EX` and the shared limits weren't run against Redis), a real JDBC driver for the transaction lock, and JDK 8 itself (only `--release 8`).
+- **Not tested:** a real Redis server (a fake one for the caps; `SET NX EX` and the shared limits weren't run against Redis), a real JDBC driver for the transaction lock.
