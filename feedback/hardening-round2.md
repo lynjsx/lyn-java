@@ -2,14 +2,16 @@
 
 Date: 2026-12-17 · Branch: `hardening-round-2` (from `main` at `a6e0c69`) · Follows [`hardening-baseline.md`](hardening-baseline.md).
 
-Every finding was reproduced against the code before this branch, then fixed. Tests are in `src/test/java/dev/lyn/HardeningRound2Test.java` (group "Hardening round 2"); the "Test" column names the case. Each case fails on the old code, except where the table says otherwise. One more case, `underscoreHeadersAreOtherHeaders`, records something that was already sound: `X_Forwarded_For` doesn't stand in for `X-Forwarded-For`. Run the class with `--all` to see every failing case, not only the first.
+Every finding was reproduced against the code before this branch, then fixed. Tests are in `src/test/java/dev/lyn/HardeningRound2Test.java` (group "Hardening round 2"); the "Test" column names the case. Each case fails on the old code, except where the table says otherwise. Three more cases record what was already sound: `underscoreHeadersAreOtherHeaders` (`X_Forwarded_For` doesn't stand in for `X-Forwarded-For`), `consoleAppliesFunctionGuards` (the Admin Console applies a function's own guards) and `pathsThatLookAlike` (`/admin%0A` and `/admin%20` aren't `/admin`). Run the class with `--all` to see every failing case, not only the first.
 
-**Suite:** `bin/test`, 33 groups, 1,729 assertions, passing on JDK 17 and JDK 27 (main sources compiled with `--release 8`). Before: 32 groups, 1,325 assertions.
+**Suite:** `bin/test`, 33 groups, 1,782 assertions, passing on JDK 17 and JDK 27 (main sources compiled with `--release 8`). Before: 32 groups, 1,325 assertions.
 
 ## Findings
 
 | Item | Finding | Fix | Test |
 |---|---|---|---|
+| H-13 Layout guards | `@Auth` on a layout was ignored without a word, so the pages inside it were public. So was `@Auth` on a component used as a tag. | The layouts around a page are checked like the page itself; a guarded component is left out for others. | `layoutAndChildGuards` |
+| H-13 Loose guards | `@Auth("admin");` or a guard above a field was dropped, and the function below it was public. `@RateLimit(1, 60)` and `@RateLimit(limit = 1)` meant 60 calls a minute. | Compile errors. Misspelled annotations already were. | `guardsThatWouldBeIgnored` |
 | H-53 Sign-in leak | `LynAuth.login(user)` in a request stayed on the pooled thread. The next visitor served by it was signed in as that user. | `LynApp.handle` restores the thread's login, page and z-index state after every request (`LynAuth.beginRequest`). | `loginEndsWithTheRequest` |
 | H-45 Who gets in | With a users table and no ability configured, any account's password opened the Admin Console. | The account needs an admin role, `admin.access` or `*` (`AdminPanel.isConsoleAccount`). | `adminConsoleNeedsAnAdminAccount` |
 | H-45 RBAC | Anyone in the console could rewrite their own role to `*`. | Access Control needs an administrator or `admin.rbac`, and the latter can't grant, change or delete more than they hold. | `adminRbacEscalation` |
@@ -27,11 +29,13 @@ Every finding was reproduced against the code before this branch, then fixed. Te
 | H-36 Numbers | A 900,000-digit number, or `1e64000000`, for an `int` parameter cost 9 to 18 s of CPU. | Over 1,000 characters or an exponent beyond ±1,000: 400 (`ServerRegistry.boundedDecimal`). | `hugeNumbersAreRefusedCheaply` |
 | H-36 Validation | `validate(... "email")` and `numeric` were quadratic: 80 KB took 5.9 s. | Linear checks; emails over 254 characters are invalid. | `validationIsLinear` |
 | H-36 Form fields | 200,000 fields became 200,000 map entries. | 400 over 10,000 fields. | `formFieldLimitAndBadEscapes` |
+| H-36 Multipart | A long boundary made parsing quadratic: 8 MB with a 100 KB boundary took over 3 s. | 400 over 70 characters, the limit in RFC 2046. | `longMultipartBoundary` |
 | H-36 Asset cache | Every made-up `/_lyn/*.js` name left a cache entry for good. | Only assets that exist are cached. | `unknownAssetNamesAreNotCached` |
 | H-36 Outbound answers | Answers from services and S3 were read without a limit ("Left open" in round 1). A Redis reply could announce 2 GB and cause an `OutOfMemoryError`. | 10 MB for service calls, 256 MB otherwise; caps on Redis sizes, lines and depth. | `outboundResponsesAreBounded`, `redisRepliesAreBounded` |
 | H-37 Slow clients | 48 stalled uploads blocked the built-in server for everyone. | 200 threads, and a limit on response time as well as request time. | `slowClientsDoNotBlockTheServer` |
 | H-37 Framing | `Content-Length: +5` was accepted, and the rest of the body was read as a second request. | 400 and the connection is closed. | `requestFraming` |
 | H-38 Servlet headers | Only the first line of a repeated header was read. A visitor's own `X-Forwarded-For` line could win over the proxy's. | All lines are joined. | `servletJoinsRepeatedHeaders` |
+| H-38 Mail | `other@y, Me <me@x>` passed as one recipient. SMTP sent only to the second, but a custom driver that passes the field to a mail API could reach both. | A comma or semicolon in a display name must be inside quotes. | `oneMailRecipient` |
 | H-39 Caching | Pages of signed-in visitors and RPC answers had no `Cache-Control`. | `private, no-cache` for pages that depend on the visitor, `no-store` for RPC. A header the app sets wins. | `personalResponsesAreNotShared` |
 | H-40 Logs | Request data in exceptions could start a forged `[lyn]` line or send terminal escape sequences. | `LogText` escapes control characters and marks continuation lines. | `logsCannotBeForged` |
 | H-40 Job errors | In production the exception text of a failed job went to browsers with its progress. | A general text; `failedJobs()` keeps the original. | `jobErrorsStayOnTheServer` |
@@ -58,28 +62,32 @@ Every finding was reproduced against the code before this branch, then fixed. Te
 7. Pages that depend on the visitor are sent with `Cache-Control: private, no-cache`, RPC answers with `no-store`. Set the header yourself to change that.
 8. `LynAuth.login(user)` ends with the request. Use a session cookie to keep someone signed in.
 9. Rate limits count positional and named RPC arguments together, and an IPv6 /64 as one client.
-10. These are refused with 400: forms with over 10,000 fields, and numbers of over 1,000 characters or with an exponent beyond ±1,000. Emails over 254 characters don't validate.
+10. These are refused with 400: forms with over 10,000 fields, multipart boundaries over 70 characters, and numbers of over 1,000 characters or with an exponent beyond ±1,000. Emails over 254 characters don't validate.
 11. `DevServer` uses up to 200 threads (`-Dlyn.http.threads`) and ends a response that takes over 600 s (`-Dsun.net.httpserver.maxRspTime`). Ambiguous `Content-Length` and `Transfer-Encoding` headers get 400.
 
 **Components**
 
 12. `<script>{expr}</script>` is a compile error unless the expression is a string literal or `rawHtml(...)`. Use `html={...}` or a `data-` attribute.
-13. A style value ends at the first `;` outside quotes and brackets. A value with an unclosed quote, bracket or comment is dropped.
+13. `@Auth`, `@Permission` and `@RateLimit` on a layout now apply to all pages inside it, and `@Auth` on a component used as a tag hides it from others. Check that your login page isn't inside a guarded layout.
+14. A guard that isn't directly above a method is a compile error, as is `@RateLimit` with anything but `max` and `per`. Look at each function this reports: until now it wasn't protected.
+15. A style value ends at the first `;` outside quotes and brackets. A value with an unclosed quote, bracket or comment is dropped.
 
 **Cache, queue, database, services**
 
-14. With `FileStore` or `RedisStore`, rate limits, admin sign-in limits and used service signatures are kept there, so they hold across nodes. A signed service call is refused while that store can't be reached. A custom store takes part when `shared()` returns true.
-15. `FileStore` sets the modification time of its files to their expiry, and deletes expired ones.
-16. Workers sharing a queue directory run each job once and see new jobs without a restart. 1,000 finished jobs stay in memory.
-17. In production, `progress()` and the `job:<id>` channel say "The job failed" instead of the exception text.
-18. On JDBC, statements from other threads wait while a `transaction(...)` runs, and throw after 30 s. Code that waits inside a transaction for another thread's write on the same connection now fails.
-19. Service answers over 10 MB fail, and other outbound answers over 256 MB (`-Dlyn.http.maxResponseBytes`).
-20. `LynAuth.revokeUserTokens` needs `revokeUpTo` and `revokedUpTo` in a custom `RevocationStore`.
-21. With a database, permission changes made by another node take effect within 5 seconds.
-22. Control characters in log lines are escaped, and continuation lines are indented.
+16. With `FileStore` or `RedisStore`, rate limits, admin sign-in limits and used service signatures are kept there, so they hold across nodes. A signed service call is refused while that store can't be reached. A custom store takes part when `shared()` returns true.
+17. `FileStore` sets the modification time of its files to their expiry, and deletes expired ones.
+18. Workers sharing a queue directory run each job once and see new jobs without a restart. 1,000 finished jobs stay in memory.
+19. In production, `progress()` and the `job:<id>` channel say "The job failed" instead of the exception text.
+20. On JDBC, statements from other threads wait while a `transaction(...)` runs, and throw after 30 s. Code that waits inside a transaction for another thread's write on the same connection now fails.
+21. Service answers over 10 MB fail, and other outbound answers over 256 MB (`-Dlyn.http.maxResponseBytes`).
+22. `LynAuth.revokeUserTokens` needs `revokeUpTo` and `revokedUpTo` in a custom `RevocationStore`.
+23. With a database, permission changes made by another node take effect within 5 seconds.
+24. Control characters in log lines are escaped, and continuation lines are indented.
 
 ## Left open
 
+- **Reactive markup that calls a server function** (`<p>{price(n)}</p>` with `n` from `state`) compiles to `await` outside an `async` function, so the page's script doesn't load. Found while checking guards; not a security problem (the browser calls the guarded RPC, the body isn't sent), and not fixed here.
+- **A trailing slash** is ignored when matching pages and endpoints, so middleware that compares `req.path` with `/admin` doesn't see `/admin/`. Documented; use `@Auth`.
 - **`<style>{value}</style>`** still compiles. Don't put visitors' text there.
 - **Style values in the browser.** The shared runtime (`runtime/lyn.js`) joins a style map without the check that the server now does, so a value that changes in the browser can still add declarations. This belongs in Lyn PHP's copy.
 - **`attr={true}`** on a non-boolean attribute (`aria-expanded`) renders `attr="true"` on the server and `attr=""` in the browser. The cause is in the shared runtime too.

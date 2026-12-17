@@ -110,6 +110,12 @@ public Map<String, Object> deleteWorkspace(String id) {
 public LynNode AdminPage() { return (<h1>Admin</h1>); }
 ```
 
+On a `layout.lynj` component, `@Auth`, `@Permission` and `@RateLimit` cover every page inside that layout. A component with `@Auth` that another component uses as a tag is left out of the page for visitors who don't pass, like one with `@Permission`.
+
+Put guards directly above the method. A guard that ends up on nothing (followed by a `;`, a field or a class) is a compile error, and so is `@RateLimit` with anything but `max = N` and `per = SECONDS`. Guards apply to requests: a server function that your own server code calls, for example while rendering a page, runs without them.
+
+Prefer guards to comparing `req.path` in middleware. If you do compare paths, remember that `/admin/` is the same page as `/admin`.
+
 Guests get `401`, or a redirect to `login_path` (from `lyn.json`) with `?next=` when you set one. Signed-in users without the ability get `403`. When sending users back to `next`, use `Page.redirectLocal(next)`: it only follows same-site paths, so it can't be an open redirect. (`Page.redirect` itself also refuses other sites; see [Pages](pages.md).)
 
 Register a custom ability/role checker on `ServerRegistry`:
