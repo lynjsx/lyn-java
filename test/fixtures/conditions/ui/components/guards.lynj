@@ -1,0 +1,214 @@
+// The server decides a condition that reads no state, and a guest's page has nothing of what only an admin gets
+public String secret() { return String.join("", "TOP", "SECRET"); }
+
+public LynNode SdGuard(boolean admin) {
+    boolean open = state(false);
+    String name = "Ann";
+    if (!admin) {
+        return (<p data-go="" onClick={() -> { open = !open; }}>{name} may not {open ? "look" : "enter"}</p>);
+    }
+    String secret = secret();
+    if (open) {
+        return (<p data-go="" onClick={() -> { open = false; }}>{secret}</p>);
+    }
+    return (<button data-go="" onClick={() -> { open = true; }}>open</button>);
+}
+
+public LynNode SdValue(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    String label = "guest";
+    if (admin) label = secret;
+    if (n > 1) label = "many";
+    return (<p data-go="" onClick={() -> { n++; }}>{label} {n}</p>);
+}
+
+public LynNode SdChoice(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    String label = admin ? secret + n : "guest" + n;
+    return (<p data-go="" onClick={() -> { n++; }}>{label}</p>);
+}
+
+public LynNode SdStateFirst(boolean admin) {
+    boolean open = state(false);
+    String secret = secret();
+    if (open && admin) {
+        return (<p data-go="" onClick={() -> { open = false; }}>{secret}</p>);
+    }
+    return (<button data-go="" onClick={() -> { open = !open; }}>{open ? "nothing here" : "open"}</button>);
+}
+
+public LynNode SdAdminFirst(boolean admin) {
+    boolean open = state(false);
+    String secret = secret();
+    if (admin && open) return (<p data-go="" onClick={() -> { open = false; }}>{secret}</p>);
+    return (<button data-go="" onClick={() -> { open = !open; }}>{open ? "nothing here" : "open"}</button>);
+}
+
+public LynNode SdOperand(boolean admin) {
+    String tried = state("");
+    String secret = secret();
+    String word = "locked";
+    if ((admin && (tried.equals(secret)))) { word = "unlocked"; }
+    return (<p data-go="" onClick={() -> { tried = "TOP" + "SECRET"; }}>{word}</p>);
+}
+
+public LynNode SdOr(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    if (!admin || n > 0) {
+        return (<p data-go="" onClick={() -> { n = 0; }}>closed {n}</p>);
+    }
+    return (<p data-go="" onClick={() -> { n++; }}>{secret}</p>);
+}
+
+// The server decides conditions that stand where only state leads, and one that would fail there
+public LynNode SdInner(boolean admin) {
+    boolean open = state(false);
+    String secret = secret();
+    List<String> rows = listOf();
+    if (open) {
+        if (size(rows) > 0 && rows.get(0).isEmpty()) return (<i>rows</i>);
+        if (admin) return (<p data-go="" onClick={() -> { open = false; }}>{secret}</p>);
+        return (<p data-go="" onClick={() -> { open = false; }}>for guests</p>);
+    }
+    return (<button data-go="" onClick={() -> { open = true; }}>open</button>);
+}
+
+// A field that only markup the server didn't render reads
+public LynNode SdMarkup(boolean admin) {
+    int n = state(0);
+    Map<String, Object> user = mapOf("name", "Ann");
+    Map<String, Object> account = mapOf("ssn", secret());
+    if (!admin) {
+        return (<p data-go="" onClick={() -> { n++; }}>{str(get(user, "name")) + " " + n}</p>);
+    }
+    return (<p data-go="" onClick={() -> { n++; }}>{str(get(account, "ssn")) + " " + n}</p>);
+}
+
+public LynNode SdHandler(boolean admin) {
+    String said = state("-");
+    int n = state(0);
+    String secret = secret();
+    String word;
+    if (admin) { word = secret + n; } else { word = "guest" + n; }
+    return (<p data-go="" onClick={() -> { n++; said = word; }}>{said}</p>);
+}
+
+// Page.* after an early return is only for those who get there
+public LynNode SdPage(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    String next = "/" + secret;
+    if (!admin) {
+        return (<p data-go="" onClick={() -> { n++; }}>denied {n}</p>);
+    }
+    Page.title(secret + " " + n);
+    if (n > 5) { Page.redirect(next); }
+    return (<p data-go="" onClick={() -> { n++; }}>{secret} {n}</p>);
+}
+
+public LynNode SdTitle(boolean admin) {
+    int n = state(0);
+    if (n > 1) {
+        return (<p data-go="" onClick={() -> { n = 0; }}>high</p>);
+    }
+    Page.title(n > 0 ? "one" : "none");
+    return (<p data-go="" onClick={() -> { n++; }}>low</p>);
+}
+
+// State that only the admin's markup reads isn't sent either
+public LynNode SdState(boolean admin) {
+    int n = state(0);
+    String note = state(secret());
+    if (admin) return (<p data-go="" onClick={() -> { n++; note = note + n; }}>{note}</p>);
+    return (<p data-go="" onClick={() -> { n++; }}>guest {n}</p>);
+}
+
+// A call() whose URL only the admin's markup needs doesn't run for a guest, nor has its URL sent
+public LynNode SdCall(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    var rows = call("/api/rows?key=" + secret);
+    if (!admin) return (<p data-go="" onClick={() -> { n++; }}>guest {n}</p>);
+    return (<p data-go="" onClick={() -> { n++; }}>{rows.status} {n}</p>);
+}
+
+// The same conditions in a local, in a local made of locals, negated, or chosen by an if or a ?:
+public LynNode SeLocal(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    boolean show = admin && n > 0;
+    if (show) return (<p data-go="" onClick={() -> { n++; }}>{secret} {n}</p>);
+    return (<button data-go="" onClick={() -> { n++; }}>hidden {n}</button>);
+}
+
+public LynNode SeHide(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    final boolean hide = !admin || n == 0;
+    if (!hide) return (<p data-go="" onClick={() -> { n++; }}>{secret} {n}</p>);
+    return (<button data-go="" onClick={() -> { n++; }}>hidden {n}</button>);
+}
+
+public LynNode SeNot(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    if (!(!admin || n == 0)) return (<p data-go="" onClick={() -> { n++; }}>{secret} {n}</p>);
+    return (<button data-go="" onClick={() -> { n++; }}>hidden {n}</button>);
+}
+
+public LynNode SeNested(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    boolean some = n > 0;
+    boolean may = some && admin, show = !(!may), odd = n % 2 == 1;
+    String label = "hidden";
+    if (show == true && (odd || n > 1)) label = secret;
+    return (<p data-go="" onClick={() -> { n++; }}>{label} {n}</p>);
+}
+
+public LynNode SeIf(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    boolean show = false;
+    if (admin) show = n > 0;
+    return show ? (<p data-go="" onClick={() -> { n++; }}>{secret} {n}</p>) : (<button data-go="" onClick={() -> { n++; }}>hidden {n}</button>);
+}
+
+public LynNode SeTernary(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    boolean show = admin ? n > 0 : false;
+    if (show) return (<p data-go="" onClick={() -> { n++; }}>{secret} {n}</p>);
+    if (n > 0 ? admin : false) return (<b>{secret}</b>);
+    return (<button data-go="" onClick={() -> { n++; }}>hidden {n}</button>);
+}
+
+// Showing the local itself sends what the server decided of it, not what it read
+public LynNode SeShown(boolean admin) {
+    int n = state(0);
+    String secret = secret(), tried = "TOP" + "SECRET";
+    boolean right = admin && secret.equals(tried + (n > 5 ? "x" : ""));
+    return (<p data-go="" onClick={() -> { n++; }}>{right ? "right" : "no"} {n}</p>);
+}
+
+// Only a visitor who passes the guard computes label
+public LynNode SeBehind(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    String label = "hidden";
+    if (n > 0) {
+        if (!admin) return (<button data-go="" onClick={() -> { n = 0; }}>no</button>);
+        label = secret;
+    }
+    return (<p data-go="" onClick={() -> { n++; }}>{label} {n}</p>);
+}
+
+public LynNode SeInner(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    String label = n == 0 ? "hidden" : admin ? secret : n > 1 ? "hidden" : "hidden";
+    return (<p data-go="" onClick={() -> { n++; }}>{label} {n}</p>);
+}
