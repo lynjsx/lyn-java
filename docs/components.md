@@ -157,4 +157,14 @@ See [Admin Console (/_lyn/admin) & Granular RBAC](admin.md) for Roles, User Grou
 
 HTML escaping doesn't make a value safe inside a script, so `<script>var n = {n};</script>` is a compile error. Put data in an attribute (`<div data-n={n}>`) and read it from the script, or use `<script html={...}>` for text you wrote yourself. A string literal (`<script>{"go(1)"}</script>`) is fine.
 
-In `style={mapOf("color", color)}` each value stays in its own property: anything after a `;` is dropped, and so is a value with an unclosed quote, bracket or comment. Don't put visitors' text inside a `<style>` element.
+In `style={mapOf("color", color)}` each value stays in its own property: a `;`, `{` or `}` in it gets a backslash, on the server and in the browser, so `red; position: fixed` is an invalid color and not a second declaration. Don't put visitors' text inside a `<style>` element.
+
+## Trusted HTML
+
+`<div html={post}></div>` shows `post` as HTML without escaping it, so sanitize HTML from other people first. Islands inside it aren't started: the element gets a `data-pe-html` attribute, and the browser ignores Lyn's markers (`data-pe-*` attributes and `pe:` comments) in its content. To show a component, write it as a tag and not as HTML.
+
+On the server, `{rawHtml(post)}` between tags does the same without an element of its own. There the markers are renamed (`data-x-pe-*`), unless the HTML comes from a rendered component inside the call, as in `rawHtml(node.html())`. HTML you put in a variable with `rawHtml(...)` first keeps its markers, so use one of the two forms above for HTML from other people.
+
+## Attributes that are true or false
+
+`aria-*`, `draggable`, `spellcheck` and `contenteditable` are written as `"true"` or `"false"`. `disabled`, `checked`, `hidden` and the like are there or not. Any other attribute is `"true"`, or left out when false.

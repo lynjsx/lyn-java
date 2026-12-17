@@ -84,7 +84,7 @@ public LynNode Index() {                              // capitalized returning L
 - Always use the `.lynj` file extension for Lyn Java components, pages, and routes.
 - Mark server-only helper methods `private` or `protected` - every `public` lowercase top-level method in a `.lynj` file is callable from browsers via `/_lyn/rpc`.
 - Never use Java primitive casts (`(int) x`) or arbitrary `new CustomClass()` inside browser handlers - use `toInt(x)` and `__pe.jv` helpers (`lynj check` catches browser-incompatible Java).
-- Never use lowercase `onclick={expr}` or dynamic `srcdoc={expr}` - use camelCase `onClick={...}` and `rawHtml(...)`.
+- Never use lowercase `onclick={expr}` or dynamic `srcdoc={expr}` - use camelCase `onClick={...}` and `html={...}`.
 - Never call `state()`, `context()`, `live()`, or `call()` inside `if`/`for`/lambdas; replace state maps/lists (`withKey`, `concat`, `without`) instead of mutating in place.
 
 ## Docs

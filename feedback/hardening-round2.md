@@ -4,7 +4,7 @@ Date: 2026-12-17 · Branch: `hardening-round-2` (from `main` at `a6e0c69`) · Fo
 
 Every finding was reproduced against the code before this branch, then fixed. Tests are in `src/test/java/dev/lyn/HardeningRound2Test.java` (group "Hardening round 2"); the "Test" column names the case. Each case fails on the old code, except where the table says otherwise. Four more cases record what was already sound: `underscoreHeadersAreOtherHeaders` (`X_Forwarded_For` doesn't stand in for `X-Forwarded-For`), `consoleAppliesFunctionGuards` (the Admin Console applies a function's own guards and `setAuthChecker`), `startupLoginIsNotEveryones` (a `login()` at startup doesn't sign visitors in) and `dataIsNeverMarkupOrAnOperator` (posted JSON can't forge trusted HTML, and a value in `where(column, value)` is never an operator). Run the class with `--all` to see every failing case, not only the first.
 
-**Suite:** `bin/test`, 33 groups, 1,902 assertions, passing on JDK 17 and JDK 27 (main sources compiled with `--release 8`). Before: 32 groups, 1,325 assertions.
+**Suite:** `bin/test`, 33 groups, 1,929 assertions, passing on JDK 17 and JDK 27 (main sources compiled with `--release 8`). Before: 32 groups, 1,325 assertions.
 
 ## Findings
 
@@ -43,7 +43,12 @@ Every finding was reproduced against the code before this branch, then fixed. Te
 | H-39 Caching | Pages of signed-in visitors and RPC answers had no `Cache-Control`. | `private, no-cache` for pages that depend on the visitor, `no-store` for RPC. A header the app sets wins. | `personalResponsesAreNotShared` |
 | H-40 Logs | Request data in exceptions could start a forged `[lyn]` line or send terminal escape sequences. | `LogText` escapes control characters and marks continuation lines. | `logsCannotBeForged` |
 | H-40 Job errors | In production the exception text of a failed job went to browsers with its progress. | A general text; `failedJobs()` keeps the original. | `jobErrorsStayOnTheServer` |
-| H-48 Style values | A value in `style={mapOf(...)}` could add declarations (`red; position: fixed`). | Values stay in their property (`LynBase.cssValue`). | `styleValuesStayInTheirProperty` |
+| H-48 Style values | A value in `style={mapOf(...)}` could add declarations (`red; position: fixed`), on the server and in the browser. | `;`, `{` and `}` in a value are escaped, with the same output on both sides (`cssEscape` in `LynBase` and `runtime/lyn.js`, the latter from Lyn PHP). | `styleValuesStayInTheirProperty`, `attributesAreTheSameInTheBrowser` |
+| H-48 Navigation | SPA navigation swapped in a download (`Content-Disposition: attachment`) or a sandboxed response, such as an uploaded HTML file, and ran its scripts. Scripts that the new page's own CSP nonces would block ran with this page's nonce. | Both responses are left to the browser. With nonces in the new page's policy, only its scripts with one run. A `lyn-slot` in `html={...}` content is ignored. | `navigationSwapsInOnlyPages` |
+| H-48 Island markers in HTML | `data-pe-e`, `data-pe-id` and `pe:` comments in `html={...}` or `{rawHtml(...)}` content were taken for the island's own: a click there ran its handlers (a "Delete" button's, say), and other islands could be started. Sanitizers keep `data-*` attributes. | `html={...}` elements get `data-pe-html`, from the server and the browser, and markers inside are ignored. In `{rawHtml(...)}` between tags they are renamed. | `htmlContentHasNoMarkers`, `rawHtmlHasNoMarkers`, `htmlFromTheBrowserIsMarked` |
+| H-48 Row handlers | `data-pe-re` in `html={...}` content could run the handlers of the row around it. Lyn Java's compiler doesn't generate such rows today; code that calls `__pe.l` does. | The runtime starts at the element that holds the content. | `htmlContentCannotReachRowHandlers` |
+| H-48 Form controls | A form in `html={...}` content with a control named `getAttribute`, `closest` or `parentElement` stopped every island after it; one named `parentNode` could hang a row's click handler. | The runtime uses the browser's own functions for these. | `formsDoNotStopIslands`, `htmlContentCannotReachRowHandlers` |
+| H-48 z-index store | An element with `id="__lynZ"` took the place of the z-index store, so layers didn't stack. | Only a plain object is trusted (`runtime/java.js`). | `clobberedZIndexStore` |
 | H-48 Script text | `<script>var n = {n};</script>` compiled, with HTML escaping only: text from a visitor could run as code. | Compile error that says what to do instead. | `dataNeverBecomesScriptText` |
 | H-44 CSV | Admin Console exports contained live formulas. | `csvCell()` adds a leading `'`. | `csvExportIsNeutralised` |
 | H-50 Temp files | The start-up sweep deleted other users' `lynj-build-*` directories where it could. | Only directories owned by the current user. | `sweepLeavesOthersDirectories` (new API, can't run on old code) |
@@ -77,19 +82,22 @@ Every finding was reproduced against the code before this branch, then fixed. Te
 15. `@Auth`, `@Permission` and `@RateLimit` on a layout now apply to all pages inside it, and `@Auth` on a component used as a tag hides it from others. Check that your login page isn't inside a guarded layout.
 16. A guard that isn't directly above a method is a compile error, as are arguments that can't be read: constants and expressions, unknown option names (`@Admin` included), extra arguments, a second `@Auth` or `@RateLimit`, and `@RateLimit` with anything but `max` and `per`. The same goes for guards that can't run: on private functions, `@RateLimit` on a component inside a page, `@Admin` on a component, and two components or same-length overloads of one name with different guards. Look at each one this reports: until now it wasn't protected.
 17. `@Admin(ability = ...)` is now required at the function's `@Route` and over RPC as well, and guards on `not_found.lynj` run.
-18. A style value ends at the first `;` outside quotes and brackets. A value with an unclosed quote, bracket or comment is dropped.
+18. A `;`, `{` or `}` in a value of a style map gets a backslash, so a value with several declarations (`mapOf("color", "red; top: 0")`) is now invalid: give each property its own entry. The browser writes style maps as the server does: `backgroundImage` becomes `background-image`, `false` leaves a property out.
+19. Islands inside `html={...}` content aren't started, and neither are those in HTML built as a string and shown with `{rawHtml(...)}`, unless the call itself contains `.html()`. Write components as tags. `html={...}` elements have a new `data-pe-html` attribute.
+20. `aria-*`, `draggable`, `spellcheck` and `contenteditable` are written as `"false"` when false (they were left out). In the browser, `attr={true}` is now `attr="true"` as on the server, not `attr=""`.
+21. SPA navigation leaves downloads and sandboxed pages to the browser. If your pages send a CSP with nonces, the fetched page's component script needs that page's nonce, or it doesn't run.
 
 **Cache, queue, database, services**
 
-19. With `FileStore` or `RedisStore`, rate limits, admin sign-in limits and used service signatures are kept there, so they hold across nodes. A signed service call is refused while that store can't be reached. A custom store takes part when `shared()` returns true.
-20. `FileStore` sets the modification time of its files to their expiry, and deletes expired ones.
-21. Workers sharing a queue directory run each job once and see new jobs without a restart. 1,000 finished jobs stay in memory.
-22. In production, `progress()` and the `job:<id>` channel say "The job failed" instead of the exception text.
-23. On JDBC, statements from other threads wait while a `transaction(...)` runs, and throw after 30 s. Code that waits inside a transaction for another thread's write on the same connection now fails.
-24. Service answers over 10 MB fail, and other outbound answers over 256 MB (`-Dlyn.http.maxResponseBytes`).
-25. `LynAuth.revokeUserTokens` needs `revokeUpTo` and `revokedUpTo` in a custom `RevocationStore`.
-26. With a database, permission changes made by another node take effect within 5 seconds.
-27. Control characters in log lines are escaped, and continuation lines are indented.
+22. With `FileStore` or `RedisStore`, rate limits, admin sign-in limits and used service signatures are kept there, so they hold across nodes. A signed service call is refused while that store can't be reached. A custom store takes part when `shared()` returns true.
+23. `FileStore` sets the modification time of its files to their expiry, and deletes expired ones.
+24. Workers sharing a queue directory run each job once and see new jobs without a restart. 1,000 finished jobs stay in memory.
+25. In production, `progress()` and the `job:<id>` channel say "The job failed" instead of the exception text.
+26. On JDBC, statements from other threads wait while a `transaction(...)` runs, and throw after 30 s. Code that waits inside a transaction for another thread's write on the same connection now fails.
+27. Service answers over 10 MB fail, and other outbound answers over 256 MB (`-Dlyn.http.maxResponseBytes`).
+28. `LynAuth.revokeUserTokens` needs `revokeUpTo` and `revokedUpTo` in a custom `RevocationStore`.
+29. With a database, permission changes made by another node take effect within 5 seconds.
+30. Control characters in log lines are escaped, and continuation lines are indented.
 
 ## Left open
 
@@ -97,8 +105,7 @@ Every finding was reproduced against the code before this branch, then fixed. Te
 - **Reactive markup that calls a server function** (`<p>{price(n)}</p>` with `n` from `state`) compiles to `await` outside an `async` function, so the page's script doesn't load. Found while checking guards; not a security problem (the browser calls the guarded RPC, the body isn't sent), and not fixed here.
 - **Case in file names.** On a file system that ignores case (macOS, Windows), `/PRIVATE/a.txt` still serves `public/private/a.txt`, whatever a middleware says about `/private/`.
 - **`<style>{value}</style>`** still compiles. Don't put visitors' text there.
-- **Style values in the browser.** The shared runtime (`runtime/lyn.js`) joins a style map without the check that the server now does, so a value that changes in the browser can still add declarations. This belongs in Lyn PHP's copy.
-- **`attr={true}`** on a non-boolean attribute (`aria-expanded`) renders `attr="true"` on the server and `attr=""` in the browser. The cause is in the shared runtime too.
+- **`rawHtml(...)` outside tags.** HTML put in a variable, returned by a function or passed as a prop with `rawHtml(...)` keeps its island markers, because rendered components have the same type. Use `html={...}` for HTML from other people.
 - **Sessions from a custom `authenticate` callback** can't be re-checked and last 8 hours.
 - **App sessions** don't end by themselves when a password changes: call `LynAuth.revokeUserTokens`.
 - **The exemption for addresses an account has signed in from** is kept per process and lost on restart.
