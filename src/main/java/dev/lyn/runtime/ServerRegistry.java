@@ -94,6 +94,7 @@ public final class ServerRegistry {
         if (entry == null) throw new HttpError("Unknown server function: " + name, 404);
 
         checkAuth(entry.auth(), user);
+        checkAdminAbility(entry.admin(), user);
         checkPermissions(entry.permissions(), user);
         checkRateLimit(name, entry.rateLimit(), clientIp);
 
@@ -136,6 +137,7 @@ public final class ServerRegistry {
 
     /** invokeNamed for a registered RPC function: shares the rate-limit bucket of {@link #invoke} (positional arguments). */
     public Object invokeNamed(Entry entry, Map<String, Object> namedArgs, Object user, String clientIp, LynRequest req) {
+        checkAdminAbility(entry.admin(), user);
         return invokeNamed(entry.name(), entry.target(), entry.method(), entry.params(), entry.auth(), entry.permissions(),
             entry.rateLimit(), namedArgs, user, clientIp, req, entry.name());
     }
@@ -221,6 +223,14 @@ public final class ServerRegistry {
         if (auth.ability() != null && !auth.ability().isEmpty() && !LynAuth.can(auth.ability(), user)) {
             throw new HttpError("Forbidden", 403);
         }
+    }
+
+    /**
+     * {@code @Admin(ability = ...)} holds for a function's own address too (its @Route, /_lyn/rpc), not only for the
+     * Admin Console, which checks it itself.
+     */
+    public void checkAdminAbility(AdminMeta admin, Object user) {
+        if (admin != null && admin.ability != null) checkAuth(new AuthAnn(admin.ability), user);
     }
 
     /** Enforces repeatable @Permission annotations (401 for guests, 403 for missing permission). */

@@ -62,7 +62,8 @@ public final class Permissions {
 
     private static final Map<String, Map<String, Object>> DEFINED = new ConcurrentHashMap<>();
     private static volatile Function<Object, List<String>> resolver;
-    private static volatile List<String> grantedOverride;
+    /** grant(): for the current request (LynApp ends it there) or, outside one, the current thread. */
+    private static final ThreadLocal<List<String>> GRANTED = new ThreadLocal<>();
     private static final class Cached {
         final List<String> permissions;
         final long until;
@@ -148,23 +149,27 @@ public final class Permissions {
         clearCache();
     }
 
-    /** Grants an explicit list of permission keys in memory; pass null to restore normal evaluation. */
+    /**
+     * Grants an explicit list of permission keys for the current request (outside a request: the current thread), in
+     * place of what the user holds; pass null to restore normal evaluation. Rules for everyone go in resolveUsing().
+     */
     public static void grant(List<String> permissions) {
         if (permissions == null) {
-            grantedOverride = null;
+            GRANTED.remove();
         } else {
-            grantedOverride = normalizeList(permissions);
+            GRANTED.set(normalizeList(permissions));
         }
         clearCache();
     }
 
     public static void grant(String... permissions) {
-        if (permissions == null) {
-            grantedOverride = null;
-        } else {
-            grantedOverride = normalizeList(Arrays.asList(permissions));
-        }
-        clearCache();
+        grant(permissions == null ? (List<String>) null : Arrays.asList(permissions));
+    }
+
+    /** Called by LynApp around every request: the returned action ends a grant() made during it. */
+    public static Runnable beginRequest() {
+        final List<String> before = GRANTED.get();
+        return () -> { if (before == null) GRANTED.remove(); else GRANTED.set(before); };
     }
 
     public static void clearCache() {
@@ -174,7 +179,7 @@ public final class Permissions {
     public static void reset() {
         DEFINED.clear();
         resolver = null;
-        grantedOverride = null;
+        GRANTED.remove();
         CACHE.clear();
         tablesEnsured = false;
         synchronized (MEM_LOCK) {
@@ -226,7 +231,7 @@ public final class Permissions {
     }
 
     public static List<String> effectivePermissions() {
-        List<String> override = grantedOverride;
+        List<String> override = GRANTED.get();
         if (override != null) {
             return new ArrayList<>(override);
         }
@@ -239,7 +244,7 @@ public final class Permissions {
         if (res != null) {
             return normalizeList(res.apply(target));
         }
-        List<String> override = grantedOverride;
+        List<String> override = GRANTED.get();
         if (override != null) {
             return new ArrayList<>(override);
         }
@@ -306,7 +311,7 @@ public final class Permissions {
     }
 
     public static boolean isActive() {
-        if (resolver != null || grantedOverride != null || !DEFINED.isEmpty()) return true;
+        if (resolver != null || GRANTED.get() != null || !DEFINED.isEmpty()) return true;
         if (useDb()) return hasTables();
         synchronized (MEM_LOCK) {
             return !MEM_ROLES.isEmpty() || !MEM_GROUPS.isEmpty() || !MEM_PERMS.isEmpty();

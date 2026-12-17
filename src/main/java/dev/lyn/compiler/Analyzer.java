@@ -314,8 +314,13 @@ public final class Analyzer {
                     }
                     try {
                         if (annName.equals("Route")) pendingRoute = parseRouteAnn(inner);
-                        else if (annName.equals("Auth")) pendingAuth = parseAuthAnn(inner);
-                        else if (annName.equals("RateLimit")) pendingRate = parseRateAnn(inner);
+                        else if (annName.equals("Auth")) {
+                            if (pendingAuth != null) throw new IllegalArgumentException("@Auth is given twice for one method, and only one would count: use @Permission for more");
+                            pendingAuth = parseAuthAnn(inner);
+                        } else if (annName.equals("RateLimit")) {
+                            if (pendingRate != null) throw new IllegalArgumentException("@RateLimit is given twice for one method, and only one would count");
+                            pendingRate = parseRateAnn(inner);
+                        }
                         else if (annName.equals("Permission")) pendingPerms.add(parsePermissionAnn(inner));
                         else if (annName.equals("Admin")) pendingAdmin = parseAdminAnn(inner);
                     } catch (IllegalArgumentException iae) {
@@ -349,6 +354,10 @@ public final class Analyzer {
 
                     int bodyLine = lineAt(src, cur);
                     if (Character.isUpperCase(name.charAt(0))) {
+                        if (pendingAdmin != null) {
+                            throw new CompileError("@Admin has no effect on the component " + name + ": it lists functions in the Admin Console. "
+                                + "To protect a page, use @Auth or @Permission", file, line, 1);
+                        }
                         CompDef cd = analyzeComponent(name, params, body, line, pendingRoute, pendingAuth, pendingRate, pendingPerms, jsx);
                         cd.stmtLines = statementLines(body, bodyLine);
                         components.add(cd);
@@ -605,8 +614,29 @@ public final class Analyzer {
     }
 
     private static AuthAnn parseAuthAnn(String inner) {
-        String a = inner.trim().isEmpty() ? null : unquote(inner);
-        return new AuthAnn(a);
+        List<String> parts = splitArgs(inner);
+        if (parts.isEmpty()) return new AuthAnn(null);
+        String p = parts.get(0).trim();
+        int eq = findTopLevelChar(p, '=');
+        String name = eq < 0 ? "value" : p.substring(0, eq).trim();
+        if (parts.size() > 1 || !(name.equals("value") || name.equals("ability"))) {
+            throw new IllegalArgumentException("@Auth takes one ability, as in @Auth(\"admin\"), not (" + inner.trim() + ")");
+        }
+        return new AuthAnn(guardText("Auth", eq < 0 ? p : p.substring(eq + 1)));
+    }
+
+    private static final Pattern GUARD_TEXT = Pattern.compile("\"(?:[^\"\\\\\\n]|\\\\.)*+\"|'[^'\\n]*+'");
+
+    /**
+     * What a guard asks for has to be written out: the compiler reads the source, so a constant would be taken for its
+     * own name and the guard would check something else than it says.
+     */
+    private static String guardText(String ann, String v) {
+        String t = v.trim();
+        if (!GUARD_TEXT.matcher(t).matches() || unquote(t).trim().isEmpty()) {
+            throw new IllegalArgumentException("@" + ann + " needs a text in quotes that isn't empty, not " + t + " (constants and expressions aren't evaluated here)");
+        }
+        return unquote(t);
     }
 
     private static RateLimitAnn parseRateAnn(String inner) {
@@ -641,16 +671,18 @@ public final class Analyzer {
             String t = p.trim();
             int eq = findTopLevelChar(t, '=');
             if (eq < 0) {
-                key = unquote(t);
+                if (!key.isEmpty()) throw new IllegalArgumentException("@Permission takes one key: repeat the annotation to ask for several, or use \"a|b\" for either");
+                key = guardText("Permission", t);
             } else {
                 String k = t.substring(0, eq).trim();
                 String v = t.substring(eq + 1).trim();
-                if ("value".equals(k) || "key".equals(k)) key = unquote(v);
+                if ("value".equals(k) || "key".equals(k)) key = guardText("Permission", v);
                 else if ("label".equals(k)) label = unquote(v);
                 else if ("group".equals(k) || "category".equals(k)) group = unquote(v);
                 else if ("description".equals(k)) description = unquote(v);
                 else if ("fallback".equals(k)) fallback = unquote(v);
                 else if ("enforce".equals(k)) enforce = !"false".equalsIgnoreCase(unquote(v));
+                else throw new IllegalArgumentException("@Permission has no option '" + k + "'");
             }
         }
         return new PermissionAnn(key, label, group, description, fallback, enforce);
@@ -675,8 +707,9 @@ public final class Analyzer {
 
         for (String p : splitArgs(inner)) {
             String t = p.trim();
+            if (t.isEmpty()) continue;
             int eq = findTopLevelChar(t, '=');
-            if (eq < 0) continue;
+            if (eq < 0) throw new IllegalArgumentException("@Admin takes named options such as ability = \"...\", not " + t);
             String k = t.substring(0, eq).trim();
             String v = t.substring(eq + 1).trim();
             if ("group".equals(k)) group = unquote(v);
@@ -686,7 +719,7 @@ public final class Analyzer {
             else if ("icon".equals(k)) icon = unquote(v);
             else if ("order".equals(k)) order = Integer.parseInt(unquote(v));
             else if ("groupOrder".equals(k)) groupOrder = Integer.valueOf(Integer.parseInt(unquote(v)));
-            else if ("ability".equals(k)) ability = unquote(v);
+            else if ("ability".equals(k)) ability = guardText("Admin", v);
             else if ("confirm".equals(k)) confirm = unquote(v);
             else if ("danger".equals(k)) danger = "true".equalsIgnoreCase(unquote(v));
             else if ("hidden".equals(k)) hidden = "true".equalsIgnoreCase(unquote(v));
@@ -706,6 +739,8 @@ public final class Analyzer {
                 for (String item : splitArgs(body)) {
                     parseAdminFieldSpec(item.trim(), fields);
                 }
+            } else {
+                throw new IllegalArgumentException("@Admin has no option '" + k + "'");
             }
         }
         return new AdminMeta(group, type, title, description, icon, order, groupOrder, ability,

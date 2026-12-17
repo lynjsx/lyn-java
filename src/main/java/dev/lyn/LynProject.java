@@ -551,6 +551,7 @@ public final class LynProject {
             }
 
             checkComponentReferences(newCompiledFiles);
+            checkGuardsCanRun(newCompiledFiles);
 
             Set<Path> helperJava = new TreeSet<>();
             collectByExt(config.root.resolve("src"), helperJava, ".java");
@@ -775,6 +776,56 @@ public final class LynProject {
         }
     }
 
+    private static String guardsOf(AuthAnn auth, List<PermissionAnn> perms, RateLimitAnn rate) {
+        StringBuilder sb = new StringBuilder();
+        if (auth != null) sb.append("auth ").append(auth.ability());
+        if (perms != null) for (PermissionAnn p : perms) sb.append("|perm ").append(p.key()).append(p.enforce());
+        if (rate != null) sb.append("|rate ").append(rate.max()).append('/').append(rate.perSeconds());
+        return sb.toString();
+    }
+
+    /**
+     * Guards that would be accepted but never run are compile errors: on a private function (requests can't reach it, and
+     * server code calls it directly), @RateLimit on a component that is no page or layout, and names used twice where
+     * which of the two guards runs would depend on chance.
+     */
+    private void checkGuardsCanRun(Map<Path, CompiledFile> compiled) {
+        List<CompileError> errors = new ArrayList<>();
+        List<Path> files = new ArrayList<>(compiled.keySet());
+        Collections.sort(files);
+        Path pagesDir = config.uiDir.resolve("pages").normalize();
+        Map<String, CompDef> comps = new HashMap<>();
+        for (Path p : files) {
+            CompiledFile cf = compiled.get(p);
+            List<CompDef> cds = cf.analysis().components();
+            boolean anyRoute = false;
+            for (CompDef cd : cds) anyRoute |= cd.route != null;
+            for (int i = 0; i < cds.size(); i++) {
+                CompDef cd = cds.get(i);
+                CompDef other = comps.put(cd.name, cd);
+                if (other != null && !guardsOf(other.auth, other.permissions, other.rateLimit).equals(guardsOf(cd.auth, cd.permissions, cd.rateLimit))) {
+                    errors.add(new CompileError("Two components are called " + cd.name + " and have different guards. Component names are shared by all files, so only one of them is used: rename one", cf.file(), cd.line, 1));
+                }
+                boolean routed = cd.route != null || (p.startsWith(pagesDir) && i == cds.size() - 1 && (!anyRoute || p.endsWith("layout.lynj")));
+                if (cd.rateLimit != null && !routed) {
+                    errors.add(new CompileError("@RateLimit has no effect on " + cd.name + ", which is neither a page nor a layout: put it on the page", cf.file(), cd.line, 1));
+                }
+            }
+            Map<String, FnDef> fns = new HashMap<>();
+            for (FnDef fn : cf.analysis().functions()) {
+                String guards = guardsOf(fn.auth, fn.permissions, fn.rateLimit);
+                if (fn.isPrivate && !guards.isEmpty() && fn.route == null && fn.admin == null) {
+                    errors.add(new CompileError("The guard on " + fn.name + "() never runs: it is private, so only your server code calls it, and guards apply to requests. Put it on the public function, or check LynAuth.can(...) inside", cf.file(), fn.line, 1));
+                }
+                FnDef other = fns.put(fn.name + "/" + fn.params.size(), fn);
+                if (other != null && (other.isPrivate != fn.isPrivate || !guards.equals(guardsOf(other.auth, other.permissions, other.rateLimit)))) {
+                    errors.add(new CompileError("Two functions are called " + fn.name + "() with " + fn.params.size() + " parameter(s) and have different guards: rename one", cf.file(), fn.line, 1));
+                }
+            }
+        }
+        if (!errors.isEmpty()) throw errors.size() == 1 ? errors.get(0) : new LynErrors.CompileErrors(errors);
+    }
+
     private static Method findMethodByName(Class<?> cls, String name, int arity) {
         for (Method m : cls.getDeclaredMethods()) {
             if (m.getName().equals(name) && m.getParameterCount() == arity) return m;
@@ -886,10 +937,14 @@ public final class LynProject {
 
             String html = ComponentContext.withContext(ctx, () -> {
                 Map<String, Object> props = new LinkedHashMap<String, Object>(params);
-                LynNode node = renderActiveComponent(route.comp(), props);
-                String body = node.html();
                 List<String> layouts = route.layouts();
-                for (int i = layouts.size() - 1; i >= 0; i--) {
+                // A layout that will show its @Permission fallback: don't render what is inside it at all, or the
+                // page would still carry the state of the components that were left out
+                int refused = 0;
+                while (refused < layouts.size() && mayRender(layouts.get(refused))) refused++;
+                boolean all = refused == layouts.size();
+                String body = all ? renderActiveComponent(route.comp(), props).html() : "";
+                for (int i = all ? layouts.size() - 1 : refused; i >= 0; i--) {
                     String lname = layouts.get(i);
                     LynNode slot = new LynNode("<lyn-slot data-pe-slot=\"" + lname + "\">" + body + "</lyn-slot>");
                     body = renderActiveComponent(lname, Java8.<String, Object>mapOf("children", slot)).html();
@@ -903,6 +958,17 @@ public final class LynProject {
         } finally {
             if (prev == null) ACTIVE.remove(); else ACTIVE.set(prev);
         }
+    }
+
+    /** False when the current user lacks what the component's @Auth or @Permission asks for. */
+    private boolean mayRender(String comp) {
+        CompEntry entry = components.get(comp);
+        if (entry == null) return true;
+        if (entry.auth() != null && serverReg.authStatus(entry.auth(), dev.lyn.auth.LynAuth.user()) != 0) return false;
+        if (entry.permissions() != null) {
+            for (PermissionAnn p : entry.permissions()) if (p.enforce() && !Permissions.allowed(p.key())) return false;
+        }
+        return true;
     }
 
     public FragmentResult renderFragment(String compName, Map<String, Object> props, ComponentContext ctx) {

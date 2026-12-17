@@ -139,7 +139,7 @@ public final class LynApp {
     public LynResponse handle(LynRequest req) {
         // Server threads are pooled: LynAuth.login(), Page and z-index state belong to this request and must not be
         // there for the next visitor the thread serves. What the embedding app had set before comes back afterwards.
-        Runnable restoreUser = LynAuth.beginRequest();
+        Runnable restoreUser = LynAuth.beginRequest(), restoreGrants = Permissions.beginRequest();
         Page.State prevPage = Page.enter(req.path, null);
         ZIndex.reset();
         try {
@@ -147,6 +147,7 @@ public final class LynApp {
         } finally {
             ZIndex.reset();
             Page.restore(prevPage);
+            restoreGrants.run();
             restoreUser.run();
         }
     }
@@ -540,7 +541,10 @@ public final class LynApp {
         }
 
         if (project.notFoundRoute() != null) {
-            RenderResult out = project.renderPage(project.notFoundRoute(), Java8.mapOf("path", path), path, req.query(), effectiveUser(req));
+            Object activeUser = effectiveUser(req);
+            LynResponse denied = checkPageAuth(project.notFoundRoute(), req, activeUser);
+            if (denied != null) return denied;
+            RenderResult out = project.renderPage(project.notFoundRoute(), Java8.mapOf("path", path), path, req.query(), activeUser);
             return LynResponse.html(out.html(), 404, out.headers());
         }
         return LynResponse.html("<h1>404 Not Found</h1><p>No route matches <code>" + LynProject.escHtml(path) + "</code></p>", 404, Collections.<String, String>emptyMap());
@@ -770,6 +774,7 @@ public final class LynApp {
 
     private LynResponse handleEndpoint(EndpointRoute ep, Map<String, String> params, LynRequest req, Object activeUser) {
         project.serverRegistry().checkAuth(ep.auth(), activeUser);
+        project.serverRegistry().checkAdminAbility(ep.admin(), activeUser);
         project.serverRegistry().checkPermissions(ep.permissions(), activeUser);
         project.serverRegistry().checkRateLimit("endpoint:" + ep.name(), ep.rateLimit(), req.clientIp());
         ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), activeUser);
