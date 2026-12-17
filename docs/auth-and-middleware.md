@@ -32,6 +32,10 @@ LynApp app = LynApp.fromDir(Paths.get("."));
 app.use(LynApp.sessionMiddleware("lyn_session"));
 ```
 
+With `lynj serve`, which creates the `LynApp` itself, make these calls (and `app.use(...)` of your own middleware,
+`setAuthChecker`, `liveHub().allow(...)`) in `src/AppSetup.java`'s `configure(LynApp app)`: see
+[App Setup](getting-started.md#app-setup-srcappsetupjava).
+
 The signing key is `LynAuth.setSecret(...)`, else `LYN_APP_SECRET` (environment or a `.env` loaded with `LynEnv`). Use at least 32 random bytes. There is no built-in key:
 
 - in production (`LYN_ENV`/`APP_ENV` = `production` or `prod`, or `lynj serve --prod`) a missing secret is an error when a session is signed or read;
@@ -118,7 +122,7 @@ Put guards directly above the method. A guard that could never run is a compile 
 
 Prefer guards to comparing `req.path` in middleware. If you do compare paths: `req.path` never ends with a slash (`/admin/` arrives as `/admin`), and Admin Console calls go to `/_lyn/admin/api/...`, not to the function's own address.
 
-Guests get `401`, or a redirect to `login_path` (from `lyn.json`) with `?next=` when you set one. Signed-in users without the ability get `403`. When sending users back to `next`, use `Page.redirectLocal(next)`: it only follows same-site paths, so it can't be an open redirect. (`Page.redirect` itself also refuses other sites; see [Pages](pages.md).)
+Guests get `401`, or a redirect to `login_path` (from `lyn.json`) with `?next=` when you set one. Signed-in users without the ability get `403`. When sending users back to `next`, use `Page.redirectLocal(next)` in a page and `LynResponse.redirectLocal(next, 303)` in an endpoint: both only follow same-site paths, so they can't be an open redirect. (`LynResponse.redirect` goes wherever it is told, another site included.) (`Page.redirect` itself also refuses other sites; see [Pages](pages.md).)
 
 Register a custom ability/role checker on `ServerRegistry`:
 

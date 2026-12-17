@@ -16,8 +16,8 @@ Lyn Java lets you write idiomatic Java collection, string, and math helpers insi
 - `count(list, x -> ...)` — count elements matching predicate
 - `size(x)` / `len(x)` / `isEmpty(x)` — works on `List`, `Map`, and `String`
 - `get(obj, key)` / `obj.get(key)` — safe map key or list index lookup
-- `concat(list, item)` — return new list with `item` appended
-- `sort(list)` / `sort(list, (a, b) -> ...)`, `reverse(list)`, `keys(map)`, `values(map)`
+- `concat(list, item)` — a new list with `item` appended as one element, on both sides: `concat(listOf(1), listOf(2, 3))` is `[1, [2, 3]]`. To join two lists, copy one and `addAll` the other (`List<Object> all = new ArrayList<>(a); all.addAll(b);`)
+- `sort(list)` / `sort(list, (a, b) -> ...)`, `reverse(list)`, `keys(map)`, `values(map)` — `sort(list)` uses natural order on both sides: numbers by value (`[1, 9, 10, 100]`), text as `String.compareTo` orders it, numbers before text, `null` first
 - `sortBy(list, key, desc)` — sort maps by one key: numerically when both values are numbers (or numeric strings), else case-insensitively; stable
 - `slice(list, from, to)` — elements `[from, to)`, bounds clamped like JavaScript's `Array.slice`
 - `range(from, to)` — the integers `from..to`, both included
@@ -25,9 +25,9 @@ Lyn Java lets you write idiomatic Java collection, string, and math helpers insi
 - `without(list, item)` — a copy without the elements equal to `item`
 - `fieldErrors(err)` — in a `catch` after a server function call, the field → message map of a failed `validate(...)` (empty for other errors)
 - `listOf(...)` / `List.of(...)` / `Arrays.asList(...)` → JS `[...]`
-- `new ArrayList<>()` / `new LinkedList<>()` → `[]`, `new ArrayList<>(list)` → a copy; `new HashSet<>(list)` → a copy without duplicates
+- `new ArrayList<>()` / `new LinkedList<>()` → `[]`, `new ArrayList<>(list)` → a copy; `new HashSet<>(list)` → a copy without duplicates. A `HashSet` lists its elements in hash order on the server and in first-seen order in the browser: when the order shows, use `new LinkedHashSet<>(list)` (first-seen order on both sides) or `new TreeSet<>(list)` (natural order on both sides)
 - `new HashMap<>()` / `new LinkedHashMap<>()` / `new TreeMap<>()` → `{}`, `new HashMap<>(map)` / `new LinkedHashMap<>(map)` → a copy in `map`'s key order, `new TreeMap<>(map)` → a copy with its keys sorted as `String.compareTo` sorts them
-- `throw new IllegalStateException(msg)` (any `...Exception` or `...Error`) → `throw new Error(msg)`, so `err.getMessage()` works in the `catch`
+- `throw new IllegalStateException(msg)` (any `...Exception` or `...Error`) → a JavaScript `Error` that knows its Java type, so `err.getMessage()` works and each `catch` clause takes the types it names (see [Code in event handlers](#code-in-event-handlers))
 - `new Date()`, `new URL(...)` and other constructors the browser has stay as they are; any other `new X(...)` is a compile error at its line (`lynj check` reports it), because the browser has no such class
 - `mapOf(k1, v1, ...)` / `Map.of(k1, v1, ...)` → a JS object with the keys in the order written (see [Java in the browser](#java-in-the-browser))
 
@@ -38,16 +38,89 @@ Lyn Java lets you write idiomatic Java collection, string, and math helpers insi
 - `eq(a, b)` / `a.equals(b)` / `ne(a, b)` — `Objects.equals` (lists item by item, maps by their entries in any order), or the same `String.valueOf`. In the browser an object that isn't data (an element, an event, a `Date`, a `Set`) equals itself only, and the map helpers pass it through as it is
 - `upper(s)`, `lower(s)`, `trim(s)`
 - `contains(haystack, needle)`, `startsWith(s, p)`, `endsWith(s, p)`
-- `join(sep, list)`, `split(sep, s)`
+- `join(sep, list)`, `split(s, sep)`. The helper `split` takes the text first and the separator second, splits at the separator as written (`split("a.b", ".")` is `[a, b]`; not a regular expression) and keeps empty parts (`split("a,,b,", ",")` is `[a, , b, ]`). The method `s.split(regex)` is Java's on both sides: a regular expression, trailing empty parts dropped
 
 ### Math & Z-Index
 - `min(a, b, ...)` / `min(list)`, `max(...)`, `sum(list)` / `sum(list, x -> ...)` — numbers (`Double`/`double` in Java)
 - `toInt(x)` — a number truncated to an `int`, `0` for anything that isn't one (form values arrive as strings)
 - `ceilDiv(a, b)` — `a / b` rounded up, for page counts
-- `Math.max`, `Math.min`, `Math.abs` and the other `Math.*` calls pass through to JavaScript's `Math` unchanged. Casts such as `(int) x` don't translate: use `toInt(x)` in code that runs in the browser.
+- `Math.max`, `Math.min`, `Math.abs` and the other `Math.*` calls pass through to JavaScript's `Math`; `Math.round` rounds halves up as Java does (`Math.round(-2.5)` is `-2`), and `Math.floorDiv`, `Math.floorMod`, `Math.toRadians` and `Math.toDegrees` are Java's. Casts work as in Java: `(int) 3.7` is `3`, `(char) 66` is `"B"` (see [Code in event handlers](#code-in-event-handlers))
 - `zIndex(layer)`, `zIndexNext(layer)`, `zIndexRelease(layer, val)`
 
 Derived values (a component local computed from state) are computed once per browser update, however many bindings read them, and again after the next state change.
+
+## Code in event handlers
+
+Event handlers (`onClick={() -> { ... }}`) and block lambdas are Java statements, translated one by one into
+JavaScript. `lynj check`, `lynj compile` and `lynj serve` report what can't be translated as a compile error at its
+line, so a page never gets JavaScript that doesn't run. This works:
+
+```java
+<button onClick={() -> {
+    String acc = "";
+    for (int i = 0; i < size(ids); i++) {               // classic for, typed locals
+        acc = acc + get(ids, i);
+    }
+    for (Object x : rows) acc = acc + x;                // for-each
+    String r;                                           // declared now, assigned later
+    switch (count) {
+        case 0: r = "zero"; break;
+        case 1: case 2: r = "few"; break;               // or arrow cases: case 1, 2 -> r = "few";
+        default: r = "many";
+    }
+    List<Map<String, Object>> picked = new ArrayList<>();
+    final int limit = (int) Math.ceil(size(rows) / 2.0); // casts truncate as in Java
+    int a, b = 2;                                       // several in one declaration
+    try {
+        total = Integer.parseInt(input);
+    } catch (NumberFormatException e) {                 // several clauses, | and finally work
+        error = "not a number: " + e.getMessage();
+    }
+    out = acc + ":" + r;
+}}>Go</button>
+```
+
+- **Statements:** declarations of any type (generics, arrays such as `int[] xs = new int[3]` or `= {1, 2}`, `final`,
+  `var`, several names at once), `if`/`else`, `for`, for-each, `while`, `do`/`while`, `switch` (`case A:`, `case A, B:`,
+  `case A ->`), labels with `break`/`continue`, `return`, `throw`, and `try`/`catch`/`finally`.
+- **Exceptions:** `new XxxException(msg)` knows its Java type, so a `catch (NumberFormatException e)` clause takes it
+  and a `catch (IllegalStateException e)` clause before it doesn't. The usual hierarchy holds (`NumberFormatException`
+  is an `IllegalArgumentException` is a `RuntimeException` is an `Exception`). An error the browser raises itself (a
+  `TypeError`, a failed server call) has no Java type: any `catch` clause takes it.
+- **Casts:** `(int)`, `(long)`, `(short)`, `(byte)` truncate toward zero like Java, `(double)`/`(float)` give a number,
+  `(char) 66` gives `"B"` and `(int) 'A'` gives `65`. Reference casts (`(String) o`, `(List<Object>) get(rec, "tags")`)
+  are there for javac and do nothing in the browser. `x instanceof String` (and `Integer`, `Double`, `Number`,
+  `Boolean`, `List`, `Map`, `Set`, `Collection`) works.
+- **Lists inside records:** javac needs the cast and the browser accepts it, so a list held in a map is used as
+  `map((List<Object>) get(item, "tags"), t -> (<em>{t}</em>))`.
+- **Java methods** on strings: `length`, `isEmpty`, `charAt`, `substring`, `indexOf`, `lastIndexOf`, `contains`,
+  `startsWith`, `endsWith`, `equals`, `equalsIgnoreCase`, `compareTo`, `compareToIgnoreCase`, `toUpperCase`,
+  `toLowerCase`, `trim`, `strip`, `isBlank`, `replace`, `replaceAll`, `replaceFirst`, `matches`, `split`, `concat`,
+  `repeat`, `toCharArray`. On lists: `size`, `isEmpty`, `get`, `set`, `add`, `addAll`, `remove`, `removeIf`, `contains`,
+  `indexOf`, `lastIndexOf`, `subList`, `clear`, `sort`, `forEach`. On maps: `get`, `getOrDefault`, `put`, `putAll`,
+  `putIfAbsent`, `remove`, `containsKey`, `containsValue`, `keySet`, `values`, `entrySet`, `size`, `isEmpty`, `clear`.
+  For state, prefer replacing the value (`rows = concat(rows, x)`, `m = withKey(m, k, v)`) to changing it in place.
+- **Java classes:** `Integer.parseInt`/`Long.parseLong` (with `NumberFormatException`), `Integer.valueOf`,
+  `Integer.toString`, `Integer.MAX_VALUE`/`MIN_VALUE` (and `Long`'s, `Double`'s), `Double.parseDouble`,
+  `Double.isNaN`, `Boolean.parseBoolean`, `String.valueOf`, `String.join`, `Objects.equals`/`isNull`/`nonNull`/
+  `toString`/`requireNonNull`, `Character.isDigit`/`isLetter`/`isLetterOrDigit`/`isWhitespace`/`isUpperCase`/
+  `isLowerCase`, `Collections.emptyList`/`emptyMap`/`unmodifiableList`, `Arrays.asList`/`toString`/`sort`,
+  `List.of`/`Set.of`/`Map.of`/`copyOf`, `System.currentTimeMillis`, `System.nanoTime` and `System.out.println`
+  (to the console).
+- **Server functions** of any `.lynj` file in the project are called over RPC from a handler, as described in
+  [Components & State](components.md#zero-asyncawait-server-calls).
+- **Names:** locals and lambda parameters may have any Java name. Names the generated code uses (`s`, `p`, `e`, `el`)
+  or that JavaScript reserves (`function`, `in`, `delete`, `typeof`, `arguments`, `let`, ...) are renamed for you.
+- **Characters** are one-character strings in the browser: `"Hello".charAt(1)` is `"e"`, and `c == 'e'` works.
+
+These don't translate and are compile errors at their line: `synchronized`, `assert`, try-with-resources, local and
+anonymous classes, method references (`String::valueOf`; write the lambda), streams (`list.stream()`; use `map`,
+`filter`, ...), `this`/`super`, switch expressions and text blocks, `String.format` (concatenate, or format on the
+server), `new StringBuilder()` and other classes the browser doesn't have, server-only helpers (`rawHtml`, `validate`,
+`env`, `dispatchJob`, ...), and names the browser has no value for (a field of the file other than a `static final`
+constant, a method of a helper class in `src/`). Calling a server function from markup an island re-renders (not a
+handler) is also an error, since the browser would call the server on every update: call it in an event handler and
+keep the result in state, or compute the value on the server before `return`.
 
 ## Java in the browser
 
@@ -80,6 +153,13 @@ browser), and JSON has string keys only. A `Map<Integer, ...>` built on the serv
   `2147483647` wraps around on the server only. Use `toInt(a / b)` (or `ceilDiv`) where an int result matters.
 - A `long` past 2^53 (9007199254740992) loses its last digits in the browser: send ids that large as strings.
 - `+` with a string is JavaScript's: `"x" + list` is `"x1,2"` in the browser; `str(list)` writes `[1, 2]` on both sides.
+- `NaN`, `Infinity` and `-Infinity` have no JSON form: in state, server function results, live updates and context the
+  server sends them as `null`, so a `NaN` the server computed is `null` (and `str(x)` is `"null"`) in the browser. A
+  `NaN` the browser computes itself prints as `NaN`. Send such values as text (`str(x)`) when the browser must show them.
+- Integers between -(2^53 - 1) and 2^53 - 1 (9007199254740991) are exact in the browser. JSON the server reads keeps
+  larger integers exact (a `long`, or a `BigInteger` past `long`'s range, which only a `BigInteger`, `BigDecimal`,
+  `Number`, `Object` or `String` parameter accepts), and writes them exactly; the browser rounds them to the nearest
+  double.
 
 
 

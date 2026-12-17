@@ -47,10 +47,33 @@ public final class JsEmitter {
 
     private final Analysis analysis;
     private final Map<String, BindingPlan> plans;
+    /** Every public server function of the project (null: this file is compiled on its own). */
+    private final Set<String> projectFns;
 
     public JsEmitter(Analysis analysis, Map<String, BindingPlan> plans) {
+        this(analysis, plans, null);
+    }
+
+    public JsEmitter(Analysis analysis, Map<String, BindingPlan> plans, Set<String> projectFns) {
         this.analysis = analysis;
         this.plans = plans;
+        this.projectFns = projectFns;
+    }
+
+    private static final java.util.regex.Pattern CONSTANT = java.util.regex.Pattern.compile(
+        "\\A(?:@[A-Za-z_][\\w.]*(?:\\([^)]*\\))?\\s+)*((?:(?:public|private|protected|static|final|transient|volatile)\\s+)+)"
+            + "[A-Za-z_][\\w.<>?,\\[\\]\\s]*?\\s+([A-Za-z_]\\w*)\\s*=\\s*(.+?);?\\s*\\z", java.util.regex.Pattern.DOTALL);
+
+    /** The file's `static final` fields with an initializer: browser code that reads one gets its value. */
+    static Map<String, String> constants(List<String> fields) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String f : fields) {
+            java.util.regex.Matcher m = CONSTANT.matcher(f.trim());
+            if (!m.matches()) continue;
+            String mods = " " + m.group(1).replaceAll("\\s+", " ");
+            if (mods.contains(" static ") && mods.contains(" final ")) out.put(m.group(2), m.group(3).trim());
+        }
+        return out;
     }
 
     public JsResult emit() {
@@ -100,7 +123,7 @@ public final class JsEmitter {
                 plan.propVars,
                 plan.callVars,
                 serverFns
-            );
+            ).strict(projectFns, constants(analysis.fields()));
 
             Set<String> modules = new LinkedHashSet<>();
             List<String> defParts = new ArrayList<>();

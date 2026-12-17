@@ -105,7 +105,7 @@ For AI coding assistants and LLMs, see [llms.txt](llms.txt).
 | [Mail](docs/mail.md) | `ArrayDriver`, `LogDriver`, TCP `SmtpDriver`, `.lynj` HTML emails |
 | [Auth & Middleware](docs/auth-and-middleware.md) | PBKDF2, HMAC sessions, CSRF, OAuth 2.0 PKCE, `app.use(...)`, `LynAuth.can(...)` & RBAC |
 | [Admin Console (/_lyn/admin) & Granular RBAC](docs/admin.md) | `/_lyn/admin` console, 9 typed renderers, CSV import/export, Permission Objects, Roles & User Groups |
-| [Realtime Live Hub](docs/live.md) | `live()`, `liveNotify()`, SSE + ETag 304, channel allowlists |
+| [Realtime Live Hub](docs/live.md) | `live()`, `liveNotify()`, ETag 304 polling (SSE for other clients), channel allowlists |
 | [Queue & Schedule](docs/queue-and-schedule.md) | Durable `LynQueue`, live job progress UI, 5-field `LynSchedule` |
 | [Microservices](docs/microservices.md) | `LynService` HMAC-SHA256 RPC mesh & `--split` |
 | [Spring Boot & Servlet](docs/spring-and-servlet.md) | Zero-dep Thymeleaf/JSP `ViewHelper`, `jakarta.servlet` & `javax.servlet` |

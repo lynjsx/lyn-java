@@ -17,6 +17,17 @@
   "compareStr": "function compareStr(r,n){return r<n?-1:r>n?1:0}",
   "holdsOther": "function holdsOther(r){if(null===r||\"object\"!=typeof r&&\"function\"!=typeof r)return!1;if(Array.isArray(r))return r.some(holdsOther);if(!isPlainMap(r))return!0;for(const t of Object.keys(r))if(holdsOther(r[t]))return!0;return!1}",
   "javaEquals": "function javaEquals(r,e){if(void 0===r&&(r=null),void 0===e&&(e=null),\"number\"==typeof r&&\"number\"==typeof e)return Object.is(r,e);if(r===e)return!0;if(null===r||null===e||\"object\"!=typeof r||\"object\"!=typeof e)return!1;if(Array.isArray(r)||Array.isArray(e)){if(!Array.isArray(r)||!Array.isArray(e)||r.length!==e.length)return!1;for(let t=0;t<r.length;t++)if(!javaEquals(r[t],e[t]))return!1;return!0}if(!isPlainMap(r)||!isPlainMap(e))return!1;const t=Object.keys(r);if(t.length!==Object.keys(e).length)return!1;for(const n of t)if(!Object.prototype.hasOwnProperty.call(e,n)||!javaEquals(r[n],e[n]))return!1;return!0}",
+  "naturalCompare": "function naturalCompare(r,t){const o=\"number\"==typeof r,e=\"number\"==typeof t;return o&&e?compareDouble(r,t):o!==e?o?-1:1:compareStr(toStr(r),toStr(t))}",
+  "javaError": "function javaError(r,n){const a=new Error(null==n?\"\":toStr(n));return a.javaType=r,a.name=r,a}",
+  "excIs": "function excIs(e,t){const n={Exception:\"Throwable\",Error:\"Throwable\",RuntimeException:\"Exception\",IllegalArgumentException:\"RuntimeException\",IllegalStateException:\"RuntimeException\",NumberFormatException:\"IllegalArgumentException\",NullPointerException:\"RuntimeException\",ArithmeticException:\"RuntimeException\",ClassCastException:\"RuntimeException\",IndexOutOfBoundsException:\"RuntimeException\",ArrayIndexOutOfBoundsException:\"IndexOutOfBoundsException\",StringIndexOutOfBoundsException:\"IndexOutOfBoundsException\",NegativeArraySizeException:\"RuntimeException\",UnsupportedOperationException:\"RuntimeException\",NoSuchElementException:\"RuntimeException\",ConcurrentModificationException:\"RuntimeException\"};for(let i=e,o=0;i&&o<20;o++){if(i===t)return!0;if(\"Throwable\"===i)return!1;i=n[i]||(/Error$/.test(i)?\"Error\":\"RuntimeException\")}return!1}",
+  "charOf": "function charOf(r){return\"number\"==typeof r?String.fromCharCode(r):toStr(r)}",
+  "stringIndex": "function stringIndex(n,t,e){if(\"number\"!=typeof t||t<0||t>e)throw javaError(\"StringIndexOutOfBoundsException\",\"index \"+t+\", length \"+n.length);return t}",
+  "javaSplit": "function javaSplit(e,n,t){const i=t??0;if(\"\"===e)return[\"\"];const l=new RegExp(toStr(n),\"g\"),f=[];let r,o=0;for(;null!==(r=l.exec(e));){if(\"\"===r[0]){if(r.index>=e.length)break;if(0===r.index){l.lastIndex++;continue}}if(i>0&&f.length===i-1)break;f.push(e.slice(o,r.index)),o=r.index+r[0].length,\"\"===r[0]&&l.lastIndex++}if(f.push(e.slice(o)),0===i)for(;f.length&&\"\"===f[f.length-1];)f.pop();return f}",
+  "replaceLiteral": "function replaceLiteral(t,r,e){if(\"\"===r){let r=e;for(const i of t.split(\"\"))r+=i+e;return r}return t.split(r).join(e)}",
+  "javaReplacement": "function javaReplacement($){return toStr($).replace(/\\\\(.)|\\$(\\d+)|\\$/g,($,e,t)=>void 0!==e?\"$\"===e?\"$$\":e:void 0!==t?\"$\"+t:\"$$\")}",
+  "stringCall": "function stringCall(e,t,r){switch(t){case\"length\":return e.length;case\"isEmpty\":return 0===e.length;case\"contains\":return e.includes(toStr(r[0]));case\"indexOf\":return e.indexOf(charOf(r[0]),r[1]);case\"lastIndexOf\":return r.length>1?e.lastIndexOf(charOf(r[0]),r[1]):e.lastIndexOf(charOf(r[0]));case\"charAt\":if(\"number\"!=typeof r[0]||r[0]<0||r[0]>=e.length)throw javaError(\"StringIndexOutOfBoundsException\",\"index \"+r[0]+\", length \"+e.length);return e[r[0]];case\"substring\":{const t=stringIndex(e,r[0],e.length),n=r.length>1?stringIndex(e,r[1],e.length):e.length;if(n<t)throw javaError(\"StringIndexOutOfBoundsException\",\"begin \"+t+\", end \"+n+\", length \"+e.length);return e.substring(t,n)}case\"trim\":return javaTrim(e);case\"strip\":return e.trim();case\"isBlank\":return\"\"===e.trim();case\"replace\":return replaceLiteral(e,charOf(r[0]),charOf(r[1]));case\"replaceAll\":return e.replace(new RegExp(toStr(r[0]),\"g\"),javaReplacement(r[1]));case\"replaceFirst\":return e.replace(new RegExp(toStr(r[0])),javaReplacement(r[1]));case\"matches\":return new RegExp(\"^(?:\"+toStr(r[0])+\")$\").test(e);case\"split\":return javaSplit(e,r[0],r[1]);case\"toCharArray\":return e.split(\"\");case\"equalsIgnoreCase\":return null!==r[0]&&void 0!==r[0]&&e.toLowerCase()===toStr(r[0]).toLowerCase();case\"compareTo\":case\"compareToIgnoreCase\":{const n=\"compareTo\"===t?e:e.toLowerCase(),a=\"compareTo\"===t?toStr(r[0]):toStr(r[0]).toLowerCase(),c=Math.min(n.length,a.length);for(let e=0;e<c;e++)if(n.charCodeAt(e)!==a.charCodeAt(e))return n.charCodeAt(e)-a.charCodeAt(e);return n.length-a.length}case\"concat\":return e+toStr(r[0]);case\"toString\":return e;case\"hashCode\":{let t=0;for(let r=0;r<e.length;r++)t=Math.imul(31,t)+e.charCodeAt(r)|0;return t}default:return}}",
+  "listCall": "function listCall(e,t,r){const n=(t,r)=>{if(\"number\"!=typeof t||t<0||t>=r)throw javaError(\"IndexOutOfBoundsException\",\"Index \"+t+\" out of bounds for length \"+e.length);return t};switch(t){case\"contains\":return e.some(e=>javaEquals(e,r[0]));case\"indexOf\":return e.findIndex(e=>javaEquals(e,r[0]));case\"lastIndexOf\":for(let t=e.length-1;t>=0;t--)if(javaEquals(e[t],r[0]))return t;return-1;case\"add\":return r.length>1?void e.splice(n(r[0],e.length+1),0,r[1]):(e.push(r[0]),!0);case\"addAll\":return r.length>1?(e.splice(n(r[0],e.length+1),0,...r[1]||[]),!0):(e.push(...r[0]||[]),!0);case\"remove\":{if(\"number\"==typeof r[0])return e.splice(n(r[0],e.length),1)[0];const t=e.findIndex(e=>javaEquals(e,r[0]));return t>=0&&e.splice(t,1),t>=0}case\"removeIf\":{let t=!1;for(let n=e.length-1;n>=0;n--)r[0](e[n])&&(e.splice(n,1),t=!0);return t}case\"set\":{const t=e[n(r[0],e.length)];return e[r[0]]=r[1],t}case\"clear\":return void(e.length=0);case\"subList\":if(r[0]<0||r[1]>e.length||r[0]>r[1])throw javaError(\"IndexOutOfBoundsException\",\"fromIndex \"+r[0]+\", toIndex \"+r[1]+\", size \"+e.length);return e.slice(r[0],r[1]);case\"sort\":return void e.sort(r[0]?r[0]:naturalCompare);case\"forEach\":return void e.forEach(e=>r[0](e));case\"toString\":return javaString(e);default:return}}",
+  "mapCall": "function mapCall(e,t,a){const r=a.length?javaString(a[0]):\"\",n=Object.prototype.hasOwnProperty.call(e,r);switch(t){case\"containsKey\":return n;case\"containsValue\":return mapKeys(e).some(t=>javaEquals(e[t],a[0]));case\"getOrDefault\":return n?e[r]:a[1];case\"put\":{const t=n?e[r]:null;return putKey(e,r,a[1]),t}case\"putIfAbsent\":return n&&null!==e[r]&&void 0!==e[r]?e[r]:(putKey(e,r,a[1]),null);case\"putAll\":if(isPlainMap(a[0]))for(const t of mapKeys(a[0]))putKey(e,t,a[0][t]);return;case\"remove\":{const t=n?e[r]:null;return n&&(php.delKey?php.delKey(e,r):delete e[r]),t}case\"clear\":for(const t of mapKeys(e))php.delKey?php.delKey(e,t):delete e[t];return;case\"keySet\":return mapKeys(e).slice();case\"values\":return mapKeys(e).map(t=>e[t]);case\"entrySet\":return mapKeys(e).map(t=>({getKey:()=>t,getValue:()=>e[t],setValue:a=>{const r=e[t];return putKey(e,t,a),r}}));case\"forEach\":for(const t of mapKeys(e))a[0](t,e[t]);return;case\"toString\":return javaString(e);default:return}}",
   "lynPermissions": "function lynPermissions(){if(Array.isArray(global.__lyn_permissions))return global.__lyn_permissions;if(global.document&&\"function\"==typeof global.document.querySelector){const r=global.document.querySelector('meta[name=\"lyn-permissions\"]');if(r)try{const e=JSON.parse(r.getAttribute(\"content\")||\"[]\");if(Array.isArray(e))return e}catch(r){}}return[]}"
  },
  "functions": {
@@ -42,9 +53,22 @@
   "find": "find:(r,l)=>Array.isArray(r)?r.find((r,n)=>jv.truthy(l(r,n)))??null:null",
   "any": "any:(r,a)=>!!Array.isArray(r)&&r.some((r,y)=>jv.truthy(a(r,y)))",
   "count": "count:(r,t)=>Array.isArray(r)?t?r.filter((r,a)=>jv.truthy(t(r,a))).length:r.length:0",
-  "sort": "sort(r,t){if(!Array.isArray(r))return[];const o=r.slice();return t?o.sort(t):o.sort((r,t)=>compareStr(toStr(r),toStr(t)))}",
+  "sort": "sort(r,t){if(!Array.isArray(r))return[];const a=r.slice();return t?a.sort(t):a.sort(naturalCompare)}",
   "reverse": "reverse:r=>Array.isArray(r)?r.slice().reverse():Array.from(toStr(r)).reverse().join(\"\")",
-  "concat": "concat(r,a){const c=Array.isArray(r)?r:[];return Array.isArray(a)?c.concat(a):c.concat([a])}",
+  "concat": "concat:(a,r)=>(Array.isArray(a)?a:[]).concat([r])",
+  "exc": "exc:(r,a)=>javaError(r,a)",
+  "caught": "caught(a,e){const c=a&&a.javaType;return!c||e.some(a=>excIs(c,a))}",
+  "type": "type:e=>({[Symbol.hasInstance]:a=>{switch(e){case\"Object\":return null!=a;case\"String\":case\"CharSequence\":return\"string\"==typeof a;case\"Character\":return\"string\"==typeof a&&1===a.length;case\"Number\":case\"Double\":case\"Float\":return\"number\"==typeof a;case\"Integer\":case\"Long\":case\"Short\":case\"Byte\":return\"number\"==typeof a&&Number.isInteger(a);case\"Boolean\":return\"boolean\"==typeof a;case\"List\":case\"ArrayList\":case\"LinkedList\":case\"Collection\":case\"Iterable\":case\"Set\":case\"HashSet\":case\"LinkedHashSet\":case\"TreeSet\":return Array.isArray(a);case\"Map\":case\"HashMap\":case\"LinkedHashMap\":case\"TreeMap\":return isPlainMap(a);default:return a instanceof Error&&(a.javaType?excIs(a.javaType,e):\"Throwable\"===e||\"Exception\"===e||\"RuntimeException\"===e)}}})",
+  "cast": "cast(t,e){if(\"char\"===e)return\"string\"==typeof t?t:String.fromCharCode(65535&toIntValue(toNum(t)));const r=\"string\"==typeof t&&1===t.length?t.charCodeAt(0):\"number\"==typeof t?t:toNum(t);switch(e){case\"int\":return toIntValue(r);case\"long\":return Number.isNaN(r)?0:Math.max(-0x8000000000000000,Math.min(0x8000000000000000,Math.trunc(r)))||0;case\"short\":return toIntValue(r)<<16>>16;case\"byte\":return toIntValue(r)<<24>>24;default:return r}}",
+  "call": "call(r,e,...t){if(null==r)throw javaError(\"NullPointerException\",'Cannot invoke \"'+e+'()\" because the value is null');let l;if(\"string\"==typeof r)l=stringCall(r,e,t);else if(Array.isArray(r))l=listCall(r,e,t);else if(isPlainMap(r))l=mapCall(r,e,t);else if(\"number\"==typeof r){if(\"intValue\"===e)return toIntValue(r);if(\"longValue\"===e)return Math.trunc(r)||0;if(\"doubleValue\"===e||\"floatValue\"===e)return r;if(\"toString\"===e)return numStr(r);if(\"compareTo\"===e)return compareDouble(r,toNum(t[0]))}else if(\"boolean\"==typeof r){if(\"booleanValue\"===e)return r;if(\"toString\"===e)return String(r);if(\"compareTo\"===e)return r===t[0]?0:r?1:-1}if(void 0!==l||\"string\"!=typeof r&&(Array.isArray(r)||isPlainMap(r))&&[\"add\",\"clear\",\"sort\",\"forEach\",\"putAll\"].includes(e))return void 0===l?null:l;const n=r[e];if(\"function\"!=typeof n)throw new TypeError(e+\"() is not a method of \"+javaString(r));return n.apply(r,t)}",
+  "parseInt": "parseInt(r,t,n){if(\"number\"==typeof r)return r;if(null==r)throw javaError(\"NumberFormatException\",\"Cannot parse null string: null\");const o=toStr(r),e=t??10,a=\"0123456789abcdefghijklmnopqrstuvwxyz\".slice(0,e),i=o.replace(/^[+-]/,\"\"),s=()=>javaError(\"NumberFormatException\",'For input string: \"'+o+'\"'+(10===e?\"\":\" under radix \"+e));if(\"\"===i||[...i.toLowerCase()].some(r=>!a.includes(r)))throw s();const u=parseInt(o,e),l={int:2147483648,long:0x8000000000000000,short:32768,byte:128}[n||\"int\"];if(u>=l||u<-l)throw s();return u}",
+  "parseDouble": "parseDouble(r){if(\"number\"==typeof r)return r;if(null==r)throw javaError(\"NullPointerException\",\"Cannot parse null\");const t=parseDouble(r);if(null===t)throw javaError(\"NumberFormatException\",\"\"===toStr(r).trim()?\"empty String\":'For input string: \"'+toStr(r)+'\"');return t}",
+  "compare": "compare:(o,e)=>\"boolean\"==typeof o&&\"boolean\"==typeof e?o===e?0:o?1:-1:\"string\"==typeof o&&\"string\"==typeof e?o.charCodeAt(0)-e.charCodeAt(0):compareDouble(toNum(o),toNum(e))",
+  "character": "character(e,t){const s=charOf(t);switch(e){case\"isDigit\":return/^\\p{Nd}$/u.test(s);case\"isLetter\":return/^\\p{L}$/u.test(s);case\"isLetterOrDigit\":return/^[\\p{L}\\p{Nd}]$/u.test(s);case\"isAlphabetic\":return/^\\p{Alphabetic}$/u.test(s);case\"isWhitespace\":return/^[\\t\\n\\u000B\\f\\r\\u001C-\\u001F]$/.test(s)||/^[\\p{Zs}\\u2028\\u2029]$/u.test(s)&&!/^[\\u00A0\\u2007\\u202F]$/.test(s);case\"isSpaceChar\":return/^[\\p{Zs}\\u2028\\u2029]$/u.test(s);case\"isUpperCase\":return/^\\p{Lu}$/u.test(s);case\"isLowerCase\":return/^\\p{Ll}$/u.test(s);case\"toUpperCase\":case\"toLowerCase\":{const r=\"toUpperCase\"===e?s.toUpperCase():s.toLowerCase(),u=1===r.length?r:s;return\"number\"==typeof t?u.charCodeAt(0):u}default:return!1}}",
+  "round": "round(r){const o=Math.round(toNum(r));return Number.isNaN(o)?0:o||0}",
+  "floorDiv": "floorDiv(r,o){if(0===o)throw javaError(\"ArithmeticException\",\"/ by zero\");return Math.floor(r/o)}",
+  "floorMod": "floorMod(r,o){if(0===o)throw javaError(\"ArithmeticException\",\"/ by zero\");return(r%o+o)%o}",
+  "newArray": "newArray(r,a){if(r<0)throw javaError(\"NegativeArraySizeException\",String(r));return new Array(toIntValue(toNum(r))).fill(a)}",
   "keys": "keys:a=>isPlainMap(a)?mapKeys(a):[]",
   "values": "values:a=>isPlainMap(a)?mapKeys(a).map(p=>a[p]):[]",
   "key": "key:a=>javaString(a)",
@@ -87,7 +111,7 @@
   "javaTrim": [],
   "parseDouble": [
    "toStr",
-   "javaTrim"
+   "javaError"
   ],
   "toNum": [
    "parseDouble"
@@ -100,6 +124,51 @@
   ],
   "javaEquals": [
    "isPlainMap"
+  ],
+  "naturalCompare": [
+   "toStr",
+   "compareDouble",
+   "compareStr"
+  ],
+  "javaError": [
+   "toStr"
+  ],
+  "excIs": [],
+  "charOf": [
+   "toStr"
+  ],
+  "stringIndex": [
+   "javaError"
+  ],
+  "javaSplit": [
+   "toStr"
+  ],
+  "replaceLiteral": [],
+  "javaReplacement": [
+   "toStr"
+  ],
+  "stringCall": [
+   "toStr",
+   "javaTrim",
+   "javaError",
+   "charOf",
+   "stringIndex",
+   "javaSplit",
+   "replaceLiteral",
+   "javaReplacement"
+  ],
+  "listCall": [
+   "javaString",
+   "javaEquals",
+   "naturalCompare",
+   "javaError"
+  ],
+  "mapCall": [
+   "isPlainMap",
+   "mapKeys",
+   "putKey",
+   "javaString",
+   "javaEquals"
   ],
   "lynPermissions": [],
   "truthy": [],
@@ -171,13 +240,63 @@
    "truthy"
   ],
   "sort": [
-   "toStr",
-   "compareStr"
+   "naturalCompare"
   ],
   "reverse": [
    "toStr"
   ],
   "concat": [],
+  "exc": [
+   "javaError"
+  ],
+  "caught": [
+   "excIs"
+  ],
+  "type": [
+   "isPlainMap",
+   "excIs"
+  ],
+  "cast": [
+   "toNum",
+   "toIntValue"
+  ],
+  "call": [
+   "isPlainMap",
+   "numStr",
+   "javaString",
+   "toNum",
+   "toIntValue",
+   "compareDouble",
+   "javaError",
+   "stringCall",
+   "listCall",
+   "mapCall"
+  ],
+  "parseInt": [
+   "toStr",
+   "javaError"
+  ],
+  "compare": [
+   "toNum",
+   "compareDouble"
+  ],
+  "character": [
+   "charOf"
+  ],
+  "round": [
+   "toNum"
+  ],
+  "floorDiv": [
+   "javaError"
+  ],
+  "floorMod": [
+   "javaError"
+  ],
+  "newArray": [
+   "toNum",
+   "toIntValue",
+   "javaError"
+  ],
   "keys": [
    "isPlainMap",
    "mapKeys"

@@ -1,0 +1,13 @@
+// NaN and Infinity passed as props between components (DC-14)
+public LynNode Show(Object v) {
+    return (<span class="v">{str(v)}</span>);
+}
+
+public LynNode ShowD(double v) {
+    return (<span class="d">{str(v)}</span>);
+}
+
+public LynNode NanPage() {
+    List<Object> scores = listOf(1.5, Double.NaN);
+    return (<main><Show v={Double.NaN} /><ShowD v={Double.POSITIVE_INFINITY} />{map(scores, x -> (<Show v={x} />))}</main>);
+}

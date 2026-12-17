@@ -14,6 +14,26 @@ Lyn Java supports both **file-based routing** under `ui/pages/` and **explicit `
 
 Route priority is deterministic: static segments match before `:param` segments, which match before `*catchall` segments.
 
+## Query String and Request
+
+Component parameters come from the path only. Read the query string with `Page.query("name")` (the last value when a
+key repeats; `null` when it's missing) and the path with `Page.path()`. A parameter of type `LynRequest` gets the
+request itself, for headers and cookies; `Page.request()` returns the same object from anywhere in the render:
+
+```java
+// ui/pages/products.lynj, served at /products?q=desk&page=2
+public LynNode Products(LynRequest req) {
+    String q = trim(Page.query("q"));                    // "desk" ("" when there is no ?q=)
+    int page = Math.max(1, toInt(Page.query("page")));   // 2 (a missing or bad value gives 1)
+    String theme = str(req.header("cookie"));            // the Cookie header as sent
+    return (<p>{q} page {page}</p>);
+}
+```
+
+So a filter that a handler puts in the URL with `navigate("/?priority=high", mapOf("shallow", true))` comes back on
+reload through `Page.query("priority")`. `Page.query` and `Page.request` run on the server; browser code has
+`Page.path()` only, so keep what a handler needs from the query in state (`String priority = state(str(Page.query("priority")));`).
+
 ## Nested Layouts (`layout.lynj`)
 
 Place a `layout.lynj` file in `ui/pages/` (or any subdirectory like `ui/pages/admin/layout.lynj`). Every page inside that directory tree is wrapped automatically via `{children}`:

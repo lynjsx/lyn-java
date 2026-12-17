@@ -224,6 +224,7 @@ public final class JavaEmitter {
         Pattern pVar = Pattern.compile("\\A((?:var|[A-Za-z_][A-Za-z0-9_.<>?,\\[\\]\\s]*?))\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+)\\z", Pattern.DOTALL);
 
         StringBuilder bodyBuf = sb; // statements go straight into sb so each can be mapped to its source line
+        Map<String, String> plainLocals = new LinkedHashMap<>(); // name -> initializer, of the body's other locals
         for (int i = 0; i < comp.stmts.size(); i++) {
             String s = comp.stmts.get(i).trim();
             if (s.isEmpty()) continue;
@@ -236,6 +237,9 @@ public final class JavaEmitter {
                 String compiledRet = replaceJsx(retExpr, plan, reactive, interactive, true);
                 if (interactive) {
                     emitStatePopulators(bodyBuf, comp);
+                    for (String local : browserLocals(plan, plainLocals)) {
+                        bodyBuf.append("        __lynState.put(").append(LynJson.quote(local)).append(", ").append(local).append(");\n");
+                    }
                     bodyBuf.append("        String __html = _renderChild(").append(compiledRet).append(");\n");
                     if (!plan.rootTagged) {
                         bodyBuf.append("        __html = \"<div data-pe-id=\\\"\" + __lynId + \"\\\" data-pe-comp=\\\"").append(comp.name).append("\\\">\" + __html + \"</div>\";\n");
@@ -264,14 +268,14 @@ public final class JavaEmitter {
                 String vn = vm.group(2).trim();
                 String rhs = vm.group(3).trim();
 
-                if (rhs.startsWith("state") && rhs.matches("\\Astate\\s*\\(.*\\)\\z")) {
+                if (Analyzer.isWholeCall(rhs, "state")) {
                     String init = replaceStaticJsx(Analyzer.extractCallArgs(rhs));
                     if (init.isEmpty()) init = "null";
                     String resolvedType = declType.equals("var") ? inferJava8Type(init) : declType;
                     bodyBuf.append("        ").append(resolvedType).append(' ').append(vn).append(" = (").append(init).append(");\n");
                     continue;
                 }
-                if (rhs.startsWith("context") && rhs.matches("\\Acontext\\s*\\(.*\\)\\z")) {
+                if (Analyzer.isWholeCall(rhs, "context")) {
                     List<String> args = Analyzer.splitArgs(Analyzer.extractCallArgs(rhs));
                     String k = args.get(0);
                     String def = args.size() > 1 ? args.get(1) : "null";
@@ -280,7 +284,7 @@ public final class JavaEmitter {
                            .append(" = _contextGet(").append(k).append(", ").append(def).append(");\n");
                     continue;
                 }
-                if (rhs.startsWith("live") && rhs.matches("\\Alive\\s*\\(.*\\)\\z")) {
+                if (Analyzer.isWholeCall(rhs, "live")) {
                     List<String> args = Analyzer.splitArgs(Analyzer.extractCallArgs(rhs));
                     String chCode = args.size() >= 2 ? args.get(0) : null;
                     String initCode = args.size() >= 2 ? args.get(1) : args.get(0);
@@ -296,10 +300,11 @@ public final class JavaEmitter {
                     }
                     continue;
                 }
-                if (rhs.startsWith("call") && rhs.matches("\\Acall\\s*\\(.*\\)\\z")) {
+                if (Analyzer.isWholeCall(rhs, "call")) {
                     bodyBuf.append("        LynCall ").append(vn).append(" = new LynCall();\n");
                     continue;
                 }
+                if (!plan.derivedVars.containsKey(vn)) plainLocals.put(vn, rhs);
                 if (declType.equals("var")) {
                     String resolvedType = inferJava8Type(rhs);
                     String compiledRhs = replaceStaticJsx(rhs);
@@ -316,6 +321,66 @@ public final class JavaEmitter {
 
         mark(sb, comp.line, false);
         sb.append("    }\n");
+    }
+
+    /**
+     * The component's plain locals (not state, not derived from it) that its browser code reads: the browser gets the
+     * value the server computed, in the island's state (a local holding JSX is computed in the browser instead).
+     * Without this, `List<String> ids = loadIds();` read in a handler or a reactive block is a ReferenceError there.
+     */
+    private List<String> browserLocals(BindingPlan plan, Map<String, String> plainLocals) {
+        List<String> code = new ArrayList<>();
+        for (EventBind ev : plan.events) code.add(ev.code());
+        for (TextBind tx : plan.texts) code.add(tx.code());
+        for (AttrBind at : plan.attrs) code.add(at.code());
+        for (BlockBind bl : plan.blocks) code.add(bl.code());
+        code.addAll(plan.derivedVars.values());
+        for (PageBinding pb : plan.comp.pageBindings) code.add(pb.exprCode());
+        for (CallSpec cs : plan.comp.callSpecs) {
+            code.add(cs.targetCode());
+            code.addAll(cs.options().values());
+        }
+        // Handlers and blocks can hold JSX, whose own expressions read locals too
+        List<String> expanded = new ArrayList<>();
+        for (String c : code) expandJsxCode(c, expanded, 0);
+
+        List<String> out = new ArrayList<>();
+        for (Map.Entry<String, String> e : plainLocals.entrySet()) {
+            String name = e.getKey();
+            if (plan.stateVars.contains(name) || plan.propVars.contains(name) || plan.callVars.containsKey(name)) continue;
+            Set<String> one = Collections.singleton(name);
+            boolean read = false;
+            for (String c : expanded) if (Analyzer.readsAny(c, one)) { read = true; break; }
+            if (!read) continue;
+            if (JSX_REF.matcher(e.getValue()).find()) {
+                plan.derivedVars.put(name, e.getValue());
+            } else {
+                plan.stateVars.add(name);
+                out.add(name);
+            }
+        }
+        return out;
+    }
+
+    private void expandJsxCode(String code, List<String> out, int depth) {
+        out.add(code);
+        if (depth > 50) return;
+        Matcher m = JSX_REF.matcher(code);
+        while (m.find()) collectJsxCode(jsx.get(Integer.parseInt(m.group(1))), out, depth + 1);
+    }
+
+    private void collectJsxCode(JsxNode node, List<String> out, int depth) {
+        if (node instanceof Element) {
+            for (Attr a : ((Element) node).attrs()) if (a.kind().equals("expr")) expandJsxCode(a.value(), out, depth);
+            for (JsxNode c : ((Element) node).children()) collectJsxCode(c, out, depth);
+        } else if (node instanceof Component) {
+            for (Attr a : ((Component) node).attrs()) if (a.kind().equals("expr")) expandJsxCode(a.value(), out, depth);
+            for (JsxNode c : ((Component) node).children()) collectJsxCode(c, out, depth);
+        } else if (node instanceof Fragment) {
+            for (JsxNode c : ((Fragment) node).children()) collectJsxCode(c, out, depth);
+        } else if (node instanceof Expr) {
+            expandJsxCode(((Expr) node).code(), out, depth);
+        }
     }
 
     /** Infers a valid Java 8 type when a .lynj author uses `var` shorthand. */
@@ -438,7 +503,7 @@ public final class JavaEmitter {
             Fragment fr = (Fragment) node;
             List<String> parts = new ArrayList<>();
             for (JsxNode c : fr.children()) parts.add(emitStaticJsx(c));
-            return parts.isEmpty() ? "rawHtml(\"\")" : ("rawHtml(" + String.join(" + ", parts) + ")");
+            return parts.isEmpty() ? "rawHtml(\"\")" : ("rawHtml(\"\" + " + String.join(" + ", parts) + ")");
         }
         if (node instanceof Element) {
             Element el = (Element) node;
@@ -446,11 +511,16 @@ public final class JavaEmitter {
             List<String> parts = new ArrayList<>();
             parts.add(LynJson.quote("<" + el.tag()));
             String htmlAttr = null;
+            String textareaValue = null;
             for (Attr a : el.attrs()) {
                 if (a.name().matches("on[A-Z].*")) continue;
                 if (a.name().equals("permission")) {
                     if (a.kind().equals("string")) permExpr = LynJson.quote(a.value());
                     else if (a.kind().equals("expr")) permExpr = replaceStaticJsx(a.value());
+                    continue;
+                }
+                if (isTextareaValue(el, a)) {
+                    textareaValue = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
                     continue;
                 }
                 if (a.name().equals("html")) {
@@ -468,7 +538,9 @@ public final class JavaEmitter {
             }
             parts.add(LynJson.quote(">"));
             if (!VOID_TAGS.contains(el.tag().toLowerCase(Locale.ROOT))) {
-                if (htmlAttr != null) {
+                if (textareaValue != null) {
+                    parts.add("_textareaValue(" + textareaValue + ")");
+                } else if (htmlAttr != null) {
                     parts.add("str(" + htmlAttr + ")");
                 } else {
                     for (JsxNode c : el.children()) parts.add(emitStaticJsx(c));
@@ -492,7 +564,7 @@ public final class JavaEmitter {
             Fragment fr = (Fragment) node;
             List<String> parts = new ArrayList<>();
             for (JsxNode c : fr.children()) parts.add(emitInteractiveJsx(c, plan, reactive, false));
-            return parts.isEmpty() ? "rawHtml(\"\")" : ("rawHtml(" + String.join(" + ", parts) + ")");
+            return parts.isEmpty() ? "rawHtml(\"\")" : ("rawHtml(\"\" + " + String.join(" + ", parts) + ")");
         }
         if (node instanceof Expr) {
             String code = rawChildren(((Expr) node).code());
@@ -551,9 +623,14 @@ public final class JavaEmitter {
             }
 
             String htmlAttr = null;
+            String textareaValue = null;
             for (Attr a : el.attrs()) {
                 if (a.name().equals("permission")) continue;
                 if (a.name().matches("on[A-Z].*")) continue;
+                if (isTextareaValue(el, a)) {
+                    textareaValue = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
+                    continue;
+                }
                 if (a.name().equals("html")) {
                     htmlAttr = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
                     parts.add(HTML_MARK);
@@ -569,7 +646,9 @@ public final class JavaEmitter {
             }
             parts.add(LynJson.quote(">"));
             if (!VOID_TAGS.contains(el.tag().toLowerCase(Locale.ROOT))) {
-                if (htmlAttr != null) {
+                if (textareaValue != null) {
+                    parts.add("_textareaValue(" + textareaValue + ")");
+                } else if (htmlAttr != null) {
                     parts.add("str(" + htmlAttr + ")");
                 } else {
                     for (JsxNode c : el.children()) parts.add(emitInteractiveJsx(c, plan, reactive, false));
@@ -605,7 +684,8 @@ public final class JavaEmitter {
             for (JsxNode c : cp.children()) {
                 kids.add(interactive ? emitInteractiveJsx(c, plan, reactive, false) : emitStaticJsx(c));
             }
-            kv.add("\"children\", rawHtml(" + String.join(" + ", kids) + ")");
+            // "" + first: the parts are LynNodes and Strings, which only + of a String joins
+            kv.add("\"children\", rawHtml(\"\" + " + String.join(" + ", kids) + ")");
         }
         String rendered = "renderComponent(" + LynJson.quote(cp.name()) + ", _mapOf(" + String.join(", ", kv) + "))";
         return permExpr != null ? ("(isAllowed(str(" + permExpr + ")) ? " + rendered + " : rawHtml(\"\"))") : rendered;
@@ -669,6 +749,12 @@ public final class JavaEmitter {
         Matcher m = Pattern.compile("\\A([a-z_][A-Za-z0-9_]*)\\s*\\((.*)\\)\\z", Pattern.DOTALL).matcher(t);
         if (m.matches()) return new String[] { m.group(1), m.group(2).trim() };
         return new String[] { null, null };
+    }
+
+    /** A textarea shows its content, not a value attribute: <textarea value={x}> renders x between its tags. */
+    private static boolean isTextareaValue(Element el, Attr a) {
+        return el.tag().equalsIgnoreCase("textarea") && (a.name().equals("value") || a.name().equals("defaultValue"))
+            && !a.kind().equals("bool");
     }
 
     private static String mapAttrName(String name) {

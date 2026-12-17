@@ -1,6 +1,11 @@
 # Realtime Live Hub (`live()` & `LiveHub`)
 
-Keep every connected browser automatically synchronized with server state changes using `live()` — backed by Server-Sent Events (SSE) with automatic ETag `304 Not Modified` polling fallback.
+Keep every connected browser automatically synchronized with server state changes using `live()`. The browser polls
+`/_lyn/live` with `fetch`: one request per page for all its channels (`?channels=...&since=<cursor>`), answered with
+`304 Not Modified` (ETag) when nothing changed. It polls every 1.5 s while events arrive and backs off to 3, 5 and then
+10 s when idle (with some jitter), so an update reaches an idle tab within about 10 s and an active one within 1.5 s.
+Tabs of the same page share one poll. The same endpoint also streams Server-Sent Events (`stream=1`, below) for other
+clients; the browser runtime switches to an event stream only when an external push hub is configured.
 
 ## Subscribing in a `.lynj` Component
 
@@ -65,6 +70,6 @@ A request must name its channels: `GET /_lyn/live` without `channels` returns no
 
 ## Protocol Details (`/_lyn/live`)
 
-- **SSE**: `GET /_lyn/live?channels=tasks&cursor=0&stream=1` (or `Accept: text/event-stream`) returns `event: batch` frames.
-- **ETag Polling**: `GET /_lyn/live?channels=tasks&cursor=5` returns an `ETag` header; repeat requests sending `If-None-Match` receive `304 Not Modified` with zero body bytes when no new events occurred.
+- **SSE** (for your own clients; the browser runtime polls): `GET /_lyn/live?channels=tasks&cursor=0&stream=1` (or `Accept: text/event-stream`) returns `event: batch` frames.
+- **ETag Polling** (what the browser does): `GET /_lyn/live?channels=tasks&since=5` (`cursor=` works too) returns an `ETag` header; repeat requests sending `If-None-Match` receive `304 Not Modified` with zero body bytes when no new events occurred.
 - **Live Inspector**: Test and broadcast events interactively in **Lyn Studio** (`/_lyn/studio` → **Live Hub** tab).

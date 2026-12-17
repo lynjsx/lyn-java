@@ -149,7 +149,19 @@ public final class BrowserRuntime {
 
     public static String runtimeTags(List<String> modules, List<String> usedJv, String compJs,
                                      String assetBase, boolean dev, boolean spa, boolean hasIslands, String stateHtml) {
-        if (!hasIslands && !spa && !dev && (compJs == null || compJs.isEmpty())) {
+        return runtimeTags(modules, usedJv, compJs == null || compJs.isEmpty()
+            ? Collections.<String>emptyList() : Collections.singletonList(compJs), assetBase, dev, spa, hasIslands, stateHtml);
+    }
+
+    /**
+     * Like the String form, with each component's code in a script of its own: code one component got wrong
+     * (a SyntaxError, say) then stops that component only, and the other islands on the page still work.
+     */
+    public static String runtimeTags(List<String> modules, List<String> usedJv, List<String> compScripts,
+                                     String assetBase, boolean dev, boolean spa, boolean hasIslands, String stateHtml) {
+        boolean anyComp = false;
+        for (String c : compScripts) if (c != null && !c.isEmpty()) anyComp = true;
+        if (!hasIslands && !spa && !dev && !anyComp) {
             return "";
         }
         String base = assetBase != null ? assetBase : "/_lyn/assets";
@@ -172,10 +184,12 @@ public final class BrowserRuntime {
         }
 
         String jvBundle = emitJavaHelpers(usedJv);
-        String inline = jvBundle + (compJs != null ? compJs : "");
-        if (!inline.isEmpty()) {
-            inline = escapeInlineScript(inline);
-            sb.append("<script data-lyn-components>\n").append(inline).append("\n</script>\n");
+        if (!jvBundle.isEmpty()) {
+            sb.append("<script data-lyn-components>\n").append(escapeInlineScript(jvBundle)).append("\n</script>\n");
+        }
+        for (String c : compScripts) {
+            if (c == null || c.isEmpty()) continue;
+            sb.append("<script data-lyn-components>\n").append(escapeInlineScript(c)).append("\n</script>\n");
         }
         if (stateHtml != null && !stateHtml.isEmpty()) sb.append(stateHtml);
         return sb.toString();

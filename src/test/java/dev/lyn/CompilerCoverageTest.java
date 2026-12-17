@@ -278,7 +278,8 @@ public final class CompilerCoverageTest {
         ok(js.contains("__pe.jv.size(") && js.contains("__pe.jv.isEmpty(") && js.contains("__pe.jv.get(") && js.contains("__pe.jv.eq("), "collection/equals methods emitted");
         ok(js.contains("__pe.frag("), "Fragment vnode emitted");
         ok(js.contains("__pe.comp(\"Widget\""), "Component vnode with children & attrs emitted");
-        ok(js.contains("customFn("), "custom function call emitted");
+        // A function this file doesn't define is another file's server function (compiled alone, the file can't tell)
+        ok(js.contains("await __lyn.callServer(\"customFn\", ["), "custom function call emitted as a server call");
 
         // HandlerOut.isAsync() & inline __lyn_jsx__(0) inside transpileTokens (non-standalone)
         List<JsxNode> nodes = Java8.<JsxNode>listOf(new Text("hello"));

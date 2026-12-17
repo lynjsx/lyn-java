@@ -33,9 +33,34 @@ public LynResponse createTaskEndpoint(LynRequest req) {
 ### Parameter Injection Rules
 
 `LynApp` automatically binds method parameters in order of priority:
-1. `LynRequest req` (or parameter named `req`/`request`) receives the full request object.
+1. `LynRequest req` (or parameter named `req`/`request`) receives the full request object, over HTTP and over RPC alike (an RPC call's arguments fill the other parameters).
 2. Named path parameters (`:id`, `*slug`) from `@Route`, coerced automatically to `String`, `int`, `long`, `double`, or `boolean`.
 3. Query parameters, JSON body fields, or form fields matching the parameter name.
+
+A key that repeats in the query string or a URL-encoded form (`?tag=a&tag=b`, or `?tag[]=a&tag[]=b`) fills a `List` or
+`Set` parameter with every value, in order; a single value gives a one-element list. A scalar parameter (`String`,
+`int`, ...) gets the last value, and so does `req.query("tag")`; `req.queryValues("tag")` and `req.paramValues("tag")`
+return them all:
+
+```java
+@Route("/api/search")
+public Map<String, Object> search(List<Object> tag, String sort) {   // /api/search?tag=a&tag=b&sort=new
+    return mapOf("tags", tag, "sort", sort);                         // {"tags": ["a", "b"], "sort": "new"}
+}
+```
+
+### JSON Bodies
+
+A request with a JSON `Content-Type` must carry valid JSON: a body that doesn't parse, or nests more than 256 arrays and
+objects deep, is refused with `400 {"ok": false, "error": "Invalid JSON body"}` before the endpoint runs, as RPC calls
+are. `req.json()` returns the parsed value (`null` for an empty body) and `req.jsonMap()` the object (empty for an empty
+body); `jsonMap()` of JSON that is not an object (`[1, 2]`) is a `400` too. The size limit is `max_json_bytes`
+(`413` beyond it).
+
+Integers keep their exact value: up to `long`'s range they are `Integer` or `Long`, beyond it `BigInteger`, which only a
+`BigInteger`, `BigDecimal`, `Number`, `Object` or `String` parameter accepts (a `long` parameter answers `400` naming the
+parameter and its range). `1e309` and other numbers too large for a `double` are refused as not finite. JSON has no
+`NaN` or `Infinity`: a result holding them is written with `null` in their place.
 
 Conversion is strict, for endpoints and RPC alike:
 - integers must be whole and fit the type (`4294967297` is not silently turned into `1` for an `int`);
@@ -44,7 +69,7 @@ Conversion is strict, for endpoints and RPC alike:
 - a `char` needs exactly one character;
 - maps and lists only bind to `Map`/`List` parameters.
 
-A value that doesn't fit gets `400` with a message naming the parameter, and so does an RPC call with more arguments than the function declares. Unexpected server errors return `500` with `"error": "Internal server error"` and a `"ref"` that matches the stack trace Lyn writes to stderr.
+A value that doesn't fit gets `400` with a message naming the parameter, and so does an RPC call with more arguments than the function declares. An RPC call's `args` is a list (by position) or an object (by parameter name, `{"fn": "rename", "args": {"id": "t4", "name": "Ada"}}`); anything else is a `400`. A parameter the call leaves out gets its default: `null` for objects, `0`, `false` or `'\0'` for primitives. Check for missing values yourself, or with `validate(...)`, when they matter. Unexpected server errors return `500` with `"error": "Internal server error"` and a `"ref"` that matches the stack trace Lyn writes to stderr.
 
 ## Validation (`validate()`)
 
@@ -69,7 +94,7 @@ validate(
 );
 ```
 
-Supported rules: `required`, `nullable`, `string`, `email`, `int` (or `integer`), `numeric`, `min:N`, `max:N`, `in:a,b,c`. With `int`/`integer`/`numeric` (or a numeric value), `min`/`max` compare the number; otherwise they compare the length. An unknown rule (a typo such as `requird`) throws `IllegalArgumentException` instead of passing silently. `email` accepts at most 254 characters.
+Supported rules: `required`, `nullable`, `string`, `email`, `int` (or `integer`), `numeric`, `min:N`, `max:N`, `in:a,b,c`. With `int`/`integer`/`numeric` (or a numeric value), `min`/`max` compare the number; otherwise they compare the length, counted as Java counts `String.length()`: in UTF-16 code units, so an emoji outside the Basic Multilingual Plane counts 2 and `"👩‍💻"` (three code points joined) counts 5. An unknown rule (a typo such as `requird`) throws `IllegalArgumentException` instead of passing silently. `email` accepts at most 254 characters.
 
 Numbers sent as text are refused with `400` when they are longer than 1,000 characters or have an exponent beyond ±1,000, and a form may have up to 10,000 fields.
 
@@ -98,6 +123,21 @@ private Map<String, Object> chargeCard(String userId, int cents) { /* server-onl
 public Map<String, Object> checkout(String cartId) { return chargeCard(currentUserId(), total(cartId)); }
 ```
 
+## Redirects
+
+`LynResponse.redirect(url, status)` sends the browser wherever `url` says, another site included. For a destination the
+visitor supplied (a `?next=` after sign-in), use `LynResponse.redirectLocal(next, 303)`: it follows paths on your site
+only and sends `/` (or the fallback you pass, `redirectLocal(next, "/home", 303)`) for anything else, so it can't be
+an open redirect:
+
+```java
+@Route(value = "/api/login", methods = {"POST"})
+public LynResponse login(String email, String password, String next) {
+    // ... check the password, start the session ...
+    return LynResponse.redirectLocal(next, 303);     // "/dashboard" yes; "https://evil.example", "//evil.example" no
+}
+```
+
 ## Multipart File Uploads
 
 ```java
@@ -113,6 +153,17 @@ public Map<String, Object> upload(LynRequest req) {
     return mapOf("ok", true, "filename", file.filename, "size", file.bytes.length, "key", key);
 }
 ```
+
+`file.validate(maxBytes, types...)` refuses a file with `422` in the shape of `validate(...)`, except that each field
+maps to a list of messages, as Lyn's other ports send upload errors:
+
+```json
+{"ok": false, "error": "Invalid upload: file content is text/html, which is not allowed",
+ "errors": {"file": ["The file content is text/html, which is not allowed."]}, "data": {"errors": {"file": ["..."]}}}
+```
+
+In a browser handler, `fieldErrors(err)` gives the first message of each list, so `get(fieldErrors(err), "file")` is a
+string in both cases.
 
 ## Single & Batch Server RPCs
 

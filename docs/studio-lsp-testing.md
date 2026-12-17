@@ -68,7 +68,7 @@ Point VS Code, Neovim, Helix, IntelliJ LSP4IJ, or Emacs `eglot` at `./bin/lynj l
 - **How exact it is.**
   - Function bodies map line for line, as do statements in a component that are copied as written, multi-line ones included.
   - Generated statements (`state(...)`, `live(...)`, `context(...)`) map to the line they were declared on.
-  - An error inside a component's JSX (`return (<div>{x.name()}</div>)`) maps to the `return` statement's first line, because all of the JSX becomes one generated expression.
+  - A Java error inside a component's JSX (`return (<div>{x.name()}</div>)`) maps to the `return` statement's first line, because all of the JSX becomes one generated expression. Lyn's own checks of the JSX (an `onclick={...}` or `srcdoc={...}` expression, an expression inside `<script>`) are reported at their own line and column, and code in event handlers the browser can't run at its own line.
   - Columns of javac errors are reported as `1`.
 - Call `LynSourceMap.apply(throwable)` yourself to rewrite an exception you catch and log elsewhere.
 - **Variable names.** Generated classes are compiled with `javac -g`, so local variables keep their `.lynj` names. On JDK 14+, a `NullPointerException` says `because "label" is null` instead of `"<local3>"`, and a debugger shows real names in its variables view. (A debugger steps through the generated `F_*.java` source, not the `.lynj` file; run `lynj cache` to write those sources to `.lyn-cache/`.)

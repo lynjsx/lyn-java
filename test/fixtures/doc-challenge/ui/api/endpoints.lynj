@@ -1,0 +1,36 @@
+// Server functions and endpoints for the doc-challenge fixes (DocChallengeTest)
+public int addOnServer(int a, int b) {
+    return a + b;
+}
+
+@Route(value = "/api/json", methods = {"POST"})
+public Map<String, Object> jsonEndpoint(LynRequest req) {
+    return mapOf("keys", keys(req.jsonMap()), "path", req.path);
+}
+
+@Route(value = "/api/text", methods = {"POST"})
+public Map<String, Object> textEndpoint(String text) {
+    return mapOf("len", text == null ? -1 : text.length());
+}
+
+@Route(value = "/api/qs", methods = {"GET", "POST"})
+public Map<String, Object> qs(List<Object> tag, Set<Object> uniq, String single) {
+    return mapOf("tag", tag, "uniq", uniq, "single", single);
+}
+
+public Map<String, Object> whoCalls(LynRequest req, String label) {
+    return mapOf("path", req == null ? null : req.path, "label", label);
+}
+
+public String describe(Object a) {
+    return a == null ? "null" : a.getClass().getSimpleName() + ":" + a;
+}
+
+public long asLong(long v) {
+    return v;
+}
+
+@Route(value = "/api/login", methods = {"POST"})
+public LynResponse login(String next) {
+    return LynResponse.redirectLocal(next, 303);
+}

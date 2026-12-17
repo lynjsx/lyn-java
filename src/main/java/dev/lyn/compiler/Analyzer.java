@@ -431,22 +431,22 @@ public final class Analyzer {
             String vName = vm.group(1);
             String rhs = vm.group(2).trim();
 
-            if (rhs.matches("\\Astate\\s*\\(.*\\)\\z") && rhs.startsWith("state")) {
+            if (Analyzer.isWholeCall(rhs, "state")) {
                 String inner = extractCallArgs(rhs);
                 cd.stateVars.add(new StateVar(vName, inner.isEmpty() ? "null" : inner));
                 reactive.add(vName);
-            } else if (rhs.startsWith("context") && rhs.matches("\\Acontext\\s*\\(.*\\)\\z")) {
+            } else if (Analyzer.isWholeCall(rhs, "context")) {
                 List<String> args = splitArgs(extractCallArgs(rhs));
                 if (args.isEmpty()) throw new CompileError("context() requires a key", file, line, 1);
                 cd.contextVars.add(new ContextVar(vName, args.get(0), args.size() > 1 ? args.get(1) : "null"));
                 reactive.add(vName);
-            } else if (rhs.startsWith("live") && rhs.matches("\\Alive\\s*\\(.*\\)\\z")) {
+            } else if (Analyzer.isWholeCall(rhs, "live")) {
                 List<String> args = splitArgs(extractCallArgs(rhs));
                 if (args.isEmpty()) throw new CompileError("live() requires at least 1 argument", file, line, 1);
                 if (args.size() >= 2) cd.liveVars.add(new LiveVar(vName, args.get(0), args.get(1)));
                 else cd.liveVars.add(new LiveVar(vName, null, args.get(0)));
                 reactive.add(vName);
-            } else if (rhs.startsWith("call") && rhs.matches("\\Acall\\s*\\(.*\\)\\z")) {
+            } else if (Analyzer.isWholeCall(rhs, "call")) {
                 List<String> args = splitArgs(extractCallArgs(rhs));
                 if (args.isEmpty()) throw new CompileError("call() requires a URL or callback", file, line, 1);
                 String target = args.get(0);
@@ -505,6 +505,17 @@ public final class Analyzer {
         return false;
     }
 
+    /**
+     * Links a file's browser code to the server functions of the whole project (the file's own come first): a call of
+     * one defined in another file goes to the server like a call of one in this file, and a private one is an error.
+     */
+    public static void linkProject(Analysis a, Map<String, FnDef> projectFns) {
+        Map<String, FnDef> merged = new HashMap<>(projectFns);
+        for (FnDef fn : a.functions()) merged.put(fn.name, fn);
+        Analyzer an = new Analyzer(a.rawSource(), a.file());
+        for (CompDef c : a.components()) an.markServerCalls(c, merged, a.jsxNodes());
+    }
+
     private void markServerCalls(CompDef comp, Map<String, FnDef> fnByName, List<JsxNode> jsx) {
         for (LiveVar lv : comp.liveVars) scanServerCalls(lv.initCode(), comp, fnByName);
         for (CallSpec cs : comp.callSpecs) if (cs.isCallback()) scanServerCalls(cs.targetCode(), comp, fnByName);
@@ -519,7 +530,7 @@ public final class Analyzer {
                 checkUnsafeAttr(el, a, comp);
                 if (a.name().matches("on[A-Z].*") && a.kind().equals("expr")) scanServerCalls(a.value(), comp, fnByName);
             }
-            if (el.tag().equalsIgnoreCase("script")) for (JsxNode c : el.children()) checkScriptText(c, comp);
+            if (el.tag().equalsIgnoreCase("script")) for (JsxNode c : el.children()) checkScriptText(c, comp, el);
             for (JsxNode c : el.children()) walkJsxServerCalls(c, comp, fnByName, jsx);
         } else if (node instanceof Component) {
             Component cp = (Component) node;
@@ -545,11 +556,11 @@ public final class Analyzer {
         if (lower.startsWith("on") && !a.name().matches("on[A-Z].*")) {
             throw new CompileError("<" + el.tag() + " " + a.name() + "={...}> in <" + comp.name + "> would put data into an inline script; "
                 + "use the camelCase event prop (on" + (a.name().length() > 2 ? Character.toUpperCase(a.name().charAt(2)) + a.name().substring(3) : "Click")
-                + "={...}) for a handler", file, comp.line, 1);
+                + "={...}) for a handler", file, el.line(), columnOf(el.line(), a.name() + "="));
         }
         if (lower.equals("srcdoc")) {
             throw new CompileError("<" + el.tag() + " srcdoc={...}> in <" + comp.name + "> would render data as a same-origin document; "
-                + "use a literal srcdoc=\"...\" or a sandboxed src URL", file, comp.line, 1);
+                + "use a literal srcdoc=\"...\" or a sandboxed src URL", file, el.line(), columnOf(el.line(), a.name() + "="));
         }
     }
 
@@ -559,16 +570,25 @@ public final class Analyzer {
      * HTML escaping means nothing to a script: in {@code <script>var id = {id};</script>} the value runs as code
      * ("alert(1)" has no character to escape). Only a literal, or rawHtml(...) as an explicit decision, is allowed.
      */
-    private void checkScriptText(JsxNode node, CompDef comp) {
+    private void checkScriptText(JsxNode node, CompDef comp, Element script) {
         if (node instanceof Fragment) {
-            for (JsxNode c : ((Fragment) node).children()) checkScriptText(c, comp);
+            for (JsxNode c : ((Fragment) node).children()) checkScriptText(c, comp, script);
         } else if (node instanceof Expr) {
             String code = ((Expr) node).code();
             if (STRING_LITERAL.matcher(code).matches() || code.trim().startsWith("rawHtml(")) return;
             throw new CompileError("<script>{...}</script> in <" + comp.name + "> would run a value as JavaScript (HTML escaping doesn't "
                 + "help inside a script); put the value in a data- attribute and read it from there, or write the whole script yourself "
-                + "with <script html={...}>", file, comp.line, 1);
+                + "with <script html={...}>", file, ((Expr) node).line() > 0 ? ((Expr) node).line() : script.line(),
+                columnOf(((Expr) node).line() > 0 ? ((Expr) node).line() : script.line(), "{"));
         }
+    }
+
+    /** 1-based column of needle on a source line, or 1. */
+    private int columnOf(int line, String needle) {
+        String[] lines = raw.split("\n", -1);
+        if (line < 1 || line > lines.length) return 1;
+        int col = lines[line - 1].indexOf(needle);
+        return col < 0 ? 1 : col + 1;
     }
 
     private void scanServerCalls(String code, CompDef comp, Map<String, FnDef> fnByName) {
@@ -861,6 +881,18 @@ public final class Analyzer {
             if (names.contains(m.group(1))) return true;
         }
         return false;
+    }
+
+    /**
+     * Whether code is one call of fn and nothing else: `state(5)`, also over several lines (`state(\n 5)`) or with a
+     * line separator in a string, never `state(1) + other(2)`.
+     */
+    public static boolean isWholeCall(String code, String fn) {
+        String t = code.trim();
+        if (!t.startsWith(fn)) return false;
+        int open = skipWsAndComments(t, fn.length());
+        if (open >= t.length() || t.charAt(open) != '(') return false;
+        return findMatchingDelim(t, open, '(', ')') == t.length() - 1;
     }
 
     public static String extractCallArgs(String callExpr) {

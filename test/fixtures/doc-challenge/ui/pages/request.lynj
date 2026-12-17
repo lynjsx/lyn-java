@@ -1,0 +1,11 @@
+// A page reads the query string with Page.query() and the request with a LynRequest parameter (DC-10, DC-11)
+public LynNode RequestPage(String q, LynRequest req) {
+    return (
+        <main>
+            <p id="param">{str(q)}</p>
+            <p id="q">{str(Page.query("q"))}</p>
+            <p id="cookie">{str(req == null ? null : req.header("cookie"))}</p>
+            <p id="same">{str(req == Page.request())}</p>
+        </main>
+    );
+}

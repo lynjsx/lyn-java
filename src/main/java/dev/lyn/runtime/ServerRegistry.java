@@ -90,6 +90,15 @@ public final class ServerRegistry {
     }
 
     public Object invoke(String name, List<Object> args, Object user, String clientIp) {
+        return invoke(name, args, user, clientIp, null);
+    }
+
+    /**
+     * Calls a server function with positional arguments. A LynRequest parameter gets req (the RPC's own request) and
+     * takes no argument: the arguments fill the other parameters in order. Missing trailing arguments are null (0,
+     * false for primitives) or the parameter's default.
+     */
+    public Object invoke(String name, List<Object> args, Object user, String clientIp, LynRequest req) {
         Entry entry = fns.get(name);
         if (entry == null) throw new HttpError("Unknown server function: " + name, 404);
 
@@ -101,13 +110,25 @@ public final class ServerRegistry {
         Class<?>[] pTypes = entry.method().getParameterTypes();
         Object[] callArgs = new Object[pTypes.length];
         List<Object> provided = args != null ? args : Collections.<Object>emptyList();
-        if (provided.size() > pTypes.length) {
-            throw new HttpError(name + "() takes " + pTypes.length + " argument(s), got " + provided.size(), 400);
+        int requestParams = 0;
+        for (Class<?> pt : pTypes) if (pt == LynRequest.class) requestParams++;
+        // Arguments for the other parameters only; or one per parameter, the request's slot ignored
+        boolean skipRequest = requestParams > 0 && provided.size() < pTypes.length;
+        int takes = pTypes.length - (skipRequest ? requestParams : 0);
+        if (provided.size() > takes) {
+            throw new HttpError(name + "() takes " + takes + " argument(s), got " + provided.size(), 400);
         }
         List<Param> declared = entry.params() != null ? entry.params() : Collections.<Param>emptyList();
+        int next = 0;
         for (int i = 0; i < pTypes.length; i++) {
-            Object raw = i < provided.size() ? provided.get(i) : null;
             Param decl = i < declared.size() ? declared.get(i) : null;
+            if (pTypes[i] == LynRequest.class) {
+                callArgs[i] = req;
+                if (!skipRequest) next++;
+                continue;
+            }
+            Object raw = next < provided.size() ? provided.get(next) : null;
+            next++;
             if (raw == null && decl != null && decl.defaultExpr() != null) {
                 raw = parseDefaultLiteral(decl.defaultExpr());
             }
@@ -342,7 +363,19 @@ public final class ServerRegistry {
             return 0;
         }
         Class<?> t = box(target);
-        if (t.isInstance(raw) && !(raw instanceof Double && !isFinite((Double) raw))) return raw;
+        // JSON has no NaN or Infinity: a number too large for a double (1e309) parses as Infinity
+        if ((raw instanceof Double && !isFinite((Double) raw)) || (raw instanceof Float && !isFinite((Float) raw))) {
+            throw bad(pname, "a finite number");
+        }
+        // An integer past long's range (12345678901234567890) is a BigInteger: it fits only what can hold it
+        if (raw instanceof java.math.BigInteger && t != java.math.BigInteger.class && t != java.math.BigDecimal.class
+            && t != Object.class && t != Number.class && t != String.class) {
+            if (t == Double.class || t == Float.class) return t == Double.class ? (Object) ((java.math.BigInteger) raw).doubleValue() : (Object) ((java.math.BigInteger) raw).floatValue();
+            throw bad(pname, t == Long.class ? "an integer between " + Long.MIN_VALUE + " and " + Long.MAX_VALUE
+                : t == Integer.class ? "an integer between " + Integer.MIN_VALUE + " and " + Integer.MAX_VALUE
+                : "a " + target.getSimpleName());
+        }
+        if (t.isInstance(raw)) return raw;
         try {
             if (t == String.class) {
                 if (raw instanceof Map<?, ?> || raw instanceof Collection<?>) throw bad(pname, "a string");
@@ -439,6 +472,9 @@ public final class ServerRegistry {
         if (!isFinite(d)) throw bad(pname, "a finite number");
         return d;
     }
+
+    /** The class a value of type c is at runtime (int.class -> Integer.class). */
+    public static Class<?> boxed(Class<?> c) { return box(c); }
 
     private static Class<?> box(Class<?> c) {
         if (!c.isPrimitive()) return c;

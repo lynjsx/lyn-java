@@ -1,0 +1,14 @@
+// Components the pages use: children between tags (DC-06) and two islands for island isolation
+public LynNode Wrap(LynNode children) {
+    return (<div class="wrap">{children}</div>);
+}
+
+public LynNode First() {
+    int n = state(0);
+    return (<div><button id="first" onClick={() -> { n = n + 1; }}>first</button><span id="first-n">{n}</span></div>);
+}
+
+public LynNode Second() {
+    int n = state(0);
+    return (<div><button id="second" onClick={() -> { n = n + 2; }}>second</button><span id="second-n">{n}</span></div>);
+}
