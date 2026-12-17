@@ -500,6 +500,7 @@ public final class Analyzer {
                 checkUnsafeAttr(el, a, comp);
                 if (a.name().matches("on[A-Z].*") && a.kind().equals("expr")) scanServerCalls(a.value(), comp, fnByName);
             }
+            if (el.tag().equalsIgnoreCase("script")) for (JsxNode c : el.children()) checkScriptText(c, comp);
             for (JsxNode c : el.children()) walkJsxServerCalls(c, comp, fnByName, jsx);
         } else if (node instanceof Component) {
             Component cp = (Component) node;
@@ -530,6 +531,24 @@ public final class Analyzer {
         if (lower.equals("srcdoc")) {
             throw new CompileError("<" + el.tag() + " srcdoc={...}> in <" + comp.name + "> would render data as a same-origin document; "
                 + "use a literal srcdoc=\"...\" or a sandboxed src URL", file, comp.line, 1);
+        }
+    }
+
+    private static final Pattern STRING_LITERAL = Pattern.compile("\\s*\"(?:[^\"\\\\\\n]|\\\\.)*+\"\\s*");
+
+    /**
+     * HTML escaping means nothing to a script: in {@code <script>var id = {id};</script>} the value runs as code
+     * ("alert(1)" has no character to escape). Only a literal, or rawHtml(...) as an explicit decision, is allowed.
+     */
+    private void checkScriptText(JsxNode node, CompDef comp) {
+        if (node instanceof Fragment) {
+            for (JsxNode c : ((Fragment) node).children()) checkScriptText(c, comp);
+        } else if (node instanceof Expr) {
+            String code = ((Expr) node).code();
+            if (STRING_LITERAL.matcher(code).matches() || code.trim().startsWith("rawHtml(")) return;
+            throw new CompileError("<script>{...}</script> in <" + comp.name + "> would run a value as JavaScript (HTML escaping doesn't "
+                + "help inside a script); put the value in a data- attribute and read it from there, or write the whole script yourself "
+                + "with <script html={...}>", file, comp.line, 1);
         }
     }
 

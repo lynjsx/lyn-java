@@ -111,6 +111,48 @@ public abstract class LynBase {
         return srcset;
     }
 
+    private static final java.util.regex.Pattern CSS_PROPERTY = java.util.regex.Pattern.compile("[-a-z_][-a-z0-9_]*");
+
+    /**
+     * One value of a style map, kept inside its own declaration: a ';' outside quotes and parentheses would start
+     * another one ("red; position: fixed"), so the value ends there. Null (the declaration is dropped) for a value
+     * that would swallow what follows it: an open quote, parenthesis or comment.
+     */
+    static String cssValue(String raw) {
+        String s = raw.replace('\n', ' ').replace('\r', ' ').replace('\f', ' ');
+        if (s.contains("/*") || s.contains("*/")) return null;
+        if (s.indexOf('\\') >= 0 && (s.endsWith("\\") || s.indexOf('(') >= 0 || s.indexOf(';') >= 0)) return null;
+        char quote = 0;
+        int depth = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\') {
+                i++;
+            } else if (quote != 0) {
+                if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '(') {
+                depth++;
+                if (i >= 3 && s.regionMatches(true, i - 3, "url", 0, 3)) {
+                    // An unquoted url(...) runs to the next ')', whatever is in between
+                    int at = i + 1;
+                    while (at < s.length() && s.charAt(at) == ' ') at++;
+                    if (at < s.length() && s.charAt(at) != '"' && s.charAt(at) != '\'') {
+                        int close = s.indexOf(')', at);
+                        if (close < 0) return null;
+                        i = close - 1;
+                    }
+                }
+            } else if (c == ')') {
+                if (--depth < 0) return null;
+            } else if (c == ';' && depth == 0) {
+                return s.substring(0, i);
+            }
+        }
+        return quote != 0 || depth != 0 ? null : s;
+    }
+
     protected static String _renderAttr(String name, Object val) {
         // key identifies list items to the browser's diff (runtime/blocks.js), which never writes it to the DOM either
         // permission is a framework RBAC visibility guard and must never leak into rendered DOM HTML
@@ -132,7 +174,8 @@ public abstract class LynBase {
             for (Map.Entry<?, ?> e : m.entrySet()) {
                 if (e.getValue() == null) continue;
                 String k = String.valueOf(e.getKey()).replaceAll("([A-Z])", "-$1").toLowerCase(Locale.ROOT);
-                parts.add(k + ": " + e.getValue());
+                String v = cssValue(String.valueOf(e.getValue()));
+                if (v != null && CSS_PROPERTY.matcher(k).matches()) parts.add(k + ": " + v);
             }
             return parts.isEmpty() ? "" : (" style=\"" + _attrEsc(String.join("; ", parts)) + "\"");
         }
@@ -543,7 +586,7 @@ public abstract class LynBase {
                             errors.put(field, field + " must be " + (isMin ? "at least " : "at most ") + n + " characters"); break;
                         }
                     }
-                } else if ("email".equals(chk) && !sVal.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+                } else if ("email".equals(chk) && !isEmail(sVal)) {
                     errors.put(field, field + " must be a valid email"); break;
                 } else if (("int".equals(chk) || "integer".equals(chk)) && !(val instanceof Integer || val instanceof Long || val instanceof Short || val instanceof Byte)
                         && !sVal.matches("^-?\\d+$")) {
@@ -563,12 +606,30 @@ public abstract class LynBase {
         return clean;
     }
 
+    /** local@domain.tld without spaces, at most 254 characters (the longest address SMTP can carry); one linear pass. */
+    static boolean isEmail(String s) {
+        if (s.length() > 254) return false;
+        int at = s.indexOf('@');
+        if (at <= 0 || s.indexOf('@', at + 1) >= 0) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ' ' || (c >= 0x09 && c <= 0x0d)) return false;
+        }
+        // a dot with something on both sides of it, after the @
+        int dot = s.indexOf('.', at + 2);
+        return dot >= 0 && dot < s.length() - 1;
+    }
+
+    // Possessive quantifiers: nothing here can match a shorter run of digits, so never try (the greedy form is quadratic)
+    private static final java.util.regex.Pattern NUMBER =
+        java.util.regex.Pattern.compile("-?(?:\\d++\\.?+\\d*+|\\.\\d++)(?:[eE][-+]?+\\d++)?+");
+
     private static Double toNumberOrNull(Object val, String sVal) {
         if (val instanceof Number) {
             double d = ((Number) val).doubleValue();
             return Double.isNaN(d) || Double.isInfinite(d) ? null : d;
         }
-        if (!sVal.trim().matches("-?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?")) return null;
+        if (!NUMBER.matcher(sVal.trim()).matches()) return null;
         double d = Double.parseDouble(sVal.trim());
         return Double.isInfinite(d) ? null : d;
     }
