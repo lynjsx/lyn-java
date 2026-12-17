@@ -138,8 +138,27 @@ A visitor who isn't an admin gets no `rows`. The same goes for values assigned i
 such a condition kept in a local (`boolean show = isAdmin && open;`) or negated. A condition that reads no state can use
 anything Java can, as it never runs in the browser.
 
-Two things it doesn't cover:
+A boolean local, or a `boolean` parameter that the body changes, is followed through `=`, `&=`, `|=`, `^=`, if/else and
+`?:`, and through every test of it alone: `show`, `!show`, `show == true`, `false != show`, `Boolean.TRUE.equals(show)`.
+`&&`, `||`, `&`, `|` and `^` combine them. A null test (`label != null`, `null == label`, `Objects.nonNull(label)`) is
+followed when the local got its value from a `null`, a literal or a concatenation:
 
+```java
+String label = null;
+if (isAdmin) label = "Total " + n;
+if (label != null) { note = secret; }   // a guest's label is always null, so secret isn't in the page
+```
+
+A condition on state that is asked twice has one answer, also as its opposite (`!(n > 0)`, `!=`) and when it is kept in
+a local: after `if (n > 0 && !isAdmin) return ...;`, what `if (n > 0)` needs is sent to an admin only.
+
+Three things it doesn't cover:
+
+- Any other test of a local that also depends on state: `role.equals("admin")` where an if assigned `role`, a null test
+  of what a method returned, one local compared with another. The browser decides those, so it gets what both sides
+  need, also for a visitor who can never get to one of them. The same goes for different conditions on state that
+  exclude each other (`n > 3` and `n < 2`), and for a component with more ifs than the compiler can follow together
+  (thousands of ways through it). Test `isAdmin` itself to keep the values on the server.
 - The code of every branch, with the text written in it (and `static final` constants it reads), is in the page's
   JavaScript. Data belongs in variables.
 - It is about `if`, and a `?:` that is assigned or returned. In a `?:` or `&&` inside markup or a handler, the browser

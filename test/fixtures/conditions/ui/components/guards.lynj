@@ -212,3 +212,203 @@ public LynNode SeInner(boolean admin) {
     String label = n == 0 ? "hidden" : admin ? secret : n > 1 ? "hidden" : "hidden";
     return (<p data-go="" onClick={() -> { n++; }}>{label} {n}</p>);
 }
+
+// However the test of a local is written: the literal on either side, Boolean.TRUE.equals(...)
+public LynNode SfEquals(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    boolean show = n > 0;
+    if (!admin) show = false;
+    String a = "-", b = "-", c = "-", d = "-", e = "-", f = "-";
+    if (true == show) a = secret;
+    if (false != show) b = secret;
+    if (Boolean.TRUE.equals(show)) c = secret;
+    if (Boolean.FALSE.equals(show)) { d = "-"; } else { d = secret; }
+    if (!(show == false)) e = secret;
+    if ((show && n > 1) == true) f = secret;
+    return (<p data-go="" onClick={() -> { n++; }}>{n} {a} {b} {c} {d} {e} {f}</p>);
+}
+
+// &=, |= and ^=
+public LynNode SfAssign(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    boolean show = n > 0, hide = n == 0, flip = n == 0 || !admin, late = n > 1;
+    show &= admin;
+    hide |= !admin;
+    flip ^= true;
+    if (n < 5) { late &= admin; } else { late = admin && n < 9; }
+    String a = "-", b = "-", c = "-", d = "-";
+    if (show) a = secret;
+    if (!hide) b = secret;
+    if (flip) c = secret;
+    if (late) d = secret;
+    return (<p data-go="" onClick={() -> { n++; }}>{n} {a} {b} {c} {d} {str(show)}</p>);
+}
+
+// &, | and ^ evaluate both operands
+public LynNode SfEager(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    boolean some = n > 0, both = some & admin;
+    String a = "-", b = "-", c = "-", d = "-";
+    if (n > 0 & admin) a = secret;
+    if (!(n == 0 | !admin)) b = secret;
+    if (both) c = secret;
+    if ((n == 0 || !admin) ^ true) d = secret;
+    return (<p data-go="" onClick={() -> { n++; }}>{n} {a} {b} {c} {d} {str(both)}</p>);
+}
+
+// null is null; a literal and a concatenation aren't
+public LynNode SfNull(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    String x = null, y = admin ? "y" + n : null, w = "w" + n;
+    if (admin) x = "" + n;
+    if (!admin) w = null;
+    String z = x;
+    Boolean show = null;
+    if (admin) show = n > 0;
+    String a = "-", b = "-", c = "-", d = "-", e = "-";
+    if (x != null) a = secret;
+    if (null == y) { b = "-"; } else { b = secret; }
+    if (z != null && n > 0) c = secret;
+    if (Objects.nonNull(w)) d = secret;
+    if (Boolean.TRUE.equals(show)) e = secret;
+    return (<p data-go="" onClick={() -> { n++; }}>{n} {a} {b} {c} {d} {e}</p>);
+}
+
+// State chooses between values, and the server computed one of them
+public LynNode SfChosen(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    boolean show = admin, late = false;
+    if (n > 1) show = false;
+    if (n > 0) late = admin;
+    String a = "-", b = "-", x = null;
+    if (n > 0) {
+        if (!admin) return (<button data-go="" onClick={() -> { n = 0; }}>no</button>);
+        x = "x" + n;
+    }
+    if (show) a = secret;
+    if (late && x != null) b = secret;
+    return (<p data-go="" onClick={() -> { n++; }}>{n} {a} {b}</p>);
+}
+
+// A parameter the body changes, and a lambda in what the server computes
+public LynNode SfParam(boolean admin, int count) {
+    int n = state(0);
+    String secret = secret(), word = "a";
+    word = word + "b";
+    boolean show = listOf("ab").stream().anyMatch(x -> x.equals(word)) && admin;
+    admin &= count > 1;
+    if (n > 1) { admin = false; show = false; }
+    String a = "-", b = "-";
+    if (admin) a = secret;
+    if (show) b = secret;
+    return (<p data-go="" onClick={() -> { n++; }}>{n} {a} {b}</p>);
+}
+
+// Nothing is known of these: the browser has both sides, whoever asks
+public LynNode SfUnknown(boolean admin) {
+    int n = state(0);
+    String secret = "se" + "cret", name = admin ? secret : lookup("x"), label = "a" + n;
+    if (n > 0) label = name;
+    Boolean maybe = n > 0 ? null : true;
+    String a = "-", b = "-", c = "-", d = "-";
+    if (label != null) { a = "set"; } else { a = "null"; }
+    if (maybe == null) { b = "null"; } else { b = "set"; }
+    if (Boolean.FALSE.equals(maybe)) { c = "false"; } else { c = "other"; }
+    if (Boolean.TRUE.equals(maybe)) { d = "true"; } else { d = "other"; }
+    return (<p data-go="" onClick={() -> { n++; }}>{n} {a} {b} {c} {d}</p>);
+}
+
+private String lookup(String key) { return null; }
+
+// `var` with a choice that isn't a boolean
+public LynNode SfVar(int count) {
+    int n = state(0);
+    var size = n > 0 ? 1 : 2;
+    var word = n > 1 ? "many" : "few";
+    var odd = n % 2 == 1 ^ count > 5;
+    return (<p data-go="" onClick={() -> { n++; }}>{size} {word} {str(odd)}</p>);
+}
+
+// The same condition on state, asked twice, has one answer: only an admin gets past the first if
+public LynNode SgTwice(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    if (n > 0 && !admin) return (<p data-go="" onClick={() -> { n++; }}>denied {n}</p>);
+    if (n > 0) return (<b data-go="" onClick={() -> { n++; }}>{secret} {n}</b>);
+    return (<i data-go="" onClick={() -> { n++; }}>zero</i>);
+}
+
+public LynNode SgElse(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    if (n > 0 && !admin) {
+        return (<p data-go="" onClick={() -> { n++; }}>denied {n}</p>);
+    } else if ((0<n)) {
+        return (<b data-go="" onClick={() -> { n++; }}>{secret} {n}</b>);
+    } else {
+        return (<i data-go="" onClick={() -> { n++; }}>zero</i>);
+    }
+}
+
+public LynNode SgValue(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    String a = "-", b = "-", c = "-";
+    if (n > 0 && !admin) { a = "denied"; } else if (n > 0) { a = secret; }
+    if (n != 1 || !admin) { b = "no"; } else if (n == 1) { b = "yes"; }
+    if (b.equals("no") && !admin) { c = "no"; } else if (b.equals("no")) { c = secret; }
+    return (<p data-go="" onClick={() -> { n++; }}>{n} {a} {b} {c}</p>);
+}
+
+public LynNode SgNested(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    String v = "-";
+    if (n > 0) {
+        if (!admin) return (<p data-go="" onClick={() -> { n++; }}>denied {n}</p>);
+    }
+    if (n > 0) v = secret;
+    return (<b data-go="" onClick={() -> { n++; }}>{v} {n}</b>);
+}
+
+public LynNode SgLocal(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    boolean open = n > 0;
+    if (open && !admin) return (<p data-go="" onClick={() -> { n++; }}>denied {n}</p>);
+    if (!open) return (<i data-go="" onClick={() -> { n++; }}>zero</i>);
+    return (<b data-go="" onClick={() -> { n++; }}>{secret} {n}</b>);
+}
+
+public LynNode SgOpposite(boolean admin) {
+    int n = state(0);
+    String tab = state("a");
+    String secret = secret(), x = "-", y = "-";
+    boolean open = n > 0;
+    if (!(n > 0) || admin) { x = "ok"; } else { return (<p data-go="" onClick={() -> { n++; tab = "b"; }}>denied {n}</p>); }
+    if (open == true) x = secret;
+    if (tab != "a" && !admin) { y = "no"; } else if (!(tab == "a")) { y = secret; }
+    return (<b data-go="" onClick={() -> { n++; tab = "b"; }}>{n} {x} {y}</b>);
+}
+
+// Not the same: what is compared changed in between, the value can be null, or a handler reads it when n is another
+public LynNode SgOther(boolean admin) {
+    int n = state(0);
+    String said = state("-");
+    String one = "o" + "ne", two = "t" + "wo", word = "-", a = "-", b = "-";
+    int m = n;
+    if (m > 0 && !admin) a = "guest";
+    m = n + 1;
+    if (m > 0) b = one;
+    Boolean maybe = n > 1 ? null : n > 0;
+    if (!Boolean.TRUE.equals(maybe) && !Boolean.FALSE.equals(maybe)) b = two;
+    if (n > 0) word = two;
+    if (n > 2) return (<i data-go="" onClick={() -> { n = 0; }}>end {said}</i>);
+    if (n == 0) return (<b data-go="" onClick={() -> { n++; said = word; }}>{a} {b} {said}</b>);
+    return (<p data-go="" onClick={() -> { n++; }}>{a} {b} {said}</p>);
+}

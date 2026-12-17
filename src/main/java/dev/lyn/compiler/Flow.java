@@ -457,6 +457,8 @@ final class Flow {
 
         Val(V kind, String var, Stmt stmt) { this.kind = kind; this.var = var; this.stmt = stmt; }
 
+        final Map<String, Bool[]> tests = new HashMap<>(2); // what is known of `x == true`, `x == false` and `x == null`
+        Bool when;                     // LEAF, PROP: a boolean the server computes, as a condition
         boolean isPage() { return var.startsWith("#"); }
         boolean literal() { return kind == V.LEAF && LITERAL.matcher(code).matches(); }
         /** Whether the browser computes it (from state, or because it is markup or the server may not have). */
@@ -477,7 +479,7 @@ final class Flow {
      * A condition: `a && b`, `a || b`, `!a`, code the server decides ('S'), code that reads state ('R'), and such code of
      * which it is known when it can be true ('V', a local or a ?:; a says when). 'K' is true or false.
      */
-    static final class Bool {
+    final class Bool {
         final char op;
         final Bool a, b;
         final int from, to;
@@ -488,27 +490,72 @@ final class Flow {
         Flag flag;
         boolean inPlace;               // V: the parts of a are evaluated where it stands (a local's: where it got its value)
         boolean value;                 // K
+        String param;                  // S: a parameter of the component, as it came
+        boolean never;                 // K: of a value that nothing reads (neither true nor false)
+        boolean anyEager;              // it or a part of it is eager
+        boolean eager;                 // & and |: both operands are evaluated, whatever the first one is
+        Bool[] choice;                 // V: the condition and the sides of a ?: (or of a value an if chose)
 
         Bool(char op, Bool a, Bool b, int from, int to, Map<String, Val> env, int mode, boolean state, boolean guarded) {
             this.op = op; this.a = a; this.b = b; this.from = from; this.to = to; this.env = env; this.mode = mode;
             this.state = state; this.guarded = guarded;
+            anyEager = (a != null && a.anyEager) || (b != null && b.anyEager);
+            statics = op == 'S' || (a != null && a.statics) || (b != null && b.statics);
+            xor = op == '^' || (a != null && a.xor) || (b != null && b.xor);
         }
 
-        boolean hasStatic() { return op == 'S' || (a != null && a.hasStatic()) || (b != null && b.hasStatic()); }
-        boolean needed() { return flag != null || (a != null && a.needed()) || (b != null && b.needed()); }
+        // (A local's conditions stand in those of the next local, so the same ones are met many times: what is asked of
+        // them is kept, as long as no flag is added)
+        private final boolean statics, xor;
+        private final String[] can = new String[2];
+        private int canAt = -1, neededAt = -1;
+        private boolean isNeeded, done;
+        int[] when;                    // the ways on which it is true, and false (Flow.when)
+        int whenAt;
+        private Boolean decidable;
 
+        boolean hasStatic() { return statics; }
+        /** Whether it is worth more than its source: the server decides a part, or JavaScript's & would make a number of it. */
+        boolean useful() { return statics || anyEager; }
+        boolean needed() {
+            if (neededAt == flagSeq) return isNeeded;
+            isNeeded = flag != null || (a != null && a.needed()) || (b != null && b.needed());
+            neededAt = flagSeq;
+            return isNeeded;
+        }
+
+        /** The Java condition for this one to be value, as far as the server knows ("true": it may be). */
         String can(boolean value) {
+            if (canAt != flagSeq) {
+                can[0] = can[1] = null;
+                canAt = flagSeq;
+            }
+            int i = value ? 1 : 0;
+            if (can[i] == null) {
+                String c = canBe(value);
+                can[i] = c.length() > 4000 ? "true" : c;
+            }
+            return can[i];
+        }
+
+        private String canBe(boolean value) {
             switch (op) {
                 case 'S': return flag == null ? "true" : "Boolean." + (value ? "TRUE" : "FALSE") + ".equals(" + flag.name() + ")";
                 case 'R': return "true";
-                case 'K': return String.valueOf(this.value == value);
-                case 'V': return a.can(value);
+                case 'K': return String.valueOf(!never && this.value == value);
+                case 'V':
+                    if (choice == null) return a.can(value);
+                    return join(join(choice[0].can(true), choice[1].can(value), true), join(choice[0].can(false), choice[2].can(value), true), false);
                 case '!': return a.can(!value);
+                case '^':
+                    // (a ^ b ^ c ^ ... would double with every operand)
+                    if (a.xor || b.xor) return "true";
+                    return join(join(a.can(true), b.can(!value), true), join(a.can(false), b.can(value), true), false);
                 default: return join(a.can(value), b.can(value), (op == '&') == value);
             }
         }
 
-        private static String join(String x, String y, boolean and) {
+        private String join(String x, String y, boolean and) {
             if (x.equals("false")) return and ? x : y;
             if (y.equals("false")) return and ? y : x;
             if (x.equals(y)) return x;
@@ -571,7 +618,7 @@ final class Flow {
     final List<Unit> units = new ArrayList<>();
     private JavaEmitter.BindingPlan plan;
     private final Map<String, Val> taken = new HashMap<>();
-    private int flagSeq = 0, mirrorSeq = 0, labelSeq = 0;
+    private int flagSeq = 0, mirrorSeq = 0, labelSeq = 0, copySeq = 0;
     final List<String> mirrors = new ArrayList<>();
     final List<String> atStart = new ArrayList<>();
     private int work = 0;
@@ -755,10 +802,33 @@ final class Flow {
             // label += x is label = label + x, with the value label has here
             String op = s.op.length() > 1 && s.op.endsWith("=") ? s.op.substring(0, s.op.length() - 1) : s.op.substring(0, 1);
             v = value(s.name, before.type, s, s.name + " " + op + " (" + (code.isEmpty() ? "1" : code) + ")", -1, -1, c);
+            if ("&|^".contains(op) && !c.inCompound) combine(v, before, op.charAt(0), s, c);
         }
         v.type = before.type;
         v.mode = c.mode;
         c.env.put(s.name, v);
+    }
+
+    /** `show &= admin;`: the conditions show had, and the one on the right. */
+    private void combine(Val v, Val before, char op, Stmt s, Ctx c) {
+        if (!BOOLEAN.contains(before.type) || (before.type.equals("var") && before.bool == null && !looksBoolean(before.code, before.env))) return;
+        Bool known = conditionOf(before);
+        int end = s.from + s.name.length();
+        Bool left = known != null ? new Bool('V', known, null, s.from, end, s.env, c.mode, true, false)
+            : before.live || !before.type.equals("boolean") ? new Bool('R', null, null, s.from, end, s.env, c.mode, true, false)
+            : sure(new Bool('S', null, null, s.from, end, s.env, c.mode, false, false));
+        Bool right = sure(bool(s.exprFrom, s.exprTo, s.env, c.mode, false));
+        Bool both = eager(op, left, right, s.from, s.exprTo, s.env, c.mode, false);
+        s.bool = v.bool = both;
+    }
+
+    /** b, or its source when the server can't decide it here: then the browser does. */
+    private Bool sure(Bool b) { return decidable(b) ? b : new Bool('R', null, null, b.from, b.to, b.env, b.mode, true, b.guarded); }
+
+    private Bool eager(char op, Bool a, Bool b, int from, int to, Map<String, Val> env, int mode, boolean guarded) {
+        Bool out = new Bool(op, a, b, from, to, env, mode, true, guarded);
+        out.eager = out.anyEager = true;
+        return out;
     }
 
     private static boolean isReactiveKind(Val v) {
@@ -771,10 +841,16 @@ final class Flow {
         Val chosen = from >= 0 && !c.inCompound ? choice(var, type, s, from, to, c, false) : null;
         if (chosen != null) return chosen;
         Val v = leaf(var, type, s, code, env, c.mode);
-        if (from >= 0 && !c.inCompound && v.state && BOOLEAN.contains(type)) {
+        if (from < 0 || c.inCompound) return v;
+        if (v.state && BOOLEAN.contains(type) && (!type.equals("var") || looksBoolean(code, env))) {
             // `boolean show = admin && n > 0;`: the server decides its part of it here
             Bool bool = bool(from, to, env, c.mode, false);
-            if (bool.hasStatic()) s.bool = v.bool = bool;
+            if (bool.useful()) s.bool = v.bool = bool;
+            else v.when = bool;
+        } else if (!v.live && type.equals("boolean") && !v.literal()) {
+            // `show = admin;` can be one of the values state chooses between
+            Bool bool = bool(from, to, env, c.mode, false);
+            if (bool.op == 'S' && !bound(bool) && decidable(bool)) s.bool = v.when = bool;
         }
         return v;
     }
@@ -783,7 +859,8 @@ final class Flow {
     private Val choice(String var, String type, Stmt s, int from, int to, Ctx c, boolean inner) {
         Map<String, Val> env = s.env;
         int[] t = ternary(from, to);
-        if (t != null && (readsServerValue(src.substring(t[2], t[3]), env) || readsServerValue(src.substring(t[4], t[5]), env))) {
+        if (t != null && (readsServerValue(src.substring(t[2], t[3]), env) || readsServerValue(src.substring(t[4], t[5]), env)
+            || (!BOOLEAN.contains(type) && readsState(src.substring(from, to), env) && (isNull(t[2], t[3]) || isNull(t[4], t[5]))))) {
             Bool bool = bool(t[0], t[1], env, c.mode, inner);
             Val a = choice(var, type, s, t[2], t[3], c, true), b = choice(var, type, s, t[4], t[5], c, true);
             if (a == null && b == null && !bool.hasStatic()) return null;
@@ -804,20 +881,103 @@ final class Flow {
 
     private static final Set<String> BOOLEAN = Java8.setOf("boolean", "Boolean", "var");
 
-    /** What is known of when a boolean value can be true: its conditions, also of one that an if chose. */
-    private Bool conditionOf(Val v, int depth) {
-        if (v.kind == V.LEAF && v.bool != null) return v.bool;
-        if (v.literal()) return constant(v.code.trim().equals("true"));
-        if (v.kind == V.UNSET) return constant(false);
-        if (v.kind == V.LEAF && v.mode == YES && !v.state) return null;
-        if (v.kind != V.COND || depth > 8) return null;
-        Bool a = conditionOf(v.a, depth + 1), b = conditionOf(v.b, depth + 1);
-        Bool any = new Bool('R', null, null, 0, 0, Collections.<String, Val>emptyMap(), YES, true, false);
-        Bool out = combined('|', combined('&', v.bool, a == null ? any : a), combined('&', not(v.bool), b == null ? any : b));
-        return out.hasStatic() ? out : null;
+    private boolean isNull(int from, int to) {
+        int[] r = trimmed(from, to);
+        return src.substring(r[0], r[1]).equals("null");
     }
 
-    private static Bool constant(boolean value) {
+    /** Whether code is a boolean for sure, where its type isn't written (`var x = n > 0 ? 1 : 2` isn't). */
+    private boolean looksBoolean(String code, Map<String, Val> env) {
+        code = bare(code);
+        if (TRUTH.matcher(code).matches() || code.startsWith("!")) return true;
+        Val v = env.get(code);
+        if (v != null) return v.type != null && (v.type.equals("boolean") || v.type.equals("Boolean") || v.bool != null && v.kind == V.LEAF);
+        String[] t = JavaToJs.splitTernary(code);
+        if (t != null) return looksBoolean(t[1], env) || looksBoolean(t[2], env);
+        if (topLevel(code, "||") >= 0 || topLevel(code, "&&") >= 0) return true;
+        for (char op : EAGER) {
+            int at = single(code, op);
+            if (at >= 0) return looksBoolean(code.substring(0, at), env) || looksBoolean(code.substring(at + 1), env);
+        }
+        return equality(code) >= 0 || COMPARES.matcher(outside(code)).find();
+    }
+
+    private static final char[] EAGER = { '|', '^', '&' };
+    private static final Pattern TRUTH = Pattern.compile("true|false|Boolean\\s*\\.\\s*(?:TRUE|FALSE)");
+    private static final Pattern COMPARES = Pattern.compile("(?<![<>-])[<>](?![<>])|\\binstanceof\\b");
+
+    /** What is known of when a boolean value can be true (or, with yes = false, be false): its conditions, also of one that an if chose. */
+    private Bool conditionOf(Val v) { return valueIs(v, true); }
+
+    private Bool valueIs(Val v, boolean yes) { return v == null || changes(v) ? null : v.tests.computeIfAbsent(yes ? "true" : "false", k -> new Bool[] { valueOf(v, yes) })[0]; }
+
+    private Bool valueOf(Val v, boolean yes) {
+        if (v.kind == V.PROP && v.when == null && v.type.equals("boolean") && !handlerAssigned.contains(v.var)) {
+            v.when = new Bool('S', null, null, 0, 0, Collections.<String, Val>emptyMap(), YES, false, false);
+            v.when.param = v.var;
+        }
+        Bool known = v.kind == V.LEAF && v.bool != null ? v.bool : v.when;
+        if (known != null) return yes ? known : not(known);
+        if (v.literal() || (v.kind == V.LEAF && TRUTH.matcher(v.code.trim()).matches())) {
+            // (a Boolean that is null is neither)
+            return constant(truth(v.code.trim(), yes));
+        }
+        if (v.kind == V.UNSET) return constant(!yes);
+        return v.kind == V.COND ? chosen(v, valueIs(v.a, yes), valueIs(v.b, yes)) : null;
+    }
+
+    private static boolean truth(String code, boolean yes) { return code.toLowerCase(Locale.ROOT).endsWith(yes ? "true" : "false") && code.charAt(0) != '"'; }
+
+    /** `v == true` or `v == false`; a Boolean can also be null, which is neither. */
+    private Bool test(Val v, boolean yes) {
+        Bool is = valueIs(v, yes);
+        if (is == null || "boolean".equals(v.type)) return is;
+        Bool none = nullOf(v);
+        return combined('&', is, not(none == null ? unknown(v) : none));
+    }
+
+    private Bool unknown(Val v) {
+        return v.tests.computeIfAbsent("?", k -> new Bool[] { new Bool('R', null, null, 0, 0, Collections.<String, Val>emptyMap(), YES, true, false) })[0];
+    }
+
+    /** Whether code is an operation, which gives a boolean, a number or a String but never null. */
+    private static boolean operation(String code) {
+        return !code.isEmpty() && JavaToJs.splitTernary(code) == null && JavaToJs.findTopLevelAssignment(code) < 0 && JavaToJs.findLambdaArrow(code) < 0
+            && (TRUTH.matcher(code).matches() || code.startsWith("!") || topLevel(code, "+") >= 0 || topLevel(code, "||") >= 0 || topLevel(code, "&&") >= 0
+                || equality(code) >= 0 || COMPARE.matcher(outside(code)).find());
+    }
+
+    /** What is known of when a value is null: the null an if gave it is, a literal or a concatenation isn't. */
+    private Bool nullOf(Val v) { return v == null || changes(v) ? null : v.tests.computeIfAbsent("null", k -> new Bool[] { isNull(v) })[0]; }
+
+    private Bool isNull(Val v) {
+        if (v.literal()) return constant(v.code.trim().equals("null"));
+        if (v.kind == V.UNSET) {
+            Bool never = constant(false);
+            never.never = true;
+            return never;
+        }
+        if (v.kind == V.COND) return chosen(v, nullOf(v.a), nullOf(v.b));
+        if (v.kind != V.LEAF) return null;
+        String code = bare(v.code);
+        if (NAME.matcher(code).matches()) return nullOf(v.env.get(code));
+        return operation(code) ? constant(false) : null;
+    }
+
+    private Bool chosen(Val v, Bool a, Bool b) {
+        Bool any = new Bool('R', null, null, 0, 0, Collections.<String, Val>emptyMap(), YES, true, false);
+        if (a == null && b == null) return null;
+        return choice(v.bool, a == null ? any : a, b == null ? any : b, 0, 0, v.env, YES, false);
+    }
+
+    private Bool choice(Bool c, Bool a, Bool b, int from, int to, Map<String, Val> env, int mode, boolean guarded) {
+        Bool v = new Bool('V', combined('|', combined('&', c, a), combined('&', not(c), b)), null, from, to, env, mode, true, guarded);
+        v.inPlace = true;
+        v.choice = new Bool[] { c, a, b };
+        return v;
+    }
+
+    private Bool constant(boolean value) {
         Bool k = new Bool('K', null, null, 0, 0, Collections.<String, Val>emptyMap(), YES, false, false);
         k.value = value;
         return k;
@@ -982,11 +1142,11 @@ final class Flow {
         return true;
     }
 
-    private static Bool combined(char op, Bool a, Bool b) {
+    private Bool combined(char op, Bool a, Bool b) {
         return new Bool(op, a, b, a.from, a.to, a.env, a.mode, a.state || (b != null && b.state), false);
     }
-    private static Bool not(Bool a) { return combined('!', a, null); }
-    private static Bool both(Bool a, Bool b) { return a == null ? b : b == null ? a : combined('&', a, b); }
+    private Bool not(Bool a) { return combined('!', a, null); }
+    private Bool both(Bool a, Bool b) { return a == null ? b : b == null ? a : combined('&', a, b); }
 
     /**
      * A value that the body only computes after `if (!admin) return ...` in the same branch: it is the branch's value,
@@ -1152,18 +1312,13 @@ final class Flow {
         boolean state = readsState(code, env);
         boolean guard = (guarded || mode != YES) && !booleanLocal(code, env);
         if (!state) return new Bool('S', null, null, from, to, env, mode, false, guard);
-        Matcher is = NAME_IS.matcher(code);
-        if (is.matches()) {
-            boolean no = is.group(1) != null ^ (is.group(3) != null && is.group(3).equals("!=") ^ is.group(4).equals("false"));
-            Bool inner = conditionOf(env.get(is.group(2)), 0);
-            if (inner != null) return new Bool('V', no ? not(inner) : inner, null, from, to, env, mode, true, guard);
-        }
+        Bool known = known(code, env);
+        if (known != null) return new Bool('V', known, null, from, to, env, mode, true, guard);
         int[] t = ternary(from, to);
         if (t != null) {
-            Bool c = bool(t[0], t[1], env, mode, guarded), x = bool(t[2], t[3], env, mode, true), y = bool(t[4], t[5], env, mode, true);
-            Bool v = new Bool('V', combined('|', combined('&', c, x), combined('&', not(c), y)), null, from, to, env, mode, true, guard);
-            v.inPlace = true;
-            return v.hasStatic() ? v : new Bool('R', null, null, from, to, env, mode, true, guard);
+            Bool c = bool(t[0], t[1], env, mode, guarded), x = side(t[2], t[3], env, mode), y = side(t[4], t[5], env, mode);
+            Bool v = choice(c, x, y, from, to, env, mode, guard);
+            return v.useful() ? v : new Bool('V', v, null, from, to, env, mode, true, guard);
         }
         if (JavaToJs.splitTernary(code) == null && JavaToJs.findTopLevelAssignment(code) < 0) {
             for (String op : new String[] { "||", "&&" }) {
@@ -1172,6 +1327,30 @@ final class Flow {
                 Bool a = bool(from, from + at, env, mode, guarded);
                 Bool b = bool(from + at + 2, to, env, mode, guarded || a.state);
                 return new Bool(op.charAt(0), a, b, from, to, env, mode, true, guard);
+            }
+            for (char op : EAGER) {
+                int at = single(code, op);
+                if (at < 0) continue;
+                return eager(op, sure(bool(from, from + at, env, mode, guarded)), sure(bool(from + at + 1, to, env, mode, guarded)), from, to, env, mode, guard);
+            }
+            // `(admin && n > 0) == true`
+            int eq = equality(code);
+            if (eq >= 0) {
+                boolean same = code.charAt(eq) == '=';
+                int[] x = trimmed(from, from + eq), y = trimmed(from + eq + 2, to);
+                String left = src.substring(x[0], x[1]), right = src.substring(y[0], y[1]);
+                boolean first = left.equals("true") || left.equals("false");
+                if (first || right.equals("true") || right.equals("false")) {
+                    Bool of = first ? bool(y[0], y[1], env, mode, guarded) : bool(x[0], x[1], env, mode, guarded);
+                    boolean yes = (first ? left : right).equals("true") == same;
+                    if (!of.useful()) return new Bool('V', is(of, yes), null, from, to, env, mode, true, guard);
+                    if (decidable(of)) return yes ? of : new Bool('!', of, null, from, to, env, mode, true, guard);
+                }
+            }
+            if (code.startsWith("!") && eq < 0 && code.indexOf('(') != Analyzer.skipWsAndComments(code, 1)) {
+                Bool of = bool(from + 1, to, env, mode, guarded);
+                if (!of.useful()) return new Bool('V', not(of), null, from, to, env, mode, true, guard);
+                if (decidable(of)) return new Bool('!', of, null, from, to, env, mode, true, guard);
             }
             if (code.startsWith("!")) {
                 int p = Analyzer.skipWsAndComments(code, 1);
@@ -1183,7 +1362,98 @@ final class Flow {
         return new Bool('R', null, null, from, to, env, mode, true, guard);
     }
 
-    private static final Pattern NAME_IS = Pattern.compile("(!)?\\s*([A-Za-z_$][\\w$]*)(?:\\s*([=!]=)\\s*(true|false))?");
+    /** A side of a boolean `?:`. */
+    private Bool side(int from, int to, Map<String, Val> env, int mode) {
+        int[] r = trimmed(from, to);
+        String code = src.substring(r[0], r[1]);
+        if (!code.equals("true") && !code.equals("false") && !code.equals("null")) return bool(from, to, env, mode, true);
+        Bool k = new Bool(code.equals("null") ? 'R' : 'K', null, null, r[0], r[1], env, mode, false, false);
+        k.value = code.equals("true");
+        return k;
+    }
+
+    private static final Pattern NAME = Pattern.compile("[A-Za-z_$][\\w$]*");
+    private static final Pattern IS_EQUAL = Pattern.compile("(.+?)\\s*\\.\\s*equals\\s*(\\(.*\\))", Pattern.DOTALL);
+    private static final Pattern IS_NULL = Pattern.compile("Objects\\s*\\.\\s*(isNull|nonNull)\\s*(\\(.*\\))", Pattern.DOTALL);
+
+    /**
+     * What is known of a condition that tests a local: `show`, `!show`, `show == true`, `false != show`,
+     * `Boolean.TRUE.equals(show)`, `label != null`, `Objects.isNull(label)`. null: nothing.
+     */
+    private Bool known(String code, Map<String, Val> env) {
+        if (NAME.matcher(code).matches()) return test(env.get(code), true);
+        Matcher m;
+        int at = JavaToJs.splitTernary(code) == null && topLevel(code, "||") < 0 && topLevel(code, "&&") < 0
+            && single(code, '|') < 0 && single(code, '^') < 0 && single(code, '&') < 0 ? equality(code) : -1;
+        if (at >= 0) {
+            boolean same = code.charAt(at) == '=';
+            String a = bare(code.substring(0, at)), b = bare(code.substring(at + 2));
+            if (a.equals("null") || TRUTH.matcher(a).matches()) { String x = a; a = b; b = x; }
+            boolean not = false;
+            while (a.startsWith("!")) { a = bare(a.substring(1)); not = !not; }
+            if (!NAME.matcher(a).matches()) return null;
+            if (b.equals("null")) return is(nullOf(env.get(a)), same);
+            return TRUTH.matcher(b).matches() ? is(test(env.get(a), truth(b, true) ^ not), same) : null;
+        }
+        if (code.startsWith("!")) {
+            String rest = bare(code.substring(1));
+            return NAME.matcher(rest).matches() ? is(test(env.get(rest), true), false) : null;
+        }
+        if ((m = IS_NULL.matcher(code)).matches() && whole(m.group(2))) return is(nullOf(env.get(bare(m.group(2)))), m.group(1).equals("isNull"));
+        if ((m = IS_EQUAL.matcher(code)).matches() && whole(m.group(2))) {
+            String a = bare(m.group(1)), b = bare(m.group(2));
+            if (TRUTH.matcher(a).matches()) { String x = a; a = b; b = x; }
+            if (NAME.matcher(a).matches() && TRUTH.matcher(b).matches()) return test(env.get(a), truth(b, true));
+        }
+        return null;
+    }
+
+    private Bool is(Bool b, boolean yes) { return b == null || yes ? b : not(b); }
+
+    private static boolean whole(String parens) { return Analyzer.findMatchingDelim(parens, 0, '(', ')') == parens.length() - 1; }
+
+    /** code without spaces and parentheses around it. */
+    private static String bare(String code) {
+        code = code.trim();
+        while (code.length() > 1 && code.charAt(0) == '(' && whole(code)) code = code.substring(1, code.length() - 1).trim();
+        return code;
+    }
+
+    /** Where the last `==` or `!=` is that no parentheses are around, or -1. */
+    private static int equality(String code) {
+        String s = outside(code);
+        return Math.max(s.lastIndexOf("=="), s.lastIndexOf("!="));
+    }
+
+    /** Where `&`, `|` or `^` (not `&&` or `||`) is, with no parentheses around it, or -1. */
+    private static int single(String code, char op) {
+        String s = outside(code);
+        for (int i = s.indexOf(op); i >= 0; i = s.indexOf(op, i + 1)) {
+            if (i + 1 < s.length() && (s.charAt(i + 1) == op || s.charAt(i + 1) == '=')) { i++; continue; }
+            return i;
+        }
+        return -1;
+    }
+
+    /** code with what is in quotes and parentheses blanked out. */
+    private static String outside(String code) {
+        StringBuilder out = new StringBuilder();
+        int depth = 0;
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c == '"' || c == '\'') {
+                int end = JavaToJs.skipQuoted(code, i);
+                while (i < end) { out.append(' '); i++; }
+                i--;
+                continue;
+            }
+            if (c == ')' || c == ']' || c == '}') depth--;
+            out.append(depth > 0 ? ' ' : c);
+            if (c == '(' || c == '[' || c == '{') depth++;
+        }
+        return out.toString();
+    }
+
     private static final Pattern NAME_OR_NOT = Pattern.compile("!?\\s*([A-Za-z_$][\\w$]*)");
 
     /** `admin` or `!admin`, a boolean: evaluating it can't fail, wherever it is done. */
@@ -1671,6 +1941,11 @@ final class Flow {
     private boolean parts(Val v) { return v.bool != null && decidable(v.bool); }
 
     private boolean decidable(Bool b) {
+        if (b.decidable == null) b.decidable = isDecidable(b);
+        return b.decidable;
+    }
+
+    private boolean isDecidable(Bool b) {
         if ((b.a != null && !decidable(b.a)) || (b.b != null && !decidable(b.b))) return false;
         if (b.op != 'S' || b.flag != null) return true;
         if (b.guarded && bound(b)) return false;
@@ -1693,9 +1968,12 @@ final class Flow {
         switch (b.op) {
             case 'S': return b.flag.name();
             case 'K': return String.valueOf(b.value);
-            case 'V': return b.inPlace ? boolJs(b.a) : js(src.substring(b.from, b.to), b.env, false);
+            case 'V':
+                if (b.choice != null) return "((" + boolJs(b.choice[0]) + ") ? (" + boolJs(b.choice[1]) + ") : (" + boolJs(b.choice[2]) + "))";
+                return js(src.substring(b.from, b.to), b.env, false);
             case 'R': return js(src.substring(b.from, b.to), b.env, false);
             case '!': return "!(" + boolJs(b.a) + ")";
+            case '^': return "!(" + boolJs(b.a) + ") != !(" + boolJs(b.b) + ")";
             default: return "(" + boolJs(b.a) + ") " + b.op + b.op + " (" + boolJs(b.b) + ")";
         }
     }
@@ -1710,6 +1988,8 @@ final class Flow {
 
     /** Gives the parts of a condition that the server decides their flags. */
     private void need(Bool b) {
+        if (b.done) return;
+        b.done = true;
         if (b.a != null) need(b.a);
         if (b.b != null) need(b.b);
         if (b.op != 'S' || b.flag != null) return;
@@ -1733,6 +2013,7 @@ final class Flow {
                 + "Compute it in a local before the if");
         }
         b.flag = new Flag(++flagSeq, b.guarded);
+        if (b.param != null) atStart.add(b.flag.name() + " = " + b.param + ";");
         plan.rawNames.put(b.flag.name(), b.guarded ? "(p." + b.flag.name() + " ?? " + FAILED + ")" : "p." + b.flag.name());
     }
 
@@ -1830,14 +2111,213 @@ final class Flow {
     String capsCode(Unit u, RNode leaf) {
         sendAll = !trimmed();
         Map<String, Val> env = leaf.stmt.env;
+        sends.clear();
+        seen.clear();
+        gates.clear();
+        gateOf.clear();
+        visits = 0;
+        if (u.page) send("__pMap.put(\"__r\", " + u.id + ");\n", Bdd.TRUE);
+        if (u.block) caps(u.root, env, Bdd.TRUE);
+        for (Object[] n : u.needs) caps((String) n[0], (Boolean) n[2], envOf(n[1]), env, Bdd.TRUE);
+        for (Val v : u.pageVals) capsIn(v, env, Bdd.TRUE);
         StringBuilder out = new StringBuilder();
-        Set<Object> done = new HashSet<>();
-        if (u.page) out.append("__pMap.put(\"__r\", ").append(u.id).append(");\n");
-        if (u.block) caps(u.root, env, done, out);
-        for (Object[] n : u.needs) caps((String) n[0], (Boolean) n[2], envOf(n[1]), env, done, out);
-        for (Val v : u.pageVals) capsIn(v, env, done, out);
+        String open = "true";
+        for (Map.Entry<String, Integer> e : sends.entrySet()) {
+            String cond = condition(server(e.getValue()));
+            if (cond.equals("false")) continue;
+            if (!cond.equals(open)) {
+                if (!open.equals("true")) out.append("}\n");
+                if (!cond.equals("true")) out.append("if (").append(cond).append(") {\n");
+                open = cond;
+            }
+            out.append(e.getKey());
+        }
+        if (!open.equals("true")) out.append("}\n");
+        StringBuilder before = new StringBuilder();
+        for (Map.Entry<String, String> g : gates.entrySet()) before.append("final boolean ").append(g.getValue()).append(" = ").append(g.getKey()).append(";\n");
+        return before.append(out).toString();
+    }
+
+    // What browser code needs, it needs on some way through the component. A way is a formula (Bdd) over the conditions
+    // that state decides and those the server decides (flags): the same condition on the same values is the same atom,
+    // so after `if (n > 0 && !admin) return ...;` a later `if (n > 0)` is only for an admin. When every way to a value is
+    // known, what state decides is left out, and what remains is the Java condition to send it.
+
+    private final Bdd ways = new Bdd();
+    private final Map<Flag, Integer> flagVars = new HashMap<>();
+    private final Map<String, Integer> atoms = new HashMap<>();
+    private final Map<Val, Integer> ids = new IdentityHashMap<>();
+    /** Java statements that send something, and the ways on which it is needed. */
+    private final Map<String, Integer> sends = new LinkedHashMap<>();
+    private final Map<Val, Integer> seen = new IdentityHashMap<>();
+    private int visits;
+
+    private void send(String code, int way) { sends.merge(code, way, this::either); }
+
+    // Without room for a formula, more ways count, never fewer
+    private int either(int a, int b) {
+        int c = ways.or(a, b);
+        return c == Bdd.FULL ? Bdd.TRUE : c;
+    }
+
+    private int along(int way, int cond) {
+        int c = ways.and(way, cond);
+        return c == Bdd.FULL ? way : c;
+    }
+
+    private int server(int way) {
+        int c = ways.server(way);
+        return c == Bdd.FULL ? Bdd.TRUE : c;
+    }
+
+    /** {when b is true, when b is false}; both are false for a value that nothing reads. */
+    private int[] when(Bool b) {
+        if (b.when != null && b.whenAt == flagSeq) return b.when;
+        int[] out = whenever(b);
+        // (one that there is no room for is an atom of its own, or any answer)
+        if (out[0] == Bdd.FULL || out[1] == Bdd.FULL) out = atom(null);
+        b.when = out;
+        b.whenAt = flagSeq;
+        return out;
+    }
+
+    private int[] atom(String key) {
+        Integer a = key == null ? null : atoms.get(key);
+        if (a == null) {
+            a = ways.variable(null);
+            if (key != null) atoms.put(key, a);
+        }
+        return a == Bdd.FULL ? new int[] { Bdd.TRUE, Bdd.TRUE } : new int[] { a, ways.not(a) };
+    }
+
+    private int[] whenever(Bool b) {
+        switch (b.op) {
+            case 'S': {
+                if (b.flag == null) return atom(null);
+                int f = flagVars.computeIfAbsent(b.flag, ways::variable);
+                return new int[] { f, ways.not(f) };
+            }
+            case 'K': return new int[] { !b.never && b.value ? Bdd.TRUE : Bdd.FALSE, b.never || b.value ? Bdd.FALSE : Bdd.TRUE };
+            case 'R': return same(b);
+            case 'V':
+                if (b.choice == null) return when(b.a);
+                return choose(when(b.choice[0]), when(b.choice[1]), when(b.choice[2]));
+            case '!': return swap(when(b.a));
+            case '^': {
+                int[] y = when(b.b);
+                return choose(when(b.a), swap(y), y);
+            }
+            default: {
+                int[] x = when(b.a), y = when(b.b);
+                return b.op == '&' ? new int[] { ways.and(x[0], y[0]), ways.or(x[1], y[1]) } : new int[] { ways.or(x[0], y[0]), ways.and(x[1], y[1]) };
+            }
+        }
+    }
+
+    private static int[] swap(int[] x) { return new int[] { x[1], x[0] }; }
+
+    private int[] choose(int[] c, int[] a, int[] b) {
+        return new int[] { ways.or(ways.and(c[0], a[0]), ways.and(c[1], b[0])), ways.or(ways.and(c[0], a[1]), ways.and(c[1], b[1])) };
+    }
+
+    private static final Pattern CALLS = Pattern.compile("([A-Za-z_$][\\w$]*)\\s*\\(");
+    private static final Set<String> PURE = Java8.setOf("equals", "equalsIgnoreCase", "isEmpty", "isBlank", "length", "size", "len", "count", "contains",
+        "containsKey", "containsValue", "startsWith", "endsWith", "get", "charAt", "indexOf", "lastIndexOf", "matches", "compareTo", "compare", "str", "upper",
+        "lower", "trim", "toInt", "abs", "min", "max", "intValue", "longValue", "doubleValue", "booleanValue", "toUpperCase", "toLowerCase", "substring", "isNull",
+        "nonNull", "toString", "valueOf", "parseInt");
+
+    /** The atom of code that reads state: the same one for the same code on the same values, also for its opposite. */
+    private int[] same(Bool b) {
+        String code = b.to > b.from ? bare(src.substring(b.from, b.to)) : "";
+        boolean pure = !code.isEmpty() && code.indexOf("->") < 0 && code.indexOf('{') < 0 && code.indexOf("/*") < 0 && code.indexOf("//") < 0 && assignedIn(code).isEmpty();
+        Matcher m = CALLS.matcher(code);
+        while (pure && m.find()) pure = PURE.contains(m.group(1));
+        if (!pure) return atom(null);
+        boolean no = false;
+        while (code.startsWith("!") && equality(code) < 0 && !BINARY.matcher(outside(code)).find()) {
+            code = bare(code.substring(1));
+            no = !no;
+        }
+        String out = outside(code);
+        boolean simple = JavaToJs.splitTernary(code) == null && topLevel(code, "||") < 0 && topLevel(code, "&&") < 0
+            && single(code, '|') < 0 && single(code, '^') < 0 && single(code, '&') < 0;
+        int eq = simple ? equality(code) : -1;
+        m = COMPARE.matcher(out);
+        if (eq >= 0) {
+            String x = values(code.substring(0, eq), b.env), y = values(code.substring(eq + 2), b.env);
+            no ^= code.charAt(eq) == '!';
+            code = x.compareTo(y) < 0 ? x + "==" + y : y + "==" + x;
+        } else if (simple && m.find() && !m.find(m.end())) {
+            m.find(0);
+            String op = m.group(), x = values(code.substring(0, m.start()), b.env), y = values(code.substring(m.end()), b.env);
+            code = op.charAt(0) == '<' ? y + op.replace('<', '>') + x : x + op + y;
+        } else {
+            code = values(code, b.env);
+        }
+        int[] a = atom(code);
+        return no ? swap(a) : a;
+    }
+
+    private static final Pattern BINARY = Pattern.compile("[-+*/%<>=|&^?]|\\binstanceof\\b");
+    private static final Pattern COMPARE = Pattern.compile("(?<![<>-])[<>]=?(?![<>=])");
+
+    /** code with the value each name has here, without the spaces that mean nothing. */
+    private String values(String code, Map<String, Val> env) {
+        code = bare(code);
+        for (int i = 0; i < 8 && NAME.matcher(code).matches(); i++) {
+            // (`int m = n;`: m is n)
+            Val v = env.get(code);
+            if (v == null || v.kind != V.LEAF || changes(v) || !NAME.matcher(bare(v.code)).matches() || !v.env.containsKey(bare(v.code))) break;
+            code = bare(v.code);
+            env = v.env;
+        }
+        final Map<String, Val> at = env;
+        String named = names(code, false, (n, h) -> {
+            Val v = at.get(n);
+            return v == null ? n : "#" + ids.computeIfAbsent(v, k -> ids.size()) + "#";
+        });
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < named.length(); i++) {
+            char c = named.charAt(i);
+            if (c == '"' || c == '\'') {
+                int end = JavaToJs.skipQuoted(named, i);
+                out.append(named, i, end);
+                i = end - 1;
+            } else if (!Character.isWhitespace(c)) {
+                out.append(c);
+            } else if (out.length() > 0 && i + 1 < named.length() && Character.isJavaIdentifierPart(out.charAt(out.length() - 1)) && Character.isJavaIdentifierPart(named.charAt(i + 1))) {
+                out.append(' ');
+            }
+        }
         return out.toString();
     }
+
+    /** A formula over flags in Java. A flag without a value (it isn't reached, or its code failed) is on neither side. */
+    private String condition(int f) {
+        if (f <= Bdd.TRUE) return String.valueOf(f == Bdd.TRUE);
+        String known = gateOf.get(f);
+        if (known != null) return known;
+        String name = ways.flag(f).name(), yes = "Boolean.TRUE.equals(" + name + ")", no = "Boolean.FALSE.equals(" + name + ")";
+        String h = condition(ways.high(f)), l = condition(ways.low(f));
+        String out;
+        if (l.equals("false")) out = h.equals("true") ? yes : "(" + yes + " && " + h + ")";
+        else if (h.equals("false")) out = l.equals("true") ? no : "(" + no + " && " + l + ")";
+        else if (h.equals("true")) out = "(" + yes + " || " + l + ")";
+        else if (l.equals("true")) out = "(" + no + " || " + h + ")";
+        else out = "((" + yes + " || " + l + ") && (" + no + " || " + h + "))";
+        if (out.length() > 160) {
+            String gate = "__g" + (++gateSeq);
+            String same = gates.putIfAbsent(out, gate);
+            out = same != null ? same : gate;
+        }
+        gateOf.put(f, out);
+        return out;
+    }
+
+    /** Long conditions on what to send, each computed once, and the variable it is in. */
+    private final Map<String, String> gates = new LinkedHashMap<>();
+    private final Map<Integer, String> gateOf = new HashMap<>();
+    private int gateSeq = 0;
 
     /** The component's call()s, with their code as the browser runs it. */
     List<CallSpec> callSpecs() {
@@ -1874,113 +2354,111 @@ final class Flow {
     @SuppressWarnings("unchecked")
     private static Map<String, Val> envOf(Object o) { return (Map<String, Val>) o; }
 
-    private void caps(String code, Map<String, Val> env, Map<String, Val> here, Set<Object> done, StringBuilder out) {
-        caps(code, false, env, here, done, out);
-    }
+    private void caps(String code, Map<String, Val> env, Map<String, Val> here, int way) { caps(code, false, env, here, way); }
 
-    private void caps(String code, boolean handler, Map<String, Val> env, Map<String, Val> here, Set<Object> done, StringBuilder out) {
+    private void caps(String code, boolean handler, Map<String, Val> env, Map<String, Val> here, int way) {
+        // (a handler runs later, with other state than its element was rendered with)
         names(code, handler, (n, h) -> {
             Val v = env.get(n);
-            if (v != null) caps(v, here, done, out);
+            if (v != null) caps(v, here, handler || h ? server(way) : way);
             return n;
         });
     }
 
-    private void caps(RNode n, Map<String, Val> here, Set<Object> done, StringBuilder out) {
-        if (n.kind == 'L') caps(code(n), n.stmt.env, here, done, out);
-        if (n.kind != 'C') return;
-        choose(n.bool, here, done, out, (d, o) -> caps(n.a, here, d, o), (d, o) -> caps(n.b, here, d, o));
-    }
-
-    private interface Side { void caps(Set<Object> done, StringBuilder out); }
-
-    private void choose(Bool bool, Map<String, Val> here, Set<Object> done, StringBuilder out, Side then, Side els) {
+    private void caps(RNode n, Map<String, Val> here, int way) {
+        if (n.kind == 'L') caps(code(n), n.stmt.env, here, way);
+        if (n.kind != 'C' || way == Bdd.FALSE) return;
         if (++work > 100000) throw tooMany(body.get(0));
-        caps(bool, here, done, out);
-        onlyIf(bool.can(true), done, out, then);
-        onlyIf(bool.can(false), done, out, els);
+        int[] when = when(n.bool);
+        caps(n.bool, here, way);
+        caps(n.a, here, along(way, when[0]));
+        caps(n.b, here, along(way, when[1]));
     }
 
-    private static void onlyIf(String cond, Set<Object> done, StringBuilder out, Side side) {
-        // (done also has the ifs this code is in already)
-        if (cond.equals("false")) return;
-        if (cond.equals("true") || done.contains(cond)) { side.caps(done, out); return; }
-        if (cond.indexOf('(') == cond.lastIndexOf('(') && done.contains(opposite(cond))) return;
-        StringBuilder inner = new StringBuilder();
-        Set<Object> in = new HashSet<>(done);
-        in.add(cond);
-        side.caps(in, inner);
-        if (inner.length() > 0) out.append("if (").append(cond).append(") {\n").append(inner).append("}\n");
-    }
-
-    private static String opposite(String flagIs) {
-        return flagIs.startsWith("Boolean.TRUE") ? flagIs.replace("Boolean.TRUE", "Boolean.FALSE") : flagIs.replace("Boolean.FALSE", "Boolean.TRUE");
-    }
-
-    private void caps(Bool b, Map<String, Val> here, Set<Object> done, StringBuilder out) {
+    private void caps(Bool b, Map<String, Val> here, int way) {
+        if (way == Bdd.FALSE) return;
         switch (b.op) {
-            case 'S':
-                if (done.add(b.flag)) out.append("__pMap.put(\"").append(b.flag.name()).append("\", ").append(b.flag.name()).append(");\n");
-                return;
+            case 'S': send("__pMap.put(\"" + b.flag.name() + "\", " + b.flag.name() + ");\n", way); return;
             case 'K': return;
             case 'V':
-                if (b.inPlace) caps(b.a, here, done, out);
-                else caps(src.substring(b.from, b.to), b.env, here, done, out);
+                if (b.choice == null) {
+                    caps(src.substring(b.from, b.to), b.env, here, way);
+                    return;
+                }
+                caps(b.choice[0], here, way);
+                caps(b.choice[1], here, along(way, when(b.choice[0])[0]));
+                caps(b.choice[2], here, along(way, when(b.choice[0])[1]));
                 return;
-            case 'R': caps(src.substring(b.from, b.to), b.env, here, done, out); return;
-            case '!': caps(b.a, here, done, out); return;
+            case 'R': caps(src.substring(b.from, b.to), b.env, here, way); return;
+            case '!': caps(b.a, here, way); return;
             default:
                 // The second operand only matters (and is only sent) when the first lets it
-                caps(b.a, here, done, out);
-                onlyIf(b.a.can(b.op == '&'), done, out, (d, o) -> caps(b.b, here, d, o));
+                caps(b.a, here, way);
+                caps(b.b, here, b.op == '^' ? way : along(way, when(b.a)[b.op == '&' ? 0 : 1]));
         }
     }
 
     /** caps of a value that stands in a tree: a literal is in the code itself. */
-    private void capsIn(Val v, Map<String, Val> here, Set<Object> done, StringBuilder out) {
-        if (!v.literal()) caps(v, here, done, out);
+    private void capsIn(Val v, Map<String, Val> here, int way) {
+        if (!v.literal()) caps(v, here, way);
     }
 
-    private void caps(Val v, Map<String, Val> here, Set<Object> done, StringBuilder out) {
-        if (v.kind == V.UNSET || !done.add(v)) return;
+    private void caps(Val v, Map<String, Val> here, int way) {
+        if (v.kind == V.UNSET || way == Bdd.FALSE) return;
+        // Every new way to a value goes through all it is made of again. When that gets out of hand, first what state
+        // decides no longer counts, then nothing does: more is sent, and each value is seen once more at most
+        if (++visits > 20000) way = visits > 40000 ? Bdd.TRUE : server(way);
+        Integer before = seen.get(v);
+        int all = before == null ? way : either(before, way);
+        if (before != null && all == before) return;
+        seen.put(v, all);
+        if (all == Bdd.TRUE) way = all;
         if (v.derived()) {
-            if (v.kind == V.LEAF && parts(v)) caps(v.bool, here, done, out);
-            else if (v.kind == V.LEAF) caps(v.code, v.env, here, done, out);
-            else if (v.behind) onlyIf(v.bool.can(true), done, out, (d, o) -> capsIn(v.a, here, d, o));
-            else choose(v.bool, here, done, out, (d, o) -> capsIn(v.a, here, d, o), (d, o) -> capsIn(v.b, here, d, o));
+            if (v.kind == V.LEAF && parts(v)) {
+                caps(v.bool, here, way);
+            } else if (v.kind == V.LEAF) {
+                caps(v.code, v.env, here, way);
+            } else {
+                int[] when = when(v.bool);
+                if (!v.behind) caps(v.bool, here, way);
+                capsIn(v.a, here, along(way, when[0]));
+                if (!v.behind) capsIn(v.b, here, along(way, when[1]));
+            }
             return;
         }
         String q = LynJson.quote(v.key != null ? v.key : v.var);
         switch (v.kind) {
             case PROP:
                 if (isNodeType(v.type) || v.var.equals("children")) throw serverMarkup(v);
-                out.append("__pMap.put(").append(q).append(", ").append(here(v, here)).append(");\n");
+                send("__pMap.put(" + q + ", " + here(v, here) + ");\n", way);
                 return;
             case CONTEXT: here(v, here); return; // sent with every island: the page shares it
             case LIVE:
                 if (sendAll) return;
-                out.append("__lynLive.put(").append(q).append(", __lynLiveSpecs.get(").append(q).append("));\n");
-                out.append("__lynState.put(").append(q).append(", ").append(here(v, here)).append(");\n");
+                send("__lynLive.put(" + q + ", __lynLiveSpecs.get(" + q + "));\n", way);
+                send("__lynState.put(" + q + ", " + here(v, here) + ");\n", way);
                 return;
             case CALL: {
                 int i = plan.callVars.get(v.var);
                 usedCalls.add(i);
                 String call = here(v, here);
                 if (copiesOnly) call = "((LynCall) " + call + ")";
-                if (!sendAll) out.append("__pMap.put(\"__k").append(i).append("\", true);\n");
+                if (!sendAll) send("__pMap.put(\"__k" + i + "\", true);\n", way);
                 if (!sendAll) for (String slot : JavaEmitter.CALL_SLOT_NAMES) {
-                    out.append("__lynState.put(").append(LynJson.quote(v.var + "_" + slot)).append(", ").append(call).append('.').append(slot).append(");\n");
+                    send("__lynState.put(" + LynJson.quote(v.var + "_" + slot) + ", " + call + "." + slot + ");\n", way);
                 }
+                // (it runs whenever what it reads changes)
                 CallSpec cs = comp.callSpecs.get(i);
-                caps(cs.targetCode(), cs.isCallback(), v.env, here, done, out);
-                for (String opt : cs.options().values()) caps(opt, v.env, here, done, out);
+                int later = server(way);
+                caps(cs.targetCode(), cs.isCallback(), v.env, here, later);
+                for (String opt : cs.options().values()) caps(opt, v.env, here, later);
                 return;
             }
             case LOST: throw lostError(v);
             default:
                 if (isNodeType(v.type) || v.var.equals("children")) throw serverMarkup(v);
                 if (sendAll && v.kind == V.STATE && !handlerAssigned(v)) return;
-                out.append("__lynState.put(").append(q).append(", ").append(here(v, here)).append(");\n");
+                send("__lynState.put(" + q + ", " + here(v, here) + ");\n", way);
         }
     }
 
@@ -2074,8 +2552,16 @@ final class Flow {
     }
 
     private String set(Bool b, boolean maybe, boolean guarded) {
-        String set = b.flag.name() + " = (" + src.substring(b.from, b.to) + ");";
+        String code = src.substring(b.from, b.to);
+        Map<String, String> copies = finalCopies(code, b.env, 5000 + ++copySeq);
+        StringBuilder before = new StringBuilder();
+        for (Map.Entry<String, String> c : copies.entrySet()) {
+            String type = b.env.get(c.getKey()).type.replaceAll("\\bfinal\\s+", "").trim();
+            before.append("final ").append(type.equals("var") ? "Object" : type).append(' ').append(c.getValue()).append(" = ").append(c.getKey()).append("; ");
+        }
+        String set = b.flag.name() + " = (" + (copies.isEmpty() ? code : rename(code, copies)) + ");";
         if (maybe) set = "if (" + b.flag.name() + " == null) " + set;
+        if (!copies.isEmpty()) set = "{ " + before + set + " }";
         return guarded ? "try { " + set + " } catch (RuntimeException __e) { }\n" : set + "\n";
     }
 
@@ -2088,7 +2574,7 @@ final class Flow {
             case '!': return eval(b.a, maybe);
             default: {
                 String a = eval(b.a, maybe), c = eval(b.b, maybe);
-                String can = b.a.can(b.op == '&');
+                String can = b.eager ? "true" : b.a.can(b.op == '&');
                 return c.isEmpty() || can.equals("true") ? a + c : a + "if (" + can + ") {\n" + c + "}\n";
             }
         }
@@ -2178,7 +2664,7 @@ final class Flow {
             case 'V':
             case 'R': return code;
             case '!': return "!(" + condition(b.a) + ")";
-            default: return "(" + condition(b.a) + " " + b.op + b.op + " " + condition(b.b) + ")";
+            default: return "(" + condition(b.a) + " " + b.op + (b.eager ? " " : b.op + " ") + condition(b.b) + ")";
         }
     }
 
