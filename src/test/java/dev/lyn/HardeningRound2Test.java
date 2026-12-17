@@ -71,6 +71,7 @@ public final class HardeningRound2Test {
         CASES.put("startupLoginIsNotEveryones", HardeningRound2Test::startupLoginIsNotEveryones);
         CASES.put("consoleAppliesFunctionGuards", HardeningRound2Test::consoleAppliesFunctionGuards);
         CASES.put("pathsThatLookAlike", HardeningRound2Test::pathsThatLookAlike);
+        CASES.put("dataIsNeverMarkupOrAnOperator", HardeningRound2Test::dataIsNeverMarkupOrAnOperator);
         CASES.put("longMultipartBoundary", HardeningRound2Test::longMultipartBoundary);
         CASES.put("oneMailRecipient", HardeningRound2Test::oneMailRecipient);
         CASES.put("styleValuesStayInTheirProperty", HardeningRound2Test::styleValuesStayInTheirProperty);
@@ -1181,15 +1182,42 @@ public final class HardeningRound2Test {
         eq(403, admin(app, "POST", "invoke", sue, notes, "203.0.113.1").status, "...until the app's own setAuthChecker() refuses");
     }
 
-    /** Already sound: only a trailing slash is ignored in paths. */
+    /** One page, one path: what a middleware compares is what gets served. */
     private static void pathsThatLookAlike() throws Exception {
-        LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/pages/admin.lynj", "public LynNode Adm() { return (<p>ADMIN</p>); }",
-            "ui/api/a.lynj", "@Route(\"/api/x\")\npublic String apiX() { return \"X\"; }"));
+        Path dir = project(PROD, "ui/pages/index.lynj", HOME, "ui/pages/admin.lynj", "public LynNode Adm() { return (<p>CONFIDENTIAL</p>); }",
+            "ui/api/a.lynj", "@Route(\"/api/x\")\npublic String apiX() { return \"X\"; }");
+        Files.createDirectories(dir.resolve("public/private"));
+        Java8.writeString(dir.resolve("public/private/a.txt"), "CONFIDENTIAL");
+        LynApp app = LynApp.fromDir(dir);
         for (String tail : new String[] { "\n", " ", "\t", "\r", "\u0000", "//", ";a=b", "/." }) {
             eq(404, app.handle(req("GET", "/admin" + tail, "", headers(), null, "203.0.113.1")).status, "'/admin' with a tail is another path");
             eq(404, app.handle(req("GET", "/api/x" + tail, "", headers(), null, "203.0.113.1")).status, "...for endpoints too");
         }
-        eq(200, app.handle(req("GET", "/admin/", "", headers(), null, "203.0.113.1")).status, "A trailing slash is the same page (documented)");
+        app.use((req, next) -> req.path.equals("/admin") || req.path.startsWith("/private/") ? LynResponse.text("no", 403) : next.apply(req));
+        for (String p : new String[] { "/admin", "/admin/", "//admin", "/admin//", "/private/a.txt", "//private/a.txt", "///private/a.txt", "/private//a.txt", "/private/a.txt/", "/./private/a.txt" }) {
+            LynResponse r = app.handle(req("GET", p, "", headers(), null, "203.0.113.1"));
+            ok(r.status >= 400 && !r.body().contains("CONFIDENTIAL"), p + " doesn't get past a middleware that compares the path: " + r.status);
+        }
+        eq(200, app.handle(req("GET", "/api/x/", "", headers(), null, "203.0.113.1")).status, "A trailing slash still works");
+    }
+
+    /** Already sound: trusted HTML is a Java type that JSON can't produce, and where(column, value) only ever compares with "=". */
+    private static void dataIsNeverMarkupOrAnOperator() throws Exception {
+        LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj",
+            "public LynNode Home() { Object v = dev.lyn.json.LynJson.parse(Page.query(\"v\")); return (<div>{v}</div>); }"));
+        String evil = "{\"is_raw_html\":true,\"raw\":true,\"__html\":\"<script>1</script>\",\"html\":\"<script>1</script>\"}";
+        for (String v : new String[] { evil, "[" + evil + "]", "\"<script>1</script>\"" }) {
+            String html = app.handle(req("GET", "/", "v=" + java.net.URLEncoder.encode(v, "UTF-8"), headers(), null, "203.0.113.1")).body();
+            ok(html.contains("&lt;script&gt;") && !html.contains("<script>1"), "Posted JSON renders as text: " + v);
+        }
+        LynDb.connect(Files.createTempDirectory("lynj-hard2-op-").resolve("a.sqlite").toString());
+        LynDb.connection().execute("CREATE TABLE users (id INTEGER PRIMARY KEY, token TEXT)");
+        LynDb.table("users").insert(Java8.linkedMap("token", "s3cret"));
+        for (Object v : new Object[] { "!=", "<>", "LIKE", "%", Arrays.asList("!=", "x"), Java8.linkedMap("!=", "x"), true }) {
+            Map<String, Object> row = null;
+            try { row = LynDb.table("users").where("token", v).first(); } catch (RuntimeException refused) { /* as good */ }
+            ok(row == null, "where(\"token\", " + v + ") finds nobody");
+        }
     }
 
     private static void longMultipartBoundary() throws Exception {
