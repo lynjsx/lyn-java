@@ -32,6 +32,7 @@ public final class LynRequest {
     private static final Pattern FILENAME_RE = Pattern.compile("\\bfilename=\"([^\"]*)\"");
     /** Multipart parts beyond this are ignored (the body size limit bounds memory; this bounds work). */
     public static final int MAX_MULTIPART_PARTS = 1000;
+    private static final int MAX_BOUNDARY = 70;
     /** URL-encoded fields accepted in one query string or form body; more is a 400 (10 MB can hold millions). */
     public static final int MAX_FORM_FIELDS = 10_000;
 
@@ -135,6 +136,8 @@ public final class LynRequest {
         Matcher bm = BOUNDARY_RE.matcher(contentType());
         if (!bm.find()) return;
         String boundary = bm.group(1) != null ? bm.group(1) : bm.group(2);
+        // RFC 2046 allows 70 characters. Searching 10 MB for one of 300,000 takes minutes
+        if (boundary.length() > MAX_BOUNDARY) throw new dev.lyn.LynErrors.HttpError("Multipart boundary too long", 400);
         String delim = "--" + boundary;
         String raw = new String(rawBytes, StandardCharsets.ISO_8859_1);
 
