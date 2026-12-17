@@ -1381,6 +1381,9 @@
       return new DOMParser().parseFromString(html, 'text/html');
     },
     evalScript: null,
+    // How navigation loads a script file the new page has and this one doesn't (a runtime module), as
+    // loadScript(src) returning a promise; replaceable for tests (null: a <script src> element)
+    loadScript: null,
     // Hydration keeps all the text the server wrote until its value changes (not only numbers written another
     // way): for a server whose formatting the browser can't always match, such as "w=" + 3.0 (Java: w=3.0, the
     // browser: w=3); set before the components' code runs

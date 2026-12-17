@@ -1,0 +1,22 @@
+// Islands i1 and i2 on this page: the same ids as / has (its Alpha, and its layout's counter), with other state.
+// Beta has a block the browser renders, so this page needs blocks.js, which / doesn't load.
+public LynNode Beta() {
+    String name = state("beta");
+    int n = state(20);
+    return (
+        <section>
+            <h1 id="b-name">{name}</h1>
+            <button id="b-inc" onClick={() -> { n = n + 1; }}>{n}</button>
+            {n > 20 ? (<p id="b-more">more {n}</p>) : null}
+        </section>
+    );
+}
+
+public LynNode Gamma() {
+    String word = state("gamma");
+    return (<p><b id="g-word">{word}</b><button id="g-set" onClick={() -> { word = word + "!"; }}>set</button></p>);
+}
+
+public LynNode BetaPage() {
+    return (<div><Beta /><Gamma /></div>);
+}

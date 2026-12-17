@@ -167,12 +167,13 @@ function openBrowser(pages, modules, start = '/') {
   return { window, document, errors, uncaught, fullLoads, pages, run, get root() { return root; } };
 }
 
-// (the islands' state scripts are in the slot, so that they come with it: nav.js here doesn't bring the new page's
-// state scripts from the end of <body>)
-const page = (head, islands, scripts, state) => '<!DOCTYPE html><html><head><meta name="lyn-navigation" content="spa">'
-  + '<meta name="lyn-layouts" content=""><meta name="lyn-version" content="1">' + head + '<title>T</title></head><body>'
-  + '<a href="/">Home</a><lyn-slot data-pe-slot="">' + islands + state + '</lyn-slot>'
-  + '<script data-lyn-runtime src="/_lyn/lyn.js"></script>' + scripts + '</body></html>';
+// As Lyn Java lays out a page: the layout's <lyn-slot>, then at the end of <body> the runtime, one script per
+// component and the islands' state (outside the slot; ids i1, i2, ... on every page)
+const page = (head, islands, scripts, state) => '<!DOCTYPE html><html lang="en"><head><title>T</title>'
+  + '<meta name="lyn-version" content="1"><meta name="lyn-navigation" content="spa">' + head
+  + '<meta name="lyn-layouts" content="Layout"></head><body><nav><a href="/">Home</a></nav>'
+  + '<main><lyn-slot data-pe-slot="Layout">' + islands + '</lyn-slot></main>'
+  + '<script src="/_lyn/assets/lyn.js?v=1" data-lyn-runtime></script>' + scripts + state + '</body></html>';
 
 /** Islands First, Broken and Third (names ending in suffix), each a counter button; Broken's script is broken. */
 function three(suffix, broken) {

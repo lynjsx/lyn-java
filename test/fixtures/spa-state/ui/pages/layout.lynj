@@ -1,0 +1,18 @@
+// The layout both pages share, with an island of its own: it is rendered after the page, so its id is the page's
+// island count + 1 (i2 on /, i3 on /beta), and SPA navigation keeps it with its state.
+public LynNode LayoutCounter() {
+    int clicks = state(0);
+    return (<button id="layout-inc" onClick={() -> { clicks = clicks + 1; }}>{clicks}</button>);
+}
+
+public LynNode Layout(Object children) {
+    return (
+        <html lang="en">
+        <head><title>SPA state</title></head>
+        <body>
+            <nav><a href="/">Alpha</a> <a href="/beta">Beta</a> <LayoutCounter /></nav>
+            <main>{children}</main>
+        </body>
+        </html>
+    );
+}
