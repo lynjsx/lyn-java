@@ -44,7 +44,11 @@ public final class JavaToJs {
     /** Java the browser cannot run, found while translating; FileCompiler reports it at its .lynj line. */
     public static final class UnsupportedCode extends RuntimeException {
         private final String needle;
-        public UnsupportedCode(String message, String needle) { super(message); this.needle = needle; }
+        private final int line;
+        public UnsupportedCode(String message, String needle) { this(message, needle, 0); }
+        UnsupportedCode(String message, String needle, int line) { super(message); this.needle = needle; this.line = line; }
+        /** The line to look for it from (0: the component's). */
+        int line() { return line; }
         /** Source text to locate the problem by, e.g. "new BigDecimal". */
         public String needle() { return needle; }
     }
@@ -132,6 +136,23 @@ public final class JavaToJs {
     private boolean allFunctionsKnown = false;
     /** File-level `static final` constants: name -> initializer, inlined where browser code reads them. */
     private Map<String, String> constants = Collections.emptyMap();
+    private Map<String, String> rawNames = Collections.emptyMap();
+    private Map<String, Object[]> derivedHints = Collections.emptyMap();
+    /** Computed values are written where they are read. When that gets out of hand (each reads others), they are functions: name -> code. */
+    private static final int MAX_EXPANSIONS = 1000;
+    private int expansions = 0;
+    private Map<String, String> shared;
+    static final class TooManyExpansions extends RuntimeException {
+        TooManyExpansions() { super(null, null, false, false); }
+    }
+    JavaToJs share() { shared = new LinkedHashMap<>(); return this; }
+    /** The declaration of the functions the code made so far calls ("" for none). */
+    String sharedCode() {
+        if (shared == null || shared.isEmpty()) return "";
+        List<String> fns = new ArrayList<>();
+        for (Map.Entry<String, String> e : shared.entrySet()) fns.add(LynJson.quote(e.getKey()) + ": (s, p) => " + e.getValue());
+        return "const __d = { " + String.join(", ", fns) + " }; ";
+    }
     private final Set<String> expandingConstants = new HashSet<>();
     /** > 0 while translating an event handler (where server functions can be awaited). */
     private int handlerDepth = 0;
@@ -154,6 +175,13 @@ public final class JavaToJs {
         this.allFunctionsKnown = projectServerFns != null;
         if (projectServerFns != null) this.serverFns.addAll(projectServerFns);
         this.constants = fileConstants != null ? fileConstants : Collections.<String, String>emptyMap();
+        return this;
+    }
+
+    /** names: the JavaScript of names the compiler made up; hints: what to say when a derived value can't run in the browser. */
+    JavaToJs with(Map<String, String> names, Map<String, Object[]> hints) {
+        this.rawNames = names;
+        this.derivedHints = hints;
         return this;
     }
 
@@ -529,7 +557,7 @@ public final class JavaToJs {
     }
 
     /** Where a case label ends: its ':' (arrow[0] = 0) or its '->' (arrow[0] = 1), at depth 0; -1 if neither. */
-    private static int caseLabelEnd(String s, int from, int[] arrow) {
+    static int caseLabelEnd(String s, int from, int[] arrow) {
         int pd = 0, bd = 0, sd = 0;
         for (int i = from; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -636,16 +664,30 @@ public final class JavaToJs {
     }
 
     /** A local variable declaration: `final List<Map<String, Object>> a = x, b;` */
-    private static final class Decl {
+    static final class Decl {
+        String type;
+        int nameAt;                                   // where the first name starts
         final List<String> names = new ArrayList<>();
         final List<String> inits = new ArrayList<>(); // null: none
     }
 
-    private static final Pattern LABEL = Pattern.compile("([A-Za-z_$][A-Za-z0-9_$]*)\\s*:(?!:)");
+    private static final Pattern DECLARATOR = Pattern.compile("\\A\\s*[A-Za-z_$][\\w$]*\\s*(?:\\[\\s*\\]\\s*)*(?:=(?!=).*)?\\z", Pattern.DOTALL);
+
+    /** `a = 1, m = new HashMap<String, Object>()` in its two parts: the comma between type arguments isn't one. */
+    static List<String> declarators(String code) {
+        List<String> out = new ArrayList<>();
+        for (String part : splitTopLevel(code, ',')) {
+            if (out.isEmpty() || DECLARATOR.matcher(part).matches()) out.add(part);
+            else out.set(out.size() - 1, out.get(out.size() - 1) + "," + part);
+        }
+        return out;
+    }
+
+    static final Pattern LABEL = Pattern.compile("([A-Za-z_$][A-Za-z0-9_$]*)\\s*:(?!:)");
     private static final Set<String> PRIMITIVES = Java8.setOf("int", "long", "double", "float", "short", "byte", "char", "boolean");
 
     /** The declaration st is, or null when it is no declaration. headerOnly: a for-each variable (no initializer). */
-    private Decl parseDecl(String st, boolean headerOnly) {
+    static Decl parseDecl(String st, boolean headerOnly) {
         int i = 0, len = st.length();
         while (true) {
             i = Analyzer.skipWsAndComments(st, i);
@@ -675,12 +717,15 @@ public final class JavaToJs {
         if (headerOnly) {
             if (after < len) return null;
             Decl d = new Decl();
+            d.type = type;
             d.names.add(st.substring(n, ne));
             d.inits.add(null);
             return d;
         }
         Decl d = new Decl();
-        for (String part : splitTopLevel(st.substring(n), ',')) {
+        d.type = type;
+        d.nameAt = n;
+        for (String part : declarators(st.substring(n))) {
             String p = part.trim();
             int eq = topLevelAssign(p);
             String lhs = (eq < 0 ? p : p.substring(0, eq)).replaceAll("\\[\\s*\\]", "").trim();
@@ -876,7 +921,7 @@ public final class JavaToJs {
         return out;
     }
 
-    private static int topLevelColon(String s) {
+    static int topLevelColon(String s) {
         int pd = 0, bd = 0, sd = 0;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -919,7 +964,7 @@ public final class JavaToJs {
     }
 
     /** Index just past the closing quote of the string or char literal that starts at i. */
-    private static int skipQuoted(String s, int i) {
+    static int skipQuoted(String s, int i) {
         char q = s.charAt(i);
         int j = i + 1;
         while (j < s.length()) {
@@ -1847,13 +1892,40 @@ public final class JavaToJs {
         return true;
     }
 
+    private String derived(String word) {
+        // Its own function in the browser, not the handler's: nothing can be awaited in it
+        int handler = handlerDepth, lambda = lambdaDepth;
+        handlerDepth = lambdaDepth = 0;
+        try {
+            return "__pe.d(s, " + LynJson.quote(word) + ", () => (" + emitExpr(derivedVars.get(word)) + "))";
+        } catch (UnsupportedCode u) {
+            Object[] hint = derivedHints.get(word);
+            if (hint == null || u.line() > 0) throw u;
+            throw new UnsupportedCode(hint[1] + ": " + u.getMessage(), u.needle(), (Integer) hint[0]);
+        } finally {
+            handlerDepth = handler;
+            lambdaDepth = lambda;
+        }
+    }
+
     private String resolveVar(String word) {
         if (word.equals("true") || word.equals("false") || word.equals("null")) return word;
         if (localAliases.containsKey(word)) return localAliases.get(word);
         if (locals.contains(word)) return word;
+        if (rawNames.containsKey(word)) return rawNames.get(word);
         if (stateVars.contains(word)) return "s." + word;
         // computed once per update (and again after a state change) however many bindings read it: see __pe.d
-        if (derivedVars.containsKey(word)) return "__pe.d(s, " + LynJson.quote(word) + ", () => (" + emitExpr(derivedVars.get(word)) + "))";
+        if (derivedVars.containsKey(word)) {
+            if (shared == null) {
+                if (++expansions > MAX_EXPANSIONS) throw new TooManyExpansions();
+                return derived(word);
+            }
+            if (!shared.containsKey(word)) {
+                shared.put(word, "");
+                shared.put(word, derived(word));
+            }
+            return "__d[" + LynJson.quote(word) + "](s, p)";
+        }
         if (propVars.contains(word)) return "p." + word;
         if (constants.containsKey(word) && expandingConstants.add(word)) {
             // A file-level static final constant: its value, written where it is read
@@ -1963,7 +2035,7 @@ public final class JavaToJs {
     private static final Pattern ASSIGN_TARGET = Pattern.compile("\\A[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*|\\[[^\\]]*\\])*\\z");
 
     /** Index of the first `=` at depth 0 that assigns (not `==`, `!=`, `<=`, `>=` or `->`), or -1. */
-    private static int findTopLevelAssignment(String code) {
+    static int findTopLevelAssignment(String code) {
         int pd = 0, bd = 0, sd = 0;
         for (int i = 0; i < code.length(); i++) {
             char c = code.charAt(i);
@@ -1991,7 +2063,7 @@ public final class JavaToJs {
         return -1;
     }
 
-    private static int findLambdaArrow(String code) {
+    static int findLambdaArrow(String code) {
         int pd = 0, bd = 0, sd = 0;
         for (int i = 0; i + 1 < code.length(); i++) {
             char c = code.charAt(i);
@@ -2028,7 +2100,7 @@ public final class JavaToJs {
         return d == 0;
     }
 
-    private static String[] splitTernary(String code) {
+    static String[] splitTernary(String code) {
         int pd = 0, bd = 0, sd = 0, qPos = -1, td = 0;
         for (int i = 0; i < code.length(); i++) {
             char c = code.charAt(i);

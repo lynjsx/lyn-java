@@ -85,7 +85,11 @@ public final class JsEmitter {
 
         for (CompDef comp : analysis.components()) {
             try {
-                emitComponent(comp, serverFns, compJs, compMeta);
+                try {
+                    emitComponent(comp, serverFns, compJs, compMeta, false);
+                } catch (JavaToJs.TooManyExpansions e) {
+                    emitComponent(comp, serverFns, compJs, compMeta, true);
+                }
             } catch (JavaToJs.UnsupportedCode u) {
                 throw unsupportedAt(comp, u);
             }
@@ -97,7 +101,7 @@ public final class JsEmitter {
     private CompileError unsupportedAt(CompDef comp, JavaToJs.UnsupportedCode u) {
         String src = analysis.rawSource() == null ? "" : analysis.rawSource();
         String[] lines = src.split("\n", -1);
-        int from = Math.max(0, comp.line - 1);
+        int from = Math.max(0, (u.line() > 0 ? u.line() : comp.line) - 1);
         for (int pass = 0; pass < 2; pass++) {
             for (int l = pass == 0 ? from : 0; l < lines.length; l++) {
                 int col = lines[l].indexOf(u.needle());
@@ -107,7 +111,7 @@ public final class JsEmitter {
         return new CompileError(u.getMessage(), analysis.file(), Math.max(1, comp.line), 1);
     }
 
-    private void emitComponent(CompDef comp, Set<String> serverFns, Map<String, String> compJs, Map<String, CompMeta> compMeta) {
+    private void emitComponent(CompDef comp, Set<String> serverFns, Map<String, String> compJs, Map<String, CompMeta> compMeta, boolean share) {
         {
             BindingPlan plan = plans.get(comp.name);
             if (plan == null || !comp.isInteractive) {
@@ -117,13 +121,14 @@ public final class JsEmitter {
             }
 
             JavaToJs j2j = new JavaToJs(
-                analysis.jsxNodes(),
+                plan.jsx != null ? plan.jsx : analysis.jsxNodes(),
                 plan.stateVars,
                 plan.derivedVars,
                 plan.propVars,
                 plan.callVars,
                 serverFns
-            ).strict(projectFns, constants(analysis.fields()));
+            ).strict(projectFns, constants(analysis.fields())).with(plan.rawNames, plan.derivedHints);
+            if (share) j2j.share();
 
             Set<String> modules = new LinkedHashSet<>();
             List<String> defParts = new ArrayList<>();
@@ -145,7 +150,9 @@ public final class JsEmitter {
             if (!comp.callSpecs.isEmpty()) {
                 modules.add("call");
                 List<String> callObjs = new ArrayList<>();
-                for (CallSpec cs : comp.callSpecs) {
+                for (int i = 0; i < comp.callSpecs.size(); i++) {
+                    CallSpec cs = plan.callSpecs.get(i);
+                    boolean guarded = plan.guardedCalls.contains(i);
                     List<String> fields = new ArrayList<>();
                     String vn = cs.varName();
                     fields.add("vars: { \"data\": " + LynJson.quote(vn + "_data")
@@ -162,7 +169,11 @@ public final class JsEmitter {
                     } else {
                         fields.add("url: (s, p) => (" + j2j.emitExpr(cs.targetCode()) + ")");
                         for (String opt : CALL_OPTIONS) {
-                            if (cs.options().containsKey(opt)) {
+                            if (opt.equals("lazy") && guarded) {
+                                // A return whose markup doesn't use the call sends nothing for it, and doesn't run it
+                                String lazy = cs.options().containsKey(opt) ? " || (" + j2j.emitExpr(cs.options().get(opt)) + ")" : "";
+                                fields.add("lazy: (s, p) => (!p.__k" + i + lazy + ")");
+                            } else if (cs.options().containsKey(opt)) {
                                 fields.add(opt + ": (s, p) => (" + j2j.emitExpr(cs.options().get(opt)) + ")");
                             }
                         }
@@ -206,9 +217,9 @@ public final class JsEmitter {
                 defParts.add("blocks: { " + String.join(", ", bls) + " }");
             }
 
-            if (!comp.pageBindings.isEmpty()) {
+            if (!plan.pageBindings.isEmpty()) {
                 List<String> pbs = new ArrayList<>();
-                for (PageBinding pb : comp.pageBindings) {
+                for (PageBinding pb : plan.pageBindings) {
                     pbs.add("{ kind: " + LynJson.quote(pb.kind()) + ", fn: (s, p) => (" + j2j.emitExpr(pb.exprCode()) + ") }");
                     if (pb.kind().equals("redirect")) modules.add("nav");
                 }
@@ -222,7 +233,9 @@ public final class JsEmitter {
             if (comp.usesNav) modules.add("nav");
             modules.addAll(j2j.usedModules());
 
-            String regJs = "__lyn.register(" + LynJson.quote(comp.name) + ", { " + String.join(", ", defParts) + " });\n";
+            String def = "{ " + String.join(", ", defParts) + " }", shared = j2j.sharedCode();
+            if (!shared.isEmpty()) def = "(() => { " + shared + "return " + def + "; })()";
+            String regJs = "__lyn.register(" + LynJson.quote(comp.name) + ", " + def + ");\n";
             List<String> modList = new ArrayList<>(modules);
             Collections.sort(modList);
             List<String> jvList = new ArrayList<>(j2j.usedJv());

@@ -14,8 +14,9 @@ public final class JavaEmitter {
         "area", "base", "br", "col", "embed", "hr", "img", "input",
         "link", "meta", "param", "source", "track", "wbr"
     );
-    private static final Pattern JSX_REF = Pattern.compile("__lyn_jsx__\\((\\d+)\\)");
-    private static final List<String> CALL_SLOT_NAMES = Java8.listOf("data", "status", "error", "loading", "progress", "errorData", "code");
+    static final Pattern JSX_REF = Pattern.compile("__lyn_jsx__\\((\\d+)\\)");
+    static final Pattern JSX_ALONE = Pattern.compile("\\s*__lyn_jsx__\\((\\d+)\\)\\s*");
+    static final List<String> CALL_SLOT_NAMES = Java8.listOf("data", "status", "error", "loading", "progress", "errorData", "code");
 
     public static final class EventBind {
         private final int el; private final String event; private final String code;
@@ -53,9 +54,22 @@ public final class JavaEmitter {
         public final List<BlockBind> blocks = new ArrayList<>();
         public int elSeq = 0, textSeq = 0, blockSeq = 0;
         public boolean rootTagged = false;
+        /** The reactive Page.title/head/redirect calls. */
+        final List<PageBinding> pageBindings = new ArrayList<>();
+        /** The component's markup: the file's, then copies whose names are the browser's. */
+        List<JsxNode> jsx;
+        /** The component's call()s, their code with the browser's names. */
+        List<CallSpec> callSpecs;
+        /** Names the compiler made up (results of conditions the server decides) -> their JavaScript. */
+        final Map<String, String> rawNames = new HashMap<>();
+        /** Derived value -> {line, what to say when the browser can't compute it}. */
+        final Map<String, Object[]> derivedHints = new HashMap<>();
+        /** The calls (by number) that only some of the component's returns use. */
+        final Set<Integer> guardedCalls = new HashSet<>();
 
         public BindingPlan(CompDef comp) {
             this.comp = comp;
+            this.callSpecs = comp.callSpecs;
             for (Param p : comp.params) propVars.add(p.name());
             for (StateVar sv : comp.stateVars) stateVars.add(sv.name());
             for (ContextVar cv : comp.contextVars) stateVars.add(cv.name());
@@ -67,7 +81,6 @@ public final class JavaEmitter {
                     stateVars.add(cs.varName() + "_" + slot);
                 }
             }
-            for (DerivedVar dv : comp.derivedVars) derivedVars.put(dv.name(), dv.exprCode());
         }
     }
 
@@ -101,7 +114,7 @@ public final class JavaEmitter {
 
     private final Analysis analysis;
     private final String className;
-    private final List<JsxNode> jsx;
+    private List<JsxNode> jsx;
     private final Map<String, String> fnReturnTypes = new HashMap<>();
 
     public JavaEmitter(Analysis analysis, String className) {
@@ -195,9 +208,8 @@ public final class JavaEmitter {
 
     private void emitComponent(StringBuilder sb, CompDef comp, BindingPlan plan) {
         boolean interactive = comp.isInteractive;
-        Set<String> reactive = new HashSet<>(plan.stateVars);
-        reactive.addAll(plan.derivedVars.keySet());
-        reactive.addAll(plan.callVars.keySet());
+        flow = Flow.parse(comp, analysis.file());
+        Returns returns = interactive ? planComponent(comp, plan) : null;
 
         mark(sb, comp.line, false);
         sb.append("    public LynNode ").append(comp.name).append("(Map<String, Object> __props) {\n");
@@ -219,167 +231,330 @@ public final class JavaEmitter {
             sb.append("        String __lynId = __ctx != null ? __ctx.nextIslandId() : \"i1\";\n");
             sb.append("        Map<String, Object> __lynLive = new LinkedHashMap<String, Object>();\n");
             sb.append("        Map<String, Object> __lynState = new LinkedHashMap<String, Object>();\n");
+            sb.append("        Map<String, Object> __pMap = new LinkedHashMap<String, Object>();\n");
+            if (flow.trimmed() && !comp.liveVars.isEmpty()) {
+                sb.append("        Map<String, Object> __lynLiveSpecs = new LinkedHashMap<String, Object>();\n");
+            }
+            for (int i = 1; i <= flow.flagCount(); i++) sb.append("        Boolean __c").append(i).append(" = null;\n");
+            for (String m : flow.mirrors) sb.append("        Object ").append(m).append(" = null;\n");
+            for (String line : flow.atStart) sb.append("        ").append(line).append('\n');
         }
 
-        Pattern pVar = Pattern.compile("\\A((?:var|[A-Za-z_][A-Za-z0-9_.<>?,\\[\\]\\s]*?))\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+)\\z", Pattern.DOTALL);
-
-        StringBuilder bodyBuf = sb; // statements go straight into sb so each can be mapped to its source line
-        Map<String, String> plainLocals = new LinkedHashMap<>(); // name -> initializer, of the body's other locals
-        for (int i = 0; i < comp.stmts.size(); i++) {
-            String s = comp.stmts.get(i).trim();
-            if (s.isEmpty()) continue;
-            int stmtLine = i < comp.stmtLines.size() ? comp.stmtLines.get(i) : comp.line;
-            mark(sb, stmtLine, false);
-            String noSemi = s.endsWith(";") ? s.substring(0, s.length() - 1).trim() : s;
-
-            if (noSemi.startsWith("return ") || noSemi.startsWith("return(")) {
-                String retExpr = noSemi.substring(6).trim();
-                String compiledRet = replaceJsx(retExpr, plan, reactive, interactive, true);
-                if (interactive) {
-                    emitStatePopulators(bodyBuf, comp);
-                    for (String local : browserLocals(plan, plainLocals)) {
-                        bodyBuf.append("        __lynState.put(").append(LynJson.quote(local)).append(", ").append(local).append(");\n");
-                    }
-                    bodyBuf.append("        String __html = _renderChild(").append(compiledRet).append(");\n");
-                    if (!plan.rootTagged) {
-                        bodyBuf.append("        __html = \"<div data-pe-id=\\\"\" + __lynId + \"\\\" data-pe-comp=\\\"").append(comp.name).append("\\\">\" + __html + \"</div>\";\n");
-                    }
-                    bodyBuf.append("        if (__ctx != null) {\n");
-                    bodyBuf.append("            Map<String, Object> __pMap = new LinkedHashMap<String, Object>();\n");
-                    for (Param p : comp.params) {
-                        if (!p.name().equals("children")) {
-                            bodyBuf.append("            __pMap.put(").append(LynJson.quote(p.name())).append(", ").append(p.name()).append(");\n");
-                        }
-                    }
-                    bodyBuf.append("            __ctx.registerIsland(__lynId, ").append(LynJson.quote(comp.name))
-                           .append(", __lynState, __pMap, __lynLive, __metaModules(").append(LynJson.quote(comp.name))
-                           .append("), __metaJv(").append(LynJson.quote(comp.name)).append("));\n");
-                    bodyBuf.append("        }\n");
-                    bodyBuf.append("        return rawHtml(__html);\n");
-                } else {
-                    bodyBuf.append("        return rawHtml(_renderChild(").append(compiledRet).append("));\n");
-                }
-                continue;
-            }
-
-            Matcher vm = pVar.matcher(noSemi);
-            if (vm.matches()) {
-                String declType = vm.group(1).trim();
-                String vn = vm.group(2).trim();
-                String rhs = vm.group(3).trim();
-
-                if (Analyzer.isWholeCall(rhs, "state")) {
-                    String init = replaceStaticJsx(Analyzer.extractCallArgs(rhs));
-                    if (init.isEmpty()) init = "null";
-                    String resolvedType = declType.equals("var") ? inferJava8Type(init) : declType;
-                    bodyBuf.append("        ").append(resolvedType).append(' ').append(vn).append(" = (").append(init).append(");\n");
-                    continue;
-                }
-                if (Analyzer.isWholeCall(rhs, "context")) {
-                    List<String> args = Analyzer.splitArgs(Analyzer.extractCallArgs(rhs));
-                    String k = args.get(0);
-                    String def = args.size() > 1 ? args.get(1) : "null";
-                    String resolvedType = declType.equals("var") ? inferJava8Type(def) : declType;
-                    bodyBuf.append("        ").append(resolvedType).append(' ').append(vn)
-                           .append(" = _contextGet(").append(k).append(", ").append(def).append(");\n");
-                    continue;
-                }
-                if (Analyzer.isWholeCall(rhs, "live")) {
-                    List<String> args = Analyzer.splitArgs(Analyzer.extractCallArgs(rhs));
-                    String chCode = args.size() >= 2 ? args.get(0) : null;
-                    String initCode = args.size() >= 2 ? args.get(1) : args.get(0);
-                    String[] rpcInfo = extractRpcCall(initCode);
-                    String chExpr = chCode != null ? chCode : (rpcInfo[0] != null ? LynJson.quote(rpcInfo[0]) : LynJson.quote(vn));
-                    String rpcLit = rpcInfo[0] != null ? LynJson.quote(rpcInfo[0]) : "null";
-                    String argsList = (rpcInfo[1] != null && !Java8.isBlank(rpcInfo[1])) ? ("Java8.listOf(" + rpcInfo[1] + ")") : "Collections.emptyList()";
-                    String resolvedType = declType.equals("var") ? inferJava8LiveType(initCode, rpcInfo[0]) : declType;
-                    bodyBuf.append("        ").append(resolvedType).append(' ').append(vn).append(" = (").append(initCode).append(");\n");
-                    if (interactive) {
-                        bodyBuf.append("        __lynLive.put(").append(LynJson.quote(vn)).append(", _liveSpec(")
-                               .append(chExpr).append(", ").append(rpcLit).append(", ").append(argsList).append("));\n");
-                    }
-                    continue;
-                }
-                if (Analyzer.isWholeCall(rhs, "call")) {
-                    bodyBuf.append("        LynCall ").append(vn).append(" = new LynCall();\n");
-                    continue;
-                }
-                if (!plan.derivedVars.containsKey(vn)) plainLocals.put(vn, rhs);
-                if (declType.equals("var")) {
-                    String resolvedType = inferJava8Type(rhs);
-                    String compiledRhs = replaceStaticJsx(rhs);
-                    bodyBuf.append("        ").append(resolvedType).append(' ').append(vn).append(" = ").append(compiledRhs).append(";\n");
-                    continue;
-                }
-            }
-
-            String compiled = replaceStaticJsx(s);
-            if (!compiled.endsWith(";") && !compiled.endsWith("}")) compiled += ";";
-            mark(sb, stmtLine, true); // copied as written: a multi-line statement keeps its line structure
-            bodyBuf.append("        ").append(compiled).append('\n');
-        }
+        new Body(sb, comp, returns).write();
 
         mark(sb, comp.line, false);
         sb.append("    }\n");
+        jsx = analysis.jsxNodes();
+        flow = null;
     }
 
-    /**
-     * The component's plain locals (not state, not derived from it) that its browser code reads: the browser gets the
-     * value the server computed, in the island's state (a local holding JSX is computed in the browser instead).
-     * Without this, `List<String> ids = loadIds();` read in a handler or a reactive block is a ReferenceError there.
-     */
-    private List<String> browserLocals(BindingPlan plan, Map<String, String> plainLocals) {
-        List<String> code = new ArrayList<>();
-        for (EventBind ev : plan.events) code.add(ev.code());
-        for (TextBind tx : plan.texts) code.add(tx.code());
-        for (AttrBind at : plan.attrs) code.add(at.code());
-        for (BlockBind bl : plan.blocks) code.add(bl.code());
-        code.addAll(plan.derivedVars.values());
-        for (PageBinding pb : plan.comp.pageBindings) code.add(pb.exprCode());
-        for (CallSpec cs : plan.comp.callSpecs) {
-            code.add(cs.targetCode());
-            code.addAll(cs.options().values());
-        }
-        // Handlers and blocks can hold JSX, whose own expressions read locals too
-        List<String> expanded = new ArrayList<>();
-        for (String c : code) expandJsxCode(c, expanded, 0);
+    /** The component being emitted, and the return whose markup is. */
+    private Flow flow;
+    private Flow.Unit unit;
+    private Map<String, Flow.Val> env;
+    private Map<String, String> copies = Collections.emptyMap();
 
-        List<String> out = new ArrayList<>();
-        for (Map.Entry<String, String> e : plainLocals.entrySet()) {
-            String name = e.getKey();
-            if (plan.stateVars.contains(name) || plan.propVars.contains(name) || plan.callVars.containsKey(name)) continue;
-            Set<String> one = Collections.singleton(name);
-            boolean read = false;
-            for (String c : expanded) if (Analyzer.readsAny(c, one)) { read = true; break; }
-            if (!read) continue;
-            if (JSX_REF.matcher(e.getValue()).find()) {
-                plan.derivedVars.put(name, e.getValue());
-            } else {
-                plan.stateVars.add(name);
-                out.add(name);
+    /** The Java of each return: what it renders and what it sends to the browser. */
+    private static final class Returns {
+        final Map<Flow.RNode, String> html = new HashMap<>();
+        final Map<Flow.RNode, String> caps = new HashMap<>();
+        final Map<Flow.RNode, Map<String, String>> copies = new HashMap<>();
+        final Set<Flow.RNode> tagged = new HashSet<>();
+        /** Units whose returns send the same long list: it is written once, after the body. */
+        final Map<Flow.Unit, String> shared = new LinkedHashMap<>();
+    }
+
+    /** Finds the component's bindings, return by return. */
+    private Returns planComponent(CompDef comp, BindingPlan plan) {
+        jsx = new ArrayList<>(analysis.jsxNodes());
+        plan.jsx = jsx;
+        flow.rawSource = analysis.rawSource();
+        flow.analyze(plan, jsx, fnReturnTypes.keySet());
+        Returns out = new Returns();
+        int copySeq = 0;
+        for (Flow.Unit u : flow.units) {
+            unit = u;
+            int before = plan.elSeq + plan.textSeq + plan.blockSeq;
+            if (u.block) {
+                flow.planBlock(u, ++plan.blockSeq);
+                plan.blocks.add(new BlockBind(u.blockId, u.js));
+            }
+            for (Flow.RNode leaf : u.leaves) {
+                env = leaf.stmt.env;
+                String code = flow.code(leaf);
+                copies = flow.finalCopies(code, env, ++copySeq);
+                out.copies.put(leaf, copies);
+                plan.rootTagged = false;
+                String html = code.trim().isEmpty() ? "null" : u.block ? replaceStaticJsx(code) : replaceJsx(code, plan, true);
+                out.html.put(leaf, html);
+                if (plan.rootTagged) out.tagged.add(leaf);
+            }
+            u.plain = plan.elSeq + plan.textSeq + plan.blockSeq == before;
+        }
+        copies = Collections.emptyMap();
+        plan.callSpecs = flow.callSpecs();
+        for (String[] p : flow.pageBindings()) plan.pageBindings.add(new PageBinding(p[0], p[1]));
+        boolean trimmed = flow.trimmed();
+        for (int pass = 0; pass < 2; pass++) {
+            for (Flow.Unit u : flow.units) for (Flow.RNode leaf : u.leaves) out.caps.put(leaf, flow.capsCode(u, leaf));
+            if (pass > 0 || !flow.useOtherCalls()) break;
+        }
+        for (Flow.Unit u : flow.units) {
+            int size = 0;
+            for (Flow.RNode leaf : u.leaves) size += out.caps.get(leaf).length();
+            if (u.block && u.leaves.size() > 2 && size > 8000) {
+                StringBuilder caps = new StringBuilder(flow.sharedCapsCode(u));
+                for (ContextVar cv : comp.contextVars) {
+                    String copy = flow.copyOf(cv.name(), u);
+                    if (copy != null) caps.append("__lynState.put(").append(LynJson.quote(cv.name())).append(", ").append(copy).append(");\n");
+                }
+                out.shared.put(u, caps.toString());
             }
         }
+        if (trimmed) plan.guardedCalls.addAll(flow.guardedCalls());
+        for (Flow.Unit u : flow.units) u.plain &= flow.units.size() > 1 && !u.page && u.needs.isEmpty();
+        unit = null;
+        env = null;
         return out;
     }
 
-    private void expandJsxCode(String code, List<String> out, int depth) {
-        out.add(code);
-        if (depth > 50) return;
-        Matcher m = JSX_REF.matcher(code);
-        while (m.find()) collectJsxCode(jsx.get(Integer.parseInt(m.group(1))), out, depth + 1);
-    }
+    /** Writes a component's body: its statements as written, each on its source line, with what the compiler adds between. */
+    private final class Body {
+        private final StringBuilder sb;
+        private final CompDef comp;
+        private final Returns returns;         // null: the component is static
+        private final String src = flow.src();
+        private final Map<String, String> types = new HashMap<>(); // of locals declared with var
+        private int copySeq = 1000;
 
-    private void collectJsxCode(JsxNode node, List<String> out, int depth) {
-        if (node instanceof Element) {
-            for (Attr a : ((Element) node).attrs()) if (a.kind().equals("expr")) expandJsxCode(a.value(), out, depth);
-            for (JsxNode c : ((Element) node).children()) collectJsxCode(c, out, depth);
-        } else if (node instanceof Component) {
-            for (Attr a : ((Component) node).attrs()) if (a.kind().equals("expr")) expandJsxCode(a.value(), out, depth);
-            for (JsxNode c : ((Component) node).children()) collectJsxCode(c, out, depth);
-        } else if (node instanceof Fragment) {
-            for (JsxNode c : ((Fragment) node).children()) collectJsxCode(c, out, depth);
-        } else if (node instanceof Expr) {
-            expandJsxCode(((Expr) node).code(), out, depth);
+        Body(StringBuilder sb, CompDef comp, Returns returns) { this.sb = sb; this.comp = comp; this.returns = returns; }
+
+        void write() {
+            List<Flow.Unit> shared = returns == null ? new ArrayList<Flow.Unit>() : new ArrayList<>(returns.shared.keySet());
+            if (!shared.isEmpty()) added(0, "String __uhtml = null;");
+            for (Flow.Unit u : shared) added(0, "__u" + u.id + ": {");
+            for (Flow.Stmt s : flow.body) stmt(s);
+            Collections.reverse(shared);
+            for (Flow.Unit u : shared) {
+                added(0, "}\n{");
+                added(0, returns.shared.get(u));
+                island(0, block(u, "__uhtml"));
+                added(0, "}");
+            }
+        }
+
+        private String attrs() { return "data-pe-id=\\\"\" + __lynId + \"\\\" data-pe-comp=\\\"" + comp.name + "\\\""; }
+
+        /** A return the browser switches: its markers, in an element that isn't there for the page's layout. */
+        private String block(Flow.Unit u, String html) {
+            return "\"<div " + attrs() + " style=\\\"display:contents\\\"><!--pe:b:" + u.blockId + "-->\" + " + html + " + \"<!--/pe:b:" + u.blockId + "--></div>\"";
+        }
+
+        private void island(int at, String html) {
+            String name = LynJson.quote(comp.name);
+            added(at, "if (__ctx != null) {\n__ctx.registerIsland(__lynId, " + name + ", __lynState, __pMap, __lynLive, __metaModules(" + name + "), __metaJv(" + name
+                + "));\n}\nreturn rawHtml(" + html + ");");
+        }
+
+        private void newline() { if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') sb.append('\n'); }
+
+        /** Code as written, at pos in the source. */
+        private void source(int pos, String code) {
+            if (Java8.isBlank(code)) return;
+            newline();
+            mark(sb, flow.line(pos), true);
+            sb.append(code).append('\n');
+        }
+
+        /** Code of the compiler's own, for what stands at pos. */
+        private void added(int pos, String code) {
+            if (code == null || code.isEmpty()) return;
+            newline();
+            mark(sb, flow.line(pos), false);
+            sb.append(code).append('\n');
+        }
+
+        private void stmt(Flow.Stmt s) {
+            if (s.braceless) added(s.from, "{");
+            if (s.braceless && s.parent.kind == Flow.Kind.IF && s.parent.then.contains(s)) added(s.from, flow.atThen(s.parent));
+            switch (s.kind) {
+                case IF:
+                case BLOCK:
+                case COMPOUND: {
+                    added(s.from, flow.before(s));
+                    int pos = s.from;
+                    if (s.kind == Flow.Kind.IF && s.bool != null) {
+                        source(pos, src.substring(pos, s.exprFrom));
+                        source(s.exprFrom, replaceStaticJsx(flow.condition(s.bool)));
+                        pos = s.exprTo;
+                        String first = flow.atThen(s);
+                        if (first != null && (s.then.isEmpty() || !s.then.get(0).braceless)) {
+                            source(pos, src.substring(pos, s.thenStart));
+                            added(s.thenStart, first);
+                            pos = s.thenStart;
+                        }
+                    }
+                    for (Flow.Stmt k : s.kids) {
+                        String gap = src.substring(pos, k.from);
+                        source(pos, k.head != null ? "" : replaceStaticJsx(gap));
+                        stmt(k);
+                        pos = k.to;
+                    }
+                    source(pos, replaceStaticJsx(src.substring(pos, s.to)));
+                    break;
+                }
+                case RETURN:
+                    returns(s);
+                    break;
+                case DECL:
+                    added(s.from, flow.before(s));
+                    if (s.names.size() != 1 || s.inits.get(0) == null || !(reactive(s) || inferred(s))) written(s);
+                    break;
+                default:
+                    added(s.from, flow.before(s));
+                    written(s);
+            }
+            for (String line : s.after) added(s.from, line);
+            if (s.braceless) added(s.from, "}");
+        }
+
+        /** A statement as written, but for a condition the server has decided already and locals that lambdas read. */
+        private void written(Flow.Stmt s) {
+            String code = expression(s, s.from, s.to);
+            if (s.head != null) code = s.head + code;
+            if (s.kind == Flow.Kind.DECL ? !code.trim().endsWith(";") : s.parent == null && !code.trim().endsWith(";") && !code.trim().endsWith("}")) code += ";";
+            source(s.from, code);
+            copies = Collections.emptyMap();
+        }
+
+        private String expression(Flow.Stmt s, int from, int to) {
+            if (returns != null && s.env != null && s.exprTo > s.exprFrom) {
+                copies = flow.finalCopies(src.substring(s.exprFrom, s.exprTo), s.env, ++copySeq);
+                copy(s.from, copies, s.env);
+            }
+            if (s.bool == null || s.ternary == null) return head(from, s) + replaceStaticJsx(src.substring(Math.max(from, start(s, from)), to));
+            return head(from, s) + replaceStaticJsx(src.substring(Math.max(from, start(s, from)), s.ternary[0]) + flow.condition(s.bool) + src.substring(s.ternary[1], to));
+        }
+
+        /** The part before the expression: `label =` assigns the local itself, not its copy. */
+        private int start(Flow.Stmt s, int from) { return s.kind == Flow.Kind.ASSIGN || s.kind == Flow.Kind.DECL ? Math.max(from, s.exprFrom) : from; }
+        private String head(int from, Flow.Stmt s) { return src.substring(from, start(s, from)); }
+
+        private void copy(int pos, Map<String, String> names, Map<String, Flow.Val> env) {
+            for (Map.Entry<String, String> e : names.entrySet()) {
+                String type = env.get(e.getKey()).type;
+                if (type.trim().equals("var")) type = types.getOrDefault(e.getKey(), "Object");
+                added(pos, "final " + type.replaceAll("\\bfinal\\s+", "") + " " + e.getValue() + " = " + e.getKey() + ";");
+            }
+        }
+
+        /** `var` at the top of the body, which Java 8 doesn't have. */
+        private boolean inferred(Flow.Stmt s) {
+            if (!s.type.equals("var") || s.parent != null) return false;
+            String type = inferJava8Type(s.inits.get(0));
+            types.put(s.names.get(0), type);
+            String code = expression(s, s.exprFrom, s.exprTo);
+            source(s.from, type + " " + s.names.get(0) + " = " + code + ";");
+            copies = Collections.emptyMap();
+            return true;
+        }
+
+        /** state(...), context(...), live(...) and call(...). */
+        private boolean reactive(Flow.Stmt s) {
+            if (s.parent != null) return false;
+            String vn = s.names.get(0), rhs = s.inits.get(0).trim(), declType = s.type;
+            boolean var = declType.equals("var");
+            if (Analyzer.isWholeCall(rhs, "state")) {
+                String init = replaceStaticJsx(Analyzer.extractCallArgs(rhs));
+                if (init.isEmpty()) init = "null";
+                String type = var ? inferJava8Type(init) : declType;
+                types.put(vn, type);
+                added(s.from, type + " " + vn + " = (" + init + ");");
+                return true;
+            }
+            if (Analyzer.isWholeCall(rhs, "context")) {
+                List<String> args = Analyzer.splitArgs(Analyzer.extractCallArgs(rhs));
+                String def = args.size() > 1 ? args.get(1) : "null";
+                String type = var ? inferJava8Type(def) : declType;
+                types.put(vn, type);
+                added(s.from, type + " " + vn + " = _contextGet(" + args.get(0) + ", " + def + ");");
+                return true;
+            }
+            if (Analyzer.isWholeCall(rhs, "live")) {
+                List<String> args = Analyzer.splitArgs(Analyzer.extractCallArgs(rhs));
+                String chCode = args.size() >= 2 ? args.get(0) : null;
+                String initCode = args.size() >= 2 ? args.get(1) : args.get(0);
+                String[] rpcInfo = extractRpcCall(initCode);
+                String chExpr = chCode != null ? chCode : (rpcInfo[0] != null ? LynJson.quote(rpcInfo[0]) : LynJson.quote(vn));
+                String rpcLit = rpcInfo[0] != null ? LynJson.quote(rpcInfo[0]) : "null";
+                String argsList = (rpcInfo[1] != null && !Java8.isBlank(rpcInfo[1])) ? ("Java8.listOf(" + rpcInfo[1] + ")") : "Collections.emptyList()";
+                String type = var ? inferJava8LiveType(initCode, rpcInfo[0]) : declType;
+                types.put(vn, type);
+                added(s.from, type + " " + vn + " = (" + initCode + ");");
+                if (returns != null) {
+                    added(s.from, (flow.trimmed() ? "__lynLiveSpecs" : "__lynLive") + ".put(" + LynJson.quote(vn) + ", _liveSpec(" + chExpr + ", " + rpcLit
+                        + ", " + argsList + "));");
+                }
+                return true;
+            }
+            if (Analyzer.isWholeCall(rhs, "call")) {
+                added(s.from, "LynCall " + vn + " = new LynCall();");
+                return true;
+            }
+            return false;
+        }
+
+        private void returns(Flow.Stmt s) {
+            if (returns == null || s.result == null) {
+                String code = src.substring(s.exprFrom, s.exprTo).trim();
+                added(s.exprTo > s.exprFrom ? Analyzer.skipWsAndComments(src, s.exprFrom) : s.from,
+                    "return rawHtml(_renderChild(" + (code.isEmpty() ? "null" : replaceStaticJsx(code)) + "));");
+                return;
+            }
+            added(s.from, "{");
+            added(s.from, flow.beforeReturn(s));
+            result(s.result);
+            added(s.from, "}");
+        }
+
+        private void result(Flow.RNode n) {
+            if (n.kind == 'C') {
+                added(n.stmt.from, "if (" + replaceStaticJsx(flow.condition(n.bool)) + ") {");
+                result(n.a);
+                added(n.stmt.from, "} else {");
+                result(n.b);
+                added(n.stmt.from, "}");
+                return;
+            }
+            Flow.Unit u = n.unit;
+            int at = n.from;
+            String html = returns.html.get(n);
+            if (u == null || html == null) { // no way leads here
+                added(at, "return rawHtml(\"\");");
+                return;
+            }
+            copy(at, returns.copies.get(n), n.stmt.env);
+            if (u.plain) {
+                added(at, "return rawHtml(_renderChild(" + html + "));");
+                return;
+            }
+            if (returns.shared.containsKey(u)) {
+                added(at, "__uhtml = _renderChild(" + html + ");\nbreak __u" + u.id + ";");
+                return;
+            }
+            added(at, returns.caps.get(n));
+            if (!flow.trimmed()) {
+                added(at, statePopulators(comp));
+            } else {
+                // Every island on the page shares a context, so its value is always there
+                for (ContextVar cv : comp.contextVars) {
+                    if (n.stmt.env.containsKey(cv.name())) added(at, "__lynState.put(" + LynJson.quote(cv.name()) + ", " + cv.name() + ");");
+                }
+            }
+            added(at, "String __html = _renderChild(" + html + ");");
+            if (u.block) island(at, block(u, "__html"));
+            else if (!returns.tagged.contains(n)) island(at, "\"<div " + attrs() + ">\" + __html + \"</div>\"");
+            else island(at, "__html");
         }
     }
 
@@ -411,7 +586,8 @@ public final class JavaEmitter {
         return inferJava8Type(initCode);
     }
 
-    private void emitStatePopulators(StringBuilder out, CompDef comp) {
+    private static String statePopulators(CompDef comp) {
+        StringBuilder out = new StringBuilder();
         for (StateVar sv : comp.stateVars) {
             out.append("        __lynState.put(").append(LynJson.quote(sv.name())).append(", ").append(sv.name()).append(");\n");
         }
@@ -431,9 +607,11 @@ public final class JavaEmitter {
             out.append("        __lynState.put(").append(LynJson.quote(vn + "_errorData")).append(", ").append(vn).append(".errorData);\n");
             out.append("        __lynState.put(").append(LynJson.quote(vn + "_code")).append(", ").append(vn).append(".code);\n");
         }
+        return out.toString();
     }
 
     private String replaceStaticJsx(String code) {
+        if (!copies.isEmpty()) code = flow.rename(code, copies);
         Matcher m = JSX_REF.matcher(code);
         StringBuffer sb = new StringBuffer();
         while (m.find()) {
@@ -444,14 +622,13 @@ public final class JavaEmitter {
         return sb.toString();
     }
 
-    private String replaceJsx(String code, BindingPlan plan, Set<String> reactive, boolean interactive, boolean isRoot) {
+    private String replaceJsx(String code, BindingPlan plan, boolean isRoot) {
+        if (!copies.isEmpty()) code = flow.rename(code, copies);
         Matcher m = JSX_REF.matcher(code);
         StringBuffer sb = new StringBuffer();
         while (m.find()) {
             int idx = Integer.parseInt(m.group(1));
-            String rep = interactive
-                ? emitInteractiveJsx(jsx.get(idx), plan, reactive, isRoot)
-                : emitStaticJsx(jsx.get(idx));
+            String rep = emitInteractiveJsx(jsx.get(idx), plan, isRoot);
             m.appendReplacement(sb, Matcher.quoteReplacement(rep));
         }
         m.appendTail(sb);
@@ -553,41 +730,37 @@ public final class JavaEmitter {
             return permExpr != null ? ("(isAllowed(str(" + permExpr + ")) ? " + rendered + " : rawHtml(\"\"))") : rendered;
         }
         if (node instanceof Component) {
-            return emitComponentCall((Component) node, null, null, false);
+            return emitComponentCall((Component) node, null, false);
         }
         return "rawHtml(\"\")";
     }
 
-    private String emitInteractiveJsx(JsxNode node, BindingPlan plan, Set<String> reactive, boolean isRoot) {
+    private String emitInteractiveJsx(JsxNode node, BindingPlan plan, boolean isRoot) {
         if (node instanceof Text) {
             return "rawHtml(" + LynJson.quote(escapeStaticText(((Text) node).text())) + ")";
         }
         if (node instanceof Fragment) {
             Fragment fr = (Fragment) node;
             List<String> parts = new ArrayList<>();
-            for (JsxNode c : fr.children()) parts.add(emitInteractiveJsx(c, plan, reactive, false));
+            for (JsxNode c : fr.children()) parts.add(emitInteractiveJsx(c, plan, false));
             return parts.isEmpty() ? "rawHtml(\"\")" : ("rawHtml(\"\" + " + String.join(" + ", parts) + ")");
         }
         if (node instanceof Expr) {
             String code = rawChildren(((Expr) node).code());
-            boolean hasJsx = JSX_REF.matcher(code).find();
-            boolean isReact = exprReactive(code, reactive);
-            if (hasJsx) {
-                if (isReact || exprHasEvents(code)) {
-                    int bid = ++plan.blockSeq;
-                    plan.blocks.add(new BlockBind(bid, code));
-                    return "rawHtml(" + LynJson.quote("<!--pe:b:" + bid + "-->") + " + _renderChild(" + replaceStaticJsx(code) + ") + " + LynJson.quote("<!--/pe:b:" + bid + "-->") + ")";
-                }
-                return "_renderChild(" + replaceJsx(code, plan, reactive, true, false) + ")";
+            boolean live = flow.live(code, env);
+            if ((live && flow.node(code, env)) || flow.events(code, env)) {
+                int bid = ++plan.blockSeq;
+                plan.blocks.add(new BlockBind(bid, flow.use(unit, code, env, false)));
+                return "rawHtml(" + LynJson.quote("<!--pe:b:" + bid + "-->") + " + _renderChild(" + replaceStaticJsx(code) + ") + " + LynJson.quote("<!--/pe:b:" + bid + "-->") + ")";
             }
-            if (isReact) {
+            if (live) {
                 int tid = ++plan.textSeq;
-                plan.texts.add(new TextBind(tid, code));
+                plan.texts.add(new TextBind(tid, flow.use(unit, code, env, false)));
                 // The end marker keeps the value its own text node: text right after it ("{n} total") is not overwritten
-                return "rawHtml(" + LynJson.quote("<!--pe:t:" + tid + "-->") + " + _renderChild(" + code + ") + "
+                return "rawHtml(" + LynJson.quote("<!--pe:t:" + tid + "-->") + " + _renderChild(" + replaceStaticJsx(code) + ") + "
                     + LynJson.quote("<!--/pe:t:" + tid + "-->") + ")";
             }
-            return "_renderChild(" + code + ")";
+            return "_renderChild(" + replaceJsx(code, plan, false) + ")";
         }
         if (node instanceof Element) {
             Element el = (Element) node;
@@ -610,17 +783,17 @@ public final class JavaEmitter {
             for (Attr a : el.attrs()) {
                 if (a.name().equals("permission")) continue;
                 if (a.name().matches("on[A-Z].*")) evAttrs.add(a);
-                else if (a.kind().equals("expr") && exprReactive(a.value(), reactive)) reactAttrs.add(a);
+                else if (a.kind().equals("expr") && flow.live(a.value(), env)) reactAttrs.add(a);
             }
             if (!evAttrs.isEmpty() || !reactAttrs.isEmpty()) {
                 int elId = ++plan.elSeq;
                 parts.add(LynJson.quote(" data-pe-e=\"" + elId + "\""));
                 for (Attr ea : evAttrs) {
                     String evName = ea.name().substring(2).toLowerCase(Locale.ROOT);
-                    plan.events.add(new EventBind(elId, evName, ea.value()));
+                    plan.events.add(new EventBind(elId, evName, ea.kind().equals("expr") ? flow.use(unit, ea.value(), env, true) : ea.value()));
                 }
                 for (Attr ra : reactAttrs) {
-                    plan.attrs.add(new AttrBind(elId, ra.name(), ra.value()));
+                    plan.attrs.add(new AttrBind(elId, ra.name(), flow.use(unit, ra.value(), env, false)));
                 }
             }
 
@@ -653,7 +826,7 @@ public final class JavaEmitter {
                 } else if (htmlAttr != null) {
                     parts.add("str(" + htmlAttr + ")");
                 } else {
-                    for (JsxNode c : el.children()) parts.add(emitInteractiveJsx(c, plan, reactive, false));
+                    for (JsxNode c : el.children()) parts.add(emitInteractiveJsx(c, plan, false));
                 }
                 parts.add(LynJson.quote("</" + el.tag() + ">"));
             }
@@ -661,12 +834,12 @@ public final class JavaEmitter {
             return permExpr != null ? ("(isAllowed(str(" + permExpr + ")) ? " + rendered + " : rawHtml(\"\"))") : rendered;
         }
         if (node instanceof Component) {
-            return emitComponentCall((Component) node, plan, reactive, true);
+            return emitComponentCall((Component) node, plan, true);
         }
         return "rawHtml(\"\")";
     }
 
-    private String emitComponentCall(Component cp, BindingPlan plan, Set<String> reactive, boolean interactive) {
+    private String emitComponentCall(Component cp, BindingPlan plan, boolean interactive) {
         String permExpr = null;
         List<String> kv = new ArrayList<>();
         for (Attr a : cp.attrs()) {
@@ -684,65 +857,13 @@ public final class JavaEmitter {
         if (!cp.children().isEmpty()) {
             List<String> kids = new ArrayList<>();
             for (JsxNode c : cp.children()) {
-                kids.add(interactive ? emitInteractiveJsx(c, plan, reactive, false) : emitStaticJsx(c));
+                kids.add(interactive ? emitInteractiveJsx(c, plan, false) : emitStaticJsx(c));
             }
             // "" + first: the parts are LynNodes and Strings, which only + of a String joins
             kv.add("\"children\", rawHtml(\"\" + " + String.join(" + ", kids) + ")");
         }
         String rendered = "renderComponent(" + LynJson.quote(cp.name()) + ", _mapOf(" + String.join(", ", kv) + "))";
         return permExpr != null ? ("(isAllowed(str(" + permExpr + ")) ? " + rendered + " : rawHtml(\"\"))") : rendered;
-    }
-
-    private boolean exprReactive(String code, Set<String> reactive) {
-        if (code.contains("Page.path") || code.contains("isAllowed(") || code.contains("is_allowed(") || code.contains("Permissions.allowed(")) return true;
-        if (Analyzer.readsAny(code, reactive)) return true;
-        Matcher m = JSX_REF.matcher(code);
-        while (m.find()) {
-            if (jsxReactive(jsx.get(Integer.parseInt(m.group(1))), reactive)) return true;
-        }
-        return false;
-    }
-
-    private boolean jsxReactive(JsxNode node, Set<String> reactive) {
-        if (node instanceof Element) {
-            Element el = (Element) node;
-            for (Attr a : el.attrs()) if (a.kind().equals("expr") && exprReactive(a.value(), reactive)) return true;
-            for (JsxNode c : el.children()) if (jsxReactive(c, reactive)) return true;
-        } else if (node instanceof Component) {
-            Component cp = (Component) node;
-            for (Attr a : cp.attrs()) if (a.kind().equals("expr") && exprReactive(a.value(), reactive)) return true;
-            for (JsxNode c : cp.children()) if (jsxReactive(c, reactive)) return true;
-        } else if (node instanceof Fragment) {
-            for (JsxNode c : ((Fragment) node).children()) if (jsxReactive(c, reactive)) return true;
-        } else if (node instanceof Expr) {
-            return exprReactive(((Expr) node).code(), reactive);
-        }
-        return false;
-    }
-
-    private boolean exprHasEvents(String code) {
-        Matcher m = JSX_REF.matcher(code);
-        while (m.find()) {
-            if (jsxHasEvents(jsx.get(Integer.parseInt(m.group(1))))) return true;
-        }
-        return false;
-    }
-
-    private boolean jsxHasEvents(JsxNode node) {
-        if (node instanceof Element) {
-            Element el = (Element) node;
-            for (Attr a : el.attrs()) if (a.name().matches("on[A-Z].*")) return true;
-            for (JsxNode c : el.children()) if (jsxHasEvents(c)) return true;
-        } else if (node instanceof Component) {
-            Component cp = (Component) node;
-            for (Attr a : cp.attrs()) if (a.name().matches("on[A-Z].*")) return true;
-            for (JsxNode c : cp.children()) if (jsxHasEvents(c)) return true;
-        } else if (node instanceof Fragment) {
-            for (JsxNode c : ((Fragment) node).children()) if (jsxHasEvents(c)) return true;
-        } else if (node instanceof Expr) {
-            return exprHasEvents(((Expr) node).code());
-        }
-        return false;
     }
 
     private static String[] extractRpcCall(String code) {
