@@ -39,9 +39,26 @@ public final class LynResponse {
             (txt == null ? "" : txt).getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Redirects to {@code location} as given, another site included. For a destination the visitor supplied
+     * (a {@code ?next=}), use {@link #redirectLocal}.
+     */
     public static LynResponse redirect(String location, int status) {
         return new LynResponse(status, Java8.mapOf("Location", location), new byte[0]);
     }
+
+    /**
+     * Redirects to {@code location} only when it is a path on this site ({@code /dashboard?tab=2}); an absolute URL,
+     * {@code //host}, {@code /\\host}, {@code javascript:} or control characters send {@code fallback} instead, so a
+     * user-supplied {@code next} can't be an open redirect. The same check as {@code Page.redirectLocal}.
+     */
+    public static LynResponse redirectLocal(String location, String fallback, int status) {
+        return redirect(dev.lyn.runtime.Page.isLocalPath(location) ? location : (fallback == null ? "/" : fallback), status);
+    }
+
+    public static LynResponse redirectLocal(String location, int status) { return redirectLocal(location, "/", status); }
+
+    public static LynResponse redirectLocal(String location) { return redirectLocal(location, "/", 302); }
 
     public String body() { return new String(bodyBytes, StandardCharsets.UTF_8); }
     public String bodyString() { return body(); }

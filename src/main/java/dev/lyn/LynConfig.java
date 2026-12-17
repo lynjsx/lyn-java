@@ -20,6 +20,12 @@ public final class LynConfig {
     public String rpcPath = "/_lyn/rpc";
     public String livePath = "/_lyn/live";
     public String title = "Lyn Java App";
+    /**
+     * A class in src/ with {@code public static void configure(LynApp app)} that every new {@code LynApp} for this
+     * project runs once ({@code lynj serve} included): sessions, middleware, auth checker, live allowlist.
+     * Defaults to {@code dev.lyn.compiled.AppSetup} when src/ has such a class.
+     */
+    public String bootstrap;
     public String host = "127.0.0.1";
     public int port = 8084;
     /** Maximum accepted request body in bytes (413 above it). */
@@ -131,6 +137,7 @@ public final class LynConfig {
             try {
                 Map<String, Object> m = LynJson.parseObject(Java8.readString(jsonPath));
                 if (m.get("title") instanceof String) cfg.title = (String) m.get("title");
+                if (m.get("bootstrap") instanceof String) cfg.bootstrap = (String) m.get("bootstrap");
                 if (m.get("navigation") instanceof String) cfg.navigation = (String) m.get("navigation");
                 if (m.get("dev") instanceof Boolean) cfg.dev = (Boolean) m.get("dev");
                 if (m.get("studio") instanceof Boolean) cfg.studio = (Boolean) m.get("studio");

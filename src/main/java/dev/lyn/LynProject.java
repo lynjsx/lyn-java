@@ -299,6 +299,17 @@ public final class LynProject {
         this.config = config;
     }
 
+    /** A class compiled from this project's src/ (or .lynj files) in the current build; null when there is none. */
+    public Class<?> projectClass(String name) {
+        URLClassLoader loader = currentLoader;
+        if (loader == null) return null;
+        try {
+            return Class.forName(name, true, loader);
+        } catch (ClassNotFoundException | LinkageError e) {
+            return null;
+        }
+    }
+
     /**
      * Releases this project's compiled classes and deletes their temp directory. Optional: every build directory
      * still alive is also deleted when the JVM exits. The project must not render or handle requests afterwards.
@@ -536,10 +547,26 @@ public final class LynProject {
             List<File> javaFiles = new ArrayList<>();
             int seq = 0;
 
+            // Every file analyzed first: browser code may call a server function another file defines
+            Map<Path, dev.lyn.compiler.Analyzer.Analysis> analyses = new LinkedHashMap<>();
+            Map<String, FnDef> projectFns = new HashMap<>();
+            for (Path p : paths) {
+                try {
+                    dev.lyn.compiler.Analyzer.Analysis a = FileCompiler.analyze(Java8.readString(p), p.toAbsolutePath().normalize().toString());
+                    analyses.put(p, a);
+                    for (FnDef fn : a.functions()) {
+                        FnDef had = projectFns.get(fn.name);
+                        if (had == null || (had.isPrivate && !fn.isPrivate)) projectFns.put(fn.name, fn);
+                    }
+                } catch (IOException e) {
+                    throw new RuntimeException("Failed reading " + p, e);
+                }
+            }
+
             for (Path p : paths) {
                 String cls = "F_" + buildId + "_" + (++seq) + "_" + FileCompiler.sha1Hex(p.toString()).substring(0, 8);
                 try {
-                    CompiledFile cf = FileCompiler.compileFile(p, cls);
+                    CompiledFile cf = FileCompiler.compileAnalyzed(analyses.get(p), cls, projectFns);
                     newCompiledFiles.put(p, cf);
                     hashes.add(cf.hash());
                     Path srcOut = workDir.resolve("dev/lyn/compiled/" + cls + ".java");
@@ -556,7 +583,10 @@ public final class LynProject {
             Set<Path> helperJava = new TreeSet<>();
             collectByExt(config.root.resolve("src"), helperJava, ".java");
             collectByExt(config.uiDir, helperJava, ".java");
-            for (Path hp : helperJava) javaFiles.add(hp.toFile());
+            for (Path hp : helperJava) {
+                checkHelperPackage(hp);
+                javaFiles.add(hp.toFile());
+            }
 
             Map<String, CompiledFile> byClass = new HashMap<>();
             for (CompiledFile cf : newCompiledFiles.values()) {
@@ -725,6 +755,28 @@ public final class LynProject {
             return msg + " It is a built-in UI component: run `lynj ui:add " + name + "` to add it to ui/components/.";
         }
         return msg + " Define it as `public LynNode " + name + "(...)` in a .lynj file under ui/, or check the spelling.";
+    }
+
+    private static final Pattern PACKAGE_DECL = Pattern.compile("(?m)^\\s*package\\s+[\\w.]+\\s*;");
+
+    /**
+     * A helper class in src/ without a package is in Java's unnamed package, which code in a package (all .lynj code
+     * compiles into dev.lyn.compiled) can't see or import: javac would only say "cannot find symbol" at the call.
+     */
+    static void checkHelperPackage(Path helper) {
+        String code;
+        try {
+            code = Java8.readString(helper);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        String noComments = code.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " ");
+        if (PACKAGE_DECL.matcher(noComments).find()) return;
+        String name = helper.getFileName().toString();
+        throw new CompileError("Helper class " + name + " has no package, so .lynj code can't use it. Put"
+            + " `package dev.lyn.compiled;` at the top (the package .lynj code compiles into: no import needed), or use"
+            + " your own package (`package app;`) and add `import app.*;` at the top of each .lynj file that uses it.",
+            helper.toAbsolutePath().normalize().toString(), 1, 1);
     }
 
     public String displayPath(Path p) {
@@ -984,15 +1036,15 @@ public final class LynProject {
     }
 
     public String runtimeScriptsForCtx(ComponentContext ctx, Boolean spaOverride, Boolean devOverride) {
-        StringBuilder compJs = new StringBuilder();
+        List<String> compJs = new ArrayList<>();
         for (String cname : ctx.usedComponents()) {
             CompEntry c = components.get(cname);
-            if (c != null) compJs.append(c.js());
+            if (c != null && c.js() != null && !c.js().isEmpty()) compJs.add(c.js());
         }
         boolean dev = devOverride != null ? devOverride : config.hmrEnabled();
         boolean spa = spaOverride != null ? spaOverride : "spa".equals(config.navigation);
         return BrowserRuntime.runtimeTags(
-            ctx.usedModules(), ctx.usedJv(), compJs.toString(),
+            ctx.usedModules(), ctx.usedJv(), compJs,
             "/_lyn/assets", dev, spa, ctx.hasIslands(), ctx.renderStateScripts()
         );
     }

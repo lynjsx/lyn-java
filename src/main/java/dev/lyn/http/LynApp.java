@@ -69,6 +69,44 @@ public final class LynApp {
                 .studioUrl(() -> config.studioEnabled() ? "/_lyn/studio" : null)
             );
         }
+        runBootstrap();
+    }
+
+    /** The class lyn.json's "bootstrap" names, or src/AppSetup.java (package dev.lyn.compiled) by convention. */
+    public static final String DEFAULT_BOOTSTRAP = "dev.lyn.compiled.AppSetup";
+
+    /**
+     * Runs the project's setup class once: {@code public static void configure(LynApp app)}. This is where an app
+     * served by {@code lynj serve} adds sessions, middleware, an auth checker or its live allowlist. A class that
+     * lyn.json names but that can't be found or run stops startup; the default name is optional.
+     */
+    private void runBootstrap() {
+        String name = config.bootstrap != null && !config.bootstrap.trim().isEmpty() ? config.bootstrap.trim() : null;
+        Class<?> cls = project.projectClass(name != null ? name : DEFAULT_BOOTSTRAP);
+        if (cls == null) {
+            if (name == null) return;
+            throw new IllegalStateException("lyn.json \"bootstrap\": no class " + name
+                + " in src/ (put it in src/ with its package, e.g. src/AppSetup.java with package dev.lyn.compiled;)");
+        }
+        java.lang.reflect.Method configure;
+        try {
+            configure = cls.getMethod("configure", LynApp.class);
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException("Bootstrap class " + cls.getName() + " needs public static void configure(LynApp app)");
+        }
+        if (!java.lang.reflect.Modifier.isStatic(configure.getModifiers())) {
+            throw new IllegalStateException("Bootstrap class " + cls.getName() + ": configure(LynApp) must be static");
+        }
+        try {
+            configure.invoke(null, this);
+        } catch (InvocationTargetException e) {
+            Throwable c = e.getCause();
+            if (c instanceof RuntimeException) throw (RuntimeException) c;
+            if (c instanceof Error) throw (Error) c;
+            throw new IllegalStateException("Bootstrap " + cls.getName() + ".configure failed: " + c, c);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("Bootstrap " + cls.getName() + ".configure must be public", e);
+        }
     }
 
     public static LynApp fromDir(Path dir) {
@@ -145,6 +183,7 @@ public final class LynApp {
         }
         Runnable restoreUser = LynAuth.beginRequest(), restoreGrants = Permissions.beginRequest();
         Page.State prevPage = Page.enter(req.path, null);
+        Page.snapshot().request = req;
         ZIndex.reset();
         try {
             return handleRequest(req);
@@ -663,7 +702,13 @@ public final class LynApp {
 
     @SuppressWarnings("unchecked")
     private LynResponse handleRpc(LynRequest req, Object activeUser) {
-        Map<String, Object> payload = req.jsonMap();
+        Object body;
+        try {
+            body = req.json();
+        } catch (HttpError badJson) {
+            body = null;
+        }
+        Map<String, Object> payload = body instanceof Map<?, ?> ? (Map<String, Object>) body : Collections.<String, Object>emptyMap();
         if (payload.isEmpty() || (!payload.containsKey("fn") && !(payload.get("batch") instanceof List<?>))) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid JSON body"), 400);
         }
@@ -718,8 +763,11 @@ public final class LynApp {
             if (entry == null) throw new HttpError("Unknown server function: " + fn, 404);
             return project.serverRegistry().invokeNamed(entry, (Map<String, Object>) rawArgs, activeUser, req.clientIp(), req);
         }
+        if (rawArgs != null && !(rawArgs instanceof List<?>)) {
+            throw new HttpError("Invalid RPC call: \"args\" must be a list of arguments or an object of named arguments", 400);
+        }
         List<Object> positional = rawArgs instanceof List<?> ? (List<Object>) rawArgs : Collections.<Object>emptyList();
-        return project.serverRegistry().invoke(fn, positional, activeUser, req.clientIp());
+        return project.serverRegistry().invoke(fn, positional, activeUser, req.clientIp(), req);
     }
 
     private LynResponse handleLive(LynRequest req, Object activeUser) {
@@ -781,6 +829,9 @@ public final class LynApp {
         project.serverRegistry().checkAdminAbility(ep.admin(), activeUser);
         project.serverRegistry().checkPermissions(ep.permissions(), activeUser);
         project.serverRegistry().checkRateLimit("endpoint:" + ep.name(), ep.rateLimit(), req.clientIp());
+        // A JSON body that doesn't parse is a 400 before the endpoint runs, whether it binds parameters or reads
+        // req.json() itself; it must never look like an empty body
+        if (req.isJson()) req.json();
         ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), activeUser);
         Object res = ComponentContext.withContext(ctx, () -> {
             Class<?>[] pTypes = ep.method().getParameterTypes();
@@ -797,6 +848,11 @@ public final class LynApp {
                     callArgs[i] = ServerRegistry.coerce(params.get(pname), pTypes[i], pname);
                 } else {
                     Object raw = req.param(pname);
+                    // ?tag=a&tag=b (or tag[]=a&tag[]=b) fills a List or Set parameter; scalars keep the last value
+                    if (!(raw instanceof Collection<?>) && Collection.class.isAssignableFrom(pTypes[i])) {
+                        List<String> many = req.paramValues(pname);
+                        if (!many.isEmpty()) raw = Set.class.isAssignableFrom(pTypes[i]) ? new LinkedHashSet<Object>(many) : many;
+                    }
                     if (raw == null && decl != null && decl.defaultExpr() != null) {
                         raw = ServerRegistry.parseDefaultLiteral(decl.defaultExpr());
                     }

@@ -57,7 +57,9 @@ public final class LynJson {
         } else if (val instanceof Number) {
             Number n = (Number) val;
             double d = n.doubleValue();
-            if (Double.isNaN(d) || Double.isInfinite(d)) {
+            if (n instanceof java.math.BigInteger || n instanceof java.math.BigDecimal) {
+                sb.append(n); // exact, however large (JSON numbers have no limit; the browser reads a double)
+            } else if (Double.isNaN(d) || Double.isInfinite(d)) {
                 sb.append("null");
             } else {
                 sb.append(n);
@@ -265,6 +267,13 @@ public final class LynJson {
             String num = s.substring(start, pos);
             if (num.isEmpty() || num.equals("-")) throw new IllegalArgumentException("Invalid number at " + start);
             if (isFloat) return Double.parseDouble(num);
+            if (num.length() > 1000) throw new IllegalArgumentException("Number with more than 1000 digits at " + start);
+            if (num.length() > 18) {
+                // Past long's range: a BigInteger, so the value stays exact and a parameter it doesn't fit says so
+                java.math.BigInteger big = new java.math.BigInteger(num);
+                if (big.bitLength() > 63) return big;
+                return big.longValue();
+            }
             long lv = Long.parseLong(num);
             return (lv >= Integer.MIN_VALUE && lv <= Integer.MAX_VALUE) ? (int) lv : lv;
         }

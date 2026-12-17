@@ -40,6 +40,7 @@ public final class LynRequest {
     private Map<String, String> parsedQuery;
     private Object parsedJson;
     private boolean jsonParsed;
+    private boolean jsonInvalid;
     private Map<String, String> parsedForm;
     private Map<String, UploadedFile> parsedFiles;
     private boolean multipartParsed;
@@ -79,21 +80,84 @@ public final class LynRequest {
 
     public String query(String key) { return query().get(key); }
 
+    /**
+     * Every value of a repeated key, in order: {@code ?tag=a&tag=b} and {@code ?tag[]=a&tag[]=b} both give [a, b].
+     * {@link #query(String)} keeps only the last one.
+     */
+    public List<String> queryValues(String key) { return valuesOf(queryString, key); }
+
+    /**
+     * Every value of a repeated key in the query string, then in a URL-encoded or multipart form body. A
+     * {@code List} or {@code Set} parameter of an endpoint binds these.
+     */
+    public List<String> paramValues(String key) {
+        List<String> out = new ArrayList<>(queryValues(key));
+        String ct = contentType().toLowerCase(Locale.ROOT);
+        if (ct.startsWith("application/x-www-form-urlencoded")) {
+            out.addAll(valuesOf(rawBody(), key));
+        } else if (out.isEmpty() && ct.startsWith("multipart/form-data")) {
+            String one = form().containsKey(key) ? form().get(key) : form().get(key + "[]");
+            if (one != null) out.add(one);
+        }
+        return out;
+    }
+
+    private static List<String> valuesOf(String s, String key) {
+        List<String> out = new ArrayList<>();
+        if (s == null || s.isEmpty()) return out;
+        String listKey = key + "[]";
+        int fields = 0;
+        for (int from = 0, amp; from <= s.length(); from = amp + 1) {
+            amp = s.indexOf('&', from);
+            if (amp < 0) amp = s.length();
+            String pair = s.substring(from, amp);
+            if (pair.isEmpty()) continue;
+            if (++fields > MAX_FORM_FIELDS) {
+                throw new dev.lyn.LynErrors.HttpError("Too many form or query fields (max " + MAX_FORM_FIELDS + ")", 400);
+            }
+            int eq = pair.indexOf('=');
+            String k = urlDecode(eq >= 0 ? pair.substring(0, eq) : pair);
+            if (k.equals(key) || k.equals(listKey)) out.add(urlDecode(eq >= 0 ? pair.substring(eq + 1) : ""));
+        }
+        return out;
+    }
+
+    /**
+     * The body parsed as JSON; null for an empty body. A body that isn't JSON, or nests deeper than
+     * {@link LynJson#MAX_DEPTH} levels, is the client's mistake: {@code HttpError} 400 "Invalid JSON body".
+     */
     public Object json() {
         if (!jsonParsed) {
-            jsonParsed = true;
             String s = rawBody().trim();
             if (!s.isEmpty()) {
-                try { parsedJson = LynJson.parse(s); } catch (Exception ignored) {}
+                try {
+                    parsedJson = LynJson.parse(s);
+                } catch (RuntimeException e) {
+                    jsonInvalid = true;
+                }
             }
+            jsonParsed = true;
         }
+        if (jsonInvalid) throw new dev.lyn.LynErrors.HttpError("Invalid JSON body", 400);
         return parsedJson;
     }
 
+    /** True when the body is (or claims to be) JSON by its Content-Type. */
+    public boolean isJson() {
+        String ct = contentType().toLowerCase(Locale.ROOT);
+        return ct.startsWith("application/json") || (ct.startsWith("application/") && ct.contains("+json"));
+    }
+
+    /**
+     * The JSON body as an object; empty for an empty body. Malformed JSON, and JSON that is not an object
+     * ({@code [1,2]}, {@code "x"}), answer 400 instead of looking like an empty object.
+     */
     @SuppressWarnings("unchecked")
     public Map<String, Object> jsonMap() {
         Object v = json();
-        return v instanceof Map<?, ?> ? (Map<String, Object>) v : Collections.<String, Object>emptyMap();
+        if (v == null) return Collections.<String, Object>emptyMap();
+        if (!(v instanceof Map<?, ?>)) throw new dev.lyn.LynErrors.HttpError("Invalid JSON body: expected an object", 400);
+        return (Map<String, Object>) v;
     }
 
     public Map<String, String> form() {
