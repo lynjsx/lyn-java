@@ -432,6 +432,10 @@ public final class JavaEmitter {
                 copies = flow.finalCopies(src.substring(s.exprFrom, s.exprTo), s.env, ++copySeq);
                 copy(s.from, copies, s.env);
             }
+            if (s.bool != null && !s.bool.state && s.ternary == null && s.bool.flag != null && (s.kind == Flow.Kind.DECL || s.kind == Flow.Kind.ASSIGN)) {
+                // `show = check();`, already computed as a condition
+                return head(from, s) + replaceStaticJsx(src.substring(Math.max(from, start(s, from)), s.bool.from) + flow.condition(s.bool) + src.substring(s.bool.to, to));
+            }
             if (s.bool == null || s.ternary == null) return head(from, s) + replaceStaticJsx(src.substring(Math.max(from, start(s, from)), to));
             return head(from, s) + replaceStaticJsx(src.substring(Math.max(from, start(s, from)), s.ternary[0]) + flow.condition(s.bool) + src.substring(s.ternary[1], to));
         }

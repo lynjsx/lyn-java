@@ -49,7 +49,9 @@ public final class ConditionsTest {
 
     private static final String[] GUARDED = { "SdGuard", "SdValue", "SdChoice", "SdStateFirst", "SdAdminFirst", "SdOperand", "SdOr", "SdInner",
         "SdMarkup", "SdHandler", "SdPage", "SdState", "SdCall",
-        "SeLocal", "SeHide", "SeNot", "SeNested", "SeIf", "SeTernary", "SeInner", "SeShown", "SeBehind" };
+        "SeLocal", "SeHide", "SeNot", "SeNested", "SeIf", "SeTernary", "SeInner", "SeShown", "SeBehind",
+        "SfEquals", "SfAssign", "SfEager", "SfNull", "SfChosen", "SfParam",
+        "SgTwice", "SgElse", "SgValue", "SgNested", "SgLocal", "SgOpposite" };
 
     private static void fixtureOverHttp() throws Exception {
         LynApp app = fixtureApp();
@@ -58,7 +60,8 @@ public final class ConditionsTest {
             for (String c : GUARDED) {
                 String guest = t.get("/?c=" + c + "&admin=0").assertOk().body();
                 ok(!guest.contains("TOPSECRET"), c + ": a guest's page doesn't have the secret: " + guest);
-                ok(!guest.contains("\"admin\"") && !guest.contains("p.admin"), c + ": nor what the server decided from: " + guest);
+                // (these two show a local that is admin itself when state says so)
+                ok(c.equals("SfChosen") || c.equals("SfParam") || !guest.contains("\"admin\"") && !guest.contains("p.admin"), c + ": nor what the server decided from: " + guest);
                 ok(guest.contains("data-pe-comp=\"" + c + "\""), c + ": the guest's return is an island");
                 String admin = t.get("/?c=" + c + "&admin=1").assertOk().body();
                 ok(admin.contains("TOPSECRET"), c + ": an admin's page has it: " + admin);
@@ -144,6 +147,14 @@ public final class ConditionsTest {
         for (int i = 0; i < 60; i++) many.add("if (n == " + i + ") { label = label + " + i + "; }");
         many.add(SHOW);
         ok((res = check(many.toArray(new String[0]))).ok(), "60 assignments: " + res.diagnostics());
+        // ... nor do 40 booleans made of one another take any time
+        many = new ArrayList<>(Arrays.asList("String label = \"\", role = load(1);", "boolean may = role.isEmpty(), b0 = n > 0;"));
+        for (int i = 0; i < 40; i++) many.add("boolean b" + (i + 1) + " = b" + i + "; if (b" + i + " | n == " + i + ") { b" + (i + 1) + " ^= !b" + i + " & may; } else { b" + (i + 1) + " = (b" + i + " || may) == false; }");
+        many.add("if (b40) label = role;");
+        many.add(SHOW);
+        long start = System.nanoTime();
+        ok((res = check(many.toArray(new String[0]))).ok(), "40 booleans: " + res.diagnostics());
+        ok(System.nanoTime() - start < 30_000_000_000L, "40 booleans take " + (System.nanoTime() - start) / 1_000_000 + " ms");
         many = new ArrayList<>(Arrays.asList("String label = \"\";"));
         StringBuilder all = new StringBuilder();
         for (int i = 0; i < 30; i++) { many.add("String v" + i + " = load(" + i + ");"); all.append("{v").append(i).append('}'); }
@@ -173,6 +184,8 @@ public final class ConditionsTest {
         { "LynNode mark = rawHtml(load(1));", "return (<p onClick={() -> { n++; }}>{mark}{n}</p>);" },
         { "String label = null;", "if (n > 0) label = \"a\";", "return (<p onClick={() -> { n++; }}>{label == null ? \"-\" : upper(label)}</p>);" },
         { "Map<String, Object> m = new LinkedHashMap<String, Object>(), o = new LinkedHashMap<>();", "m.put(\"a\", load(1));", "int[] xs = {1, 2}, ys[] = {};", "String label = str(get(m, \"a\")) + size(o) + xs.length;", SHOW },
+        { "var size = n > 0 ? 1 : 2;", "Boolean some = n > 0 ? null : Boolean.TRUE;", "int mask = n & 3;", "String label = str(size) + mask;", "if (some != null & n < 9) label += \"!\";", SHOW },
+        { "boolean first = load(1).isEmpty();", "if (n > 0) { first &= load(2).isEmpty() | n > 3; }", "String label = first ? \"first\" : \"not\";", SHOW },
         { "long total = 0L;", "total += 5;", "double part = 1.5;", "boolean big = total > 3 && n > 0;", "String label = big ? \"big\" + part : \"small\" + total;", SHOW },
     };
 

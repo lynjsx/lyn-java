@@ -40,7 +40,7 @@ public LynNode TaskList() {
 ## Why Lyn Java?
 
 - **Java 8 to Latest JDK**: Compiled to Java 8 bytecode (`major version 52`) and tested across Java 8+ APIs through OpenJDK 17 & 27. Works seamlessly in legacy Java 8 enterprise stacks, Spring Boot 2 (`javax.servlet`), Spring Boot 3 (`jakarta.servlet`), and standalone JDK `HttpServer`.
-- **Zero Runtime Dependencies**: Uses only the JDK standard library (`javax.tools.JavaCompiler`, `com.sun.net.httpserver.HttpServer`, `java.sql`, `javax.crypto`, `java.net.HttpURLConnection`). Prebuilt minified browser runtime ships inside `lyn-java-0.2.0.jar`.
+- **Zero Runtime Dependencies**: Uses only the JDK standard library (`javax.tools.JavaCompiler`, `com.sun.net.httpserver.HttpServer`, `java.sql`, `javax.crypto`, `java.net.HttpURLConnection`). Prebuilt minified browser runtime ships inside `lyn-java-0.3.0.jar`.
 - **0 Bytes JS on Static Pages**: Pure display `.lynj` components render directly to HTML strings on the JVM with zero browser JavaScript emitted.
 - **Zero `async`/`await` Boilerplate**: Calling a server method like `createTask(title)` inside an event handler automatically compiles to an awaited RPC over `POST /_lyn/rpc`.
 - **Battery-Included Full Stack**:
