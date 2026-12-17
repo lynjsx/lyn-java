@@ -116,7 +116,7 @@ Put guards directly above the method. A guard that could never run is a compile 
 
 `Permissions.grant(...)` replaces the current user's permissions until the request ends. For rules that apply to everyone, use `Permissions.resolveUsing(...)` at startup.
 
-Prefer guards to comparing `req.path` in middleware. If you do compare paths, remember that `/admin/` is the same page as `/admin`.
+Prefer guards to comparing `req.path` in middleware. If you do compare paths: `req.path` never ends with a slash (`/admin/` arrives as `/admin`), and Admin Console calls go to `/_lyn/admin/api/...`, not to the function's own address.
 
 Guests get `401`, or a redirect to `login_path` (from `lyn.json`) with `?next=` when you set one. Signed-in users without the ability get `403`. When sending users back to `next`, use `Page.redirectLocal(next)`: it only follows same-site paths, so it can't be an open redirect. (`Page.redirect` itself also refuses other sites; see [Pages](pages.md).)
 
