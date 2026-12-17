@@ -83,10 +83,13 @@ public final class BrowserRuntime {
 
     public static String assetJs(String name) {
         String clean = name.replaceAll("[^a-zA-Z0-9_-]", "");
-        return ASSET_CACHE.computeIfAbsent(clean, k -> {
-            String content = loadDistFile(k + ".js");
-            return content != null ? content : "";
-        });
+        String js = ASSET_CACHE.get(clean);
+        if (js != null) return js;
+        js = loadDistFile(clean + ".js");
+        // Only files that exist are kept: the name comes from the URL, and there is no end to names that don't
+        if (js == null) return "";
+        ASSET_CACHE.put(clean, js);
+        return js;
     }
 
     @SuppressWarnings("unchecked")

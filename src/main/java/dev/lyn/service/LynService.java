@@ -102,8 +102,21 @@ public final class LynService {
         if (!LynAuth.secureCompare(sig, signV3(ts.trim(), req.method, req.path, req.rawBody(), secret))) return false;
         if (SEEN.size() > MAX_SEEN) SEEN.values().removeIf(exp -> exp < now);
         if (SEEN.size() > MAX_SEEN) return false; // flooded with fresh valid signatures: refuse rather than forget
-        return SEEN.putIfAbsent(sig.toLowerCase(java.util.Locale.ROOT), t + skew) == null;
+        if (SEEN.putIfAbsent(sig.toLowerCase(java.util.Locale.ROOT), t + skew) != null) return false;
+        dev.lyn.cache.LynCache.Store store = dev.lyn.cache.LynCache.store();
+        if (store == null || !store.shared()) return true;
+        // Several nodes behind one address: the same request must not be replayed to another of them
+        try {
+            return store.add("lyn:nonce:" + sig.toLowerCase(java.util.Locale.ROOT), 1, (int) Math.min(Integer.MAX_VALUE, 2 * skew + 1));
+        } catch (RuntimeException e) {
+            System.err.println("[lyn] service call refused: the shared cache that remembers used signatures can't be reached: "
+                + dev.lyn.util.LogText.line(e.getMessage()));
+            return false;
+        }
     }
+
+    /** Largest answer accepted from another node (the limit it accepts from us is 1 MiB by default). */
+    private static final long MAX_RESPONSE_BYTES = 10L * 1024 * 1024;
 
     public static Object call(String serviceName, String fnName, List<Object> args) {
         Target t = REGISTRY.get(serviceName);
@@ -126,7 +139,7 @@ public final class LynService {
         }
 
         try {
-            Java8.HttpResult res = Java8.httpRequest("POST", t.baseUrl() + t.rpcPath(), hdrs, body.getBytes(StandardCharsets.UTF_8), 10000);
+            Java8.HttpResult res = Java8.httpRequest("POST", t.baseUrl() + t.rpcPath(), hdrs, body.getBytes(StandardCharsets.UTF_8), 10000, MAX_RESPONSE_BYTES);
             Map<String, Object> parsed = LynJson.parseObject(res.bodyString());
             if (res.status < 200 || res.status >= 300 || Boolean.FALSE.equals(parsed.get("ok"))) {
                 String msg = parsed.get("error") != null ? String.valueOf(parsed.get("error")) : ("Service RPC failed (HTTP " + res.status + ")");

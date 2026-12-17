@@ -10,6 +10,7 @@ import dev.lyn.compiler.Analyzer.PermissionAnn;
 import dev.lyn.json.LynJson;
 import dev.lyn.runtime.*;
 import dev.lyn.util.Java8;
+import dev.lyn.util.LogText;
 
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
@@ -136,6 +137,21 @@ public final class LynApp {
     }
 
     public LynResponse handle(LynRequest req) {
+        // Server threads are pooled: LynAuth.login(), Page and z-index state belong to this request and must not be
+        // there for the next visitor the thread serves. What the embedding app had set before comes back afterwards.
+        Runnable restoreUser = LynAuth.beginRequest();
+        Page.State prevPage = Page.enter(req.path, null);
+        ZIndex.reset();
+        try {
+            return handleRequest(req);
+        } finally {
+            ZIndex.reset();
+            Page.restore(prevPage);
+            restoreUser.run();
+        }
+    }
+
+    private LynResponse handleRequest(LynRequest req) {
         long t0 = System.nanoTime();
         resolveClient(req, config.trustedProxies);
 
@@ -168,7 +184,7 @@ public final class LynApp {
         } catch (Throwable err) {
             res = handleError(err, req);
         }
-        res = hardenResponse(res);
+        res = hardenResponse(res, req);
         if (config.hstsMaxAge > 0 && req.secure) {
             res.headerIfAbsent("Strict-Transport-Security", "max-age=" + config.hstsMaxAge + "; includeSubDomains");
         }
@@ -182,8 +198,15 @@ public final class LynApp {
     }
 
     /** Default security headers (never overriding the app's own) and CRLF-safe header values. */
-    private static LynResponse hardenResponse(LynResponse res) {
+    private LynResponse hardenResponse(LynResponse res, LynRequest req) {
         if (res == null) res = LynResponse.text("", 204);
+        if (req.path.equals(config.rpcPath) || req.path.startsWith("/_lyn/studio")) {
+            res.headerIfAbsent("Cache-Control", "no-store");
+        } else if (req.user != null || req.header("cookie") != null || req.header("authorization") != null
+            || res.header("Set-Cookie") != null) {
+            // An answer to someone in particular: a shared cache (CDN, nginx proxy_cache) must not give it to others
+            res.headerIfAbsent("Cache-Control", "private, no-cache");
+        }
         res.headerIfAbsent("X-Content-Type-Options", "nosniff");
         res.headerIfAbsent("X-Frame-Options", "SAMEORIGIN");
         res.headerIfAbsent("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -259,6 +282,20 @@ public final class LynApp {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /**
+     * The address a rate limit counts: an IPv4 address, or the /64 network of an IPv6 one. A single customer gets at
+     * least a /64, so counting whole IPv6 addresses would give one visitor 2^64 separate limits.
+     */
+    public static String rateLimitAddress(String ip) {
+        if (ip == null) return "127.0.0.1";
+        if (ip.indexOf(':') < 0) return ip;
+        byte[] b = ipBytes(ip);
+        if (b == null || b.length != 16) return ip; // IPv4-mapped (::ffff:a.b.c.d) comes back as 4 bytes
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 8; i++) sb.append(String.format("%02x", b[i]));
+        return sb.append("/64").toString();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -492,7 +529,7 @@ public final class LynApp {
                 if (out.redirectUrl() != null) {
                     String loc = out.redirectUrl();
                     if (!out.redirectExternal() && !isAllowedRedirect(loc, req)) {
-                        System.err.println("[lyn] refused an off-site Page.redirect to " + LynResponse.sanitizeHeaderValue(loc)
+                        System.err.println("[lyn] refused an off-site Page.redirect to " + LogText.line(loc)
                             + " (use Page.redirectExternal or redirect_hosts); sending / instead");
                         loc = "/";
                     }
@@ -571,10 +608,8 @@ public final class LynApp {
         String ref = Long.toHexString(REF_RNG.nextLong() & 0xffffffffffffL);
         LynSourceMap.apply(err); // frames of compiled .lynj code name the .lynj file and line
         String where = LynSourceMap.location(err);
-        java.io.StringWriter sw = new java.io.StringWriter();
-        err.printStackTrace(new java.io.PrintWriter(sw));
-        System.err.println("[lyn] error ref=" + ref + " " + req.method + " " + LynResponse.sanitizeHeaderValue(req.path)
-            + (where != null ? " at " + where : "") + "\n" + sw);
+        System.err.println("[lyn] error ref=" + ref + " " + LogText.line(req.method) + " " + LogText.line(req.path)
+            + (where != null ? " at " + LogText.line(where) : "") + "\n" + LogText.stackTrace(err));
         return ref;
     }
 
@@ -661,11 +696,7 @@ public final class LynApp {
         if (rawArgs instanceof Map<?, ?>) {
             ServerRegistry.Entry entry = project.serverRegistry().get(fn);
             if (entry == null) throw new HttpError("Unknown server function: " + fn, 404);
-            return project.serverRegistry().invokeNamed(
-                entry.name(), entry.target(), entry.method(), entry.params(),
-                entry.auth(), entry.permissions(), entry.rateLimit(),
-                (Map<String, Object>) rawArgs, activeUser, req.clientIp(), req
-            );
+            return project.serverRegistry().invokeNamed(entry, (Map<String, Object>) rawArgs, activeUser, req.clientIp(), req);
         }
         List<Object> positional = rawArgs instanceof List<?> ? (List<Object>) rawArgs : Collections.<Object>emptyList();
         return project.serverRegistry().invoke(fn, positional, activeUser, req.clientIp());
@@ -707,21 +738,21 @@ public final class LynApp {
             String sse = "event: batch\ndata: " + data + "\n\n";
             return new LynResponse(200, Java8.mapOf(
                 "Content-Type", "text/event-stream; charset=utf-8",
-                "Cache-Control", "no-cache"
+                "Cache-Control", "private, no-cache"
             ), sse.getBytes(StandardCharsets.UTF_8));
         }
 
         String etag = hub.etagFor(channels);
         String inm = req.header("if-none-match");
         if (etag.equals(inm) && cursor >= hub.cursor()) {
-            return new LynResponse(304, Java8.mapOf("ETag", etag, "Cache-Control", "no-cache"), new byte[0]);
+            return new LynResponse(304, Java8.mapOf("ETag", etag, "Cache-Control", "private, no-cache"), new byte[0]);
         }
 
         List<Map<String, Object>> events = hub.since(cursor, channels);
         return LynResponse.json(
             Java8.linkedMap("cursor", hub.cursor(), "events", events),
             200,
-            Java8.mapOf("ETag", etag, "Cache-Control", "no-cache")
+            Java8.mapOf("ETag", etag, "Cache-Control", "private, no-cache")
         );
     }
 
@@ -774,7 +805,12 @@ public final class LynApp {
             if (seg.startsWith(".") && !(seg.equals(".well-known") && rel.startsWith(".well-known/"))) return null;
         }
         Path pub = config.publicDir.toAbsolutePath().normalize();
-        Path full = pub.resolve(rel).normalize();
+        Path full;
+        try {
+            full = pub.resolve(rel).normalize();
+        } catch (InvalidPathException e) {
+            return null; // a name this file system can't have
+        }
         if (!full.startsWith(pub) || !Files.isRegularFile(full)) return null;
         try {
             // Symlinks must not lead outside public/
