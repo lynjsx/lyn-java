@@ -29,8 +29,20 @@ public final class Java8 {
      * cache entries and other data the framework persists may hold personal data or tokens.
      */
     public static void writePrivate(Path path, String content) throws IOException {
-        Files.write(path, content.getBytes(StandardCharsets.UTF_8));
-        restrict(path, "rw-------");
+        // Written next to the target and renamed over it: never readable by others for a moment (the umask's 0644
+        // until the chmod), and a reader in another process sees the old or the new content, not half of it
+        Path dir = path.toAbsolutePath().getParent();
+        Path tmp = Files.createTempFile(dir, ".lyn-", ".tmp"); // 0600
+        try {
+            Files.write(tmp, content.getBytes(StandardCharsets.UTF_8));
+            try {
+                Files.move(tmp, path, java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tmp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     /** Creates a directory (and parents) only its owner can enter (0700 on POSIX file systems). */
@@ -38,6 +50,36 @@ public final class Java8 {
         boolean existed = Files.isDirectory(dir);
         Files.createDirectories(dir);
         if (!existed) restrict(dir, "rwx------");
+    }
+
+    private static final Object DIR_LOCK = new Object();
+    private static final ThreadLocal<Set<Path>> DIRS_HELD = ThreadLocal.withInitial(HashSet::new);
+
+    /**
+     * Runs {@code body} while holding an exclusive lock on {@code dir} (its {@code .lyn.lock} file), against other
+     * threads and other processes: what makes "read, decide, write" on shared files atomic. On a file system without
+     * locks (some network mounts) only this JVM's threads are kept apart.
+     */
+    public static <T> T withDirectoryLock(Path dir, java.util.function.Supplier<T> body) {
+        Path key = dir.toAbsolutePath().normalize();
+        if (DIRS_HELD.get().contains(key)) return body.get(); // this thread has it already
+        synchronized (DIR_LOCK) {
+            java.nio.channels.FileChannel ch = null;
+            DIRS_HELD.get().add(key);
+            try {
+                try {
+                    ch = java.nio.channels.FileChannel.open(dir.resolve(".lyn.lock"),
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE);
+                    ch.lock();
+                } catch (IOException | RuntimeException noLocksHere) {
+                    // see above
+                }
+                return body.get();
+            } finally {
+                DIRS_HELD.get().remove(key);
+                if (ch != null) try { ch.close(); } catch (IOException ignored) {}
+            }
+        }
     }
 
     private static void restrict(Path p, String perms) {
@@ -192,6 +234,15 @@ public final class Java8 {
     /** Java 8 zero-dep HTTP client over java.net.HttpURLConnection. */
     public static HttpResult httpRequest(String method, String urlStr, Map<String, String> headers,
                                          byte[] body, int timeoutMs) throws IOException {
+        return httpRequest(method, urlStr, headers, body, timeoutMs, MAX_RESPONSE_BYTES);
+    }
+
+    /** Largest response body read into memory unless the caller says otherwise ({@code -Dlyn.http.maxResponseBytes}). */
+    public static final long MAX_RESPONSE_BYTES = Long.getLong("lyn.http.maxResponseBytes", 256L * 1024 * 1024);
+
+    /** httpRequest that gives up (TooLargeException) once the response body exceeds {@code maxResponseBytes}. */
+    public static HttpResult httpRequest(String method, String urlStr, Map<String, String> headers,
+                                         byte[] body, int timeoutMs, long maxResponseBytes) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod(method);
         // A redirect would re-send signed/credentialed requests somewhere the caller didn't choose
@@ -213,7 +264,13 @@ public final class Java8 {
         }
         int status = conn.getResponseCode();
         InputStream stream = (status >= 400) ? conn.getErrorStream() : conn.getInputStream();
-        byte[] respBytes = stream != null ? readAllBytes(stream) : new byte[0];
+        byte[] respBytes;
+        try {
+            respBytes = stream != null ? readAllBytes(stream, maxResponseBytes) : new byte[0];
+        } catch (TooLargeException e) {
+            conn.disconnect(); // close() would read the rest to reuse the connection
+            throw e;
+        }
         if (stream != null) stream.close();
         Map<String, List<String>> respHdrs = conn.getHeaderFields();
         conn.disconnect();

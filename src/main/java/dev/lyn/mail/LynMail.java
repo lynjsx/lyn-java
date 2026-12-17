@@ -36,7 +36,7 @@ public final class LynMail {
         public LogDriver() { this(System.out); }
         public LogDriver(PrintStream out) { this.out = out; }
         @Override public void deliver(Message msg) {
-            out.println("[LynMail] To: " + msg.to() + " | From: " + msg.from() + " | Subject: " + msg.subject());
+            out.println("[LynMail] " + dev.lyn.util.LogText.line("To: " + msg.to() + " | From: " + msg.from() + " | Subject: " + msg.subject()));
         }
     }
 
