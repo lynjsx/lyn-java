@@ -12,6 +12,9 @@ public LynNode Numbers() {
             <span id="n">{n}</span>
             {n >= 0 ? (<p><b id="b-whole">{whole}</b><b id="b-big">{big}</b></p>) : null}
             {map(listOf(1), k -> (<i key={k} id="m-big">{big}</i>))}
+            <span id="i-pair">{n}{n}</span>
+            {n >= 0 ? (<p><b id="b-pair">{n}{n}</b><b id="b-slash">{whole}/{big}</b><b id="b-label">n={n}</b></p>) : null}
+            {map(listOf(1), k -> (<i key={k} id="m-pair">{n}{n}</i>))}
             <button id="bump" onClick={() -> { n = n + 1; }}>bump</button>
             <button id="half" onClick={() -> { whole = whole + 0.5; }}>half</button>
         </div>

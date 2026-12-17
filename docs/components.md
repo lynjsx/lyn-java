@@ -101,7 +101,9 @@ public LynNode Card(String title, LynNode children) {
   (9007199254740992). The browser writes a number its own way once its value changes. Text that is not just the
   number, such as `{"w=" + whole}`, is written as the browser writes it at the island's first update; set
   `__lyn.keepServerText = true` in a script between the runtime's `lyn.js` and the components' code to keep all the
-  server's text until its value changes.
+  server's text until its value changes. In a condition or a list, values next to each other or to static text
+  (`{a}{b}`, `{price}/{big}`, `n={n}`) are one piece of text in the server's HTML: the browser writes that text its
+  own way when the page loads (each value once), with `keepServerText` too.
 - `key={...}` on the elements a `map(...)` returns gives each row an identity: when the list changes order, each row's
   element moves with its data instead of being rewritten, so inputs keep what was typed, their focus and their caret.
   The `key` attribute itself is not in the HTML. Keys must be unique within the list (text or numbers); without keys,

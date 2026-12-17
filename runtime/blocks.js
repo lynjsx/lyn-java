@@ -461,6 +461,14 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     let cur = after ? after.nextSibling : parent.firstChild;
     for (let i = 0; i < vnodes.length; i++) {
       const v = vnodes[i];
+      // Values next to each other ({a}{b}, {price}/{big}) are one text node in the server's HTML: adopt the run
+      let run = i + 1;
+      while (run < vnodes.length && vnodes[run].tag === null) run++;
+      if (v.tag === null && run - i > 1) {
+        cur = adoptTextRun(parent, cur, end, vnodes.slice(i, run));
+        i = run - 1;
+        continue;
+      }
       if (cur && cur !== end && canAdopt(cur, v)) {
         const next = cur.nextSibling; // (a component may put its own node in cur's place)
         adopt(cur, v, mounts);
@@ -483,6 +491,39 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       unmount(cur);
       cur = next;
     }
+  }
+
+  /**
+   * Adopts the server's text for run, text VNodes next to each other, and returns the node after it. The server wrote
+   * them as one text node (none when all are empty): it is split so that each VNode has its own piece. The pieces
+   * don't map to the values one to one, so the server's text is kept only when it is exactly the browser's; otherwise
+   * (a number written another way) the browser's text is written: keeping a joined text would show a value twice.
+   */
+  function adoptTextRun(parent, cur, end, run) {
+    const joined = run.map((v) => v.text).join('');
+    let node = null;
+    let next = cur;
+    if (cur && cur !== end && cur.nodeType === 3) {
+      node = cur;
+      next = cur.nextSibling;
+      if (node.nodeValue !== joined) node.nodeValue = joined;
+    } else if (joined !== '' && cur && cur !== end) {
+      // The server wrote something else here (a page cached before a change): the run takes its place
+      next = cur.nextSibling;
+      parent.removeChild(cur);
+      unmount(cur);
+    }
+    for (let k = 0; k < run.length; k++) {
+      const v = run[k];
+      if (k === 0 && node) {
+        node.nodeValue = v.text;
+        v.el = node;
+        continue;
+      }
+      v.el = document.createTextNode(v.text);
+      parent.insertBefore(v.el, next || null);
+    }
+    return next;
   }
 
   function same(a, b) {

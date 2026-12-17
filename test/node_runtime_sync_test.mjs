@@ -87,12 +87,22 @@ async function numbersPage(keepServerText) {
     for (const id of ['big', 'b-big', 'm-big']) assert.equal(text($(id)), '9007199254740993', id + ': a long beyond 2^53 as the server wrote it');
     assert.equal(text($('whole-str')), wholeStr);
   };
+  // Values next to each other are one text node in the server's HTML ({n}{n} is "00"): each value shows once. Their
+  // joined text isn't one number, so it is written as the browser writes it, with lyn.keepServerText too
+  const pairs = (n) => {
+    for (const id of ['i-pair', 'b-pair', 'm-pair']) assert.equal(text($(id)), n + n, id + ': {n}{n} shows each value once');
+    assert.equal(text($('b-label')), 'n=' + n, 'static text next to a value');
+    assert.equal(text($('b-slash')), '3/9007199254740992', '{whole}/{big} shows each value once');
+  };
   expect('w=3.0');
+  pairs('0');
   await settle(100);
   expect('w=3.0');
+  pairs('0');
   await click('bump');
   assert.equal(text($('n')), '1');
   expect(keepServerText ? 'w=3.0' : 'w=3');
+  pairs('1');
   // A value that changes is written as the browser writes it
   await click('half');
   assert.equal(text($('whole')), '3.5');
