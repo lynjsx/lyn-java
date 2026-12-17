@@ -96,6 +96,14 @@ public LynNode Card(String title, LynNode children) {
 - `{true}` and `{false}` render nothing, so `{open && "Open"}`-style conditions don't print `false`. Write `{str(flag)}`
   to show `true` or `false`.
 - `{list}` of nodes renders each one; `{node}` (a `LynNode`) renders as it is.
+- Numbers keep the text the server wrote until their value changes: a whole `double` is `3.0` in Java, where the
+  browser would write `3`, and a `long` past 2^53 (9007199254740993) is one the browser can only hold rounded
+  (9007199254740992). The browser writes a number its own way once its value changes. Text that is not just the
+  number, such as `{"w=" + whole}`, is written as the browser writes it at the island's first update; set
+  `__lyn.keepServerText = true` in a script between the runtime's `lyn.js` and the components' code to keep all the
+  server's text until its value changes. In a condition or a list, values next to each other or to static text
+  (`{a}{b}`, `{price}/{big}`, `n={n}`) are one piece of text in the server's HTML: the browser writes that text its
+  own way when the page loads (each value once), with `keepServerText` too.
 - `key={...}` on the elements a `map(...)` returns gives each row an identity: when the list changes order, each row's
   element moves with its data instead of being rewritten, so inputs keep what was typed, their focus and their caret.
   The `key` attribute itself is not in the HTML. Keys must be unique within the list (text or numbers); without keys,
@@ -103,9 +111,37 @@ public LynNode Card(String title, LynNode children) {
 - Rows placed directly in a `<table>` (`<table>{map(rows, r -> (<tr>...</tr>))}</table>`) are put in a `<tbody>`, as
   the browser's HTML parser would, so updates find them.
 
+## Components in markup the browser renders
+
+Lyn Java renders components on the server only. A component inside markup the browser renders again when state
+changes (a condition, a `map(...)` or another `{...}` expression of a component with state) is a compile error at its
+line, for `lynj check`, `lynj compile` and `lynj serve`:
+
+```java
+{open ? (<Badge label="new" />) : null}   // error: <Badge> is inside markup the browser renders
+```
+
+Write its markup inline (`{open ? (<b class="badge">new</b>) : null}`), or move the state the markup depends on into
+the component and put it outside any `{...}`: a component with state of its own is an island that updates itself.
+(A component without state, outside any `{...}`, is rendered once on the server: its props don't follow the state
+of the component around it.)
+
 ## Reactive HTTP & Uploads (`call()`)
 
-`call(url, opts)` returns a `LynCall` with 6 reactive members: `.data`, `.status`, `.error`, `.loading`, `.progress` (0–100% upload progress via `XMLHttpRequest`), and `.run(...)`:
+`call(url, opts)` returns a `LynCall` with these reactive members, and `.run(...)`:
+
+| Member | Type | What it is |
+|---|---|---|
+| `.data` | `Object` | The last successful response (JSON parsed), or what the callback returned |
+| `.status` | `String` | `"idle"`, `"loading"`, `"success"` or `"error"` |
+| `.error` | `String` | The failure's message (a JSON body's `"error"` or `"message"`), `null` otherwise |
+| `.loading` | `boolean` | `true` while a call is running |
+| `.progress` | `int` | 0–100% upload progress (via `XMLHttpRequest`) |
+| `.errorData` | `Object` | What a failed response said beyond its message: its `"data"`, or `{"errors": ...}` when it has `"errors"`. For a `422` from `validate(...)` that is `{"errors": {field: message}}`. `null` when a call starts, on success, and when the response had none |
+| `.code` | `int` | The HTTP status of the last response (`200`, `404`, `422`, ...). `0` before the first response, while a call runs, and after a network error. A callback that returns a value counts as `200` |
+
+A call that is replaced by a newer one, or stopped because its island left the page, changes none of them. On the
+server (the first render) they are `null`, `"idle"`, `null`, `false`, `0`, `null` and `0`.
 
 ```java
 LynCall uploader = call("/api/upload", mapOf("method", "POST", "lazy", true));
@@ -117,7 +153,18 @@ onChange={e -> {
 }}
 ```
 
-You can also pass a Java lambda callback to `call(() -> fetchReport(id))` to track loading/error state for arbitrary server RPC workflows.
+You can also pass a Java lambda callback to `call(() -> fetchReport(id))` to track loading/error state for arbitrary server RPC workflows. `.data` is what the lambda returns (`call(() -> fetchReport(id))` returns `fetchReport`'s value; a block body returns with `return`). When the server function fails, `.code` is its HTTP status and `.errorData` its data (a `422` from `validate(...)`: `{"errors": {...}}`).
+
+Per-field errors from an endpoint that calls `validate(...)` (see [Validation](endpoints.md#validation-validate)):
+
+```java
+LynCall signup = call("/api/signup", mapOf("method", "POST", "lazy", true));
+
+<button onClick={() -> { signup.run(mapOf("email", email, "name", name)); }}>Sign up</button>
+{signup.code == 422 ? (<p class="error">{str(get(get(signup.errorData, "errors"), "email"))}</p>) : null}
+```
+
+A failed call is also reported in the browser console and as a `lyn:error` event (`detail.where` is `"call()"`).
 
 ## Zero `async`/`await` Server Calls
 

@@ -425,7 +425,7 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     }
     v.el = node;
     if (v.tag === null) {
-      if (node.nodeValue !== v.text) node.nodeValue = v.text;
+      if (!keepsServerText(node.nodeValue, v.text)) node.nodeValue = v.text;
       return;
     }
     const attrs = v.attrs || {};
@@ -461,6 +461,14 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     let cur = after ? after.nextSibling : parent.firstChild;
     for (let i = 0; i < vnodes.length; i++) {
       const v = vnodes[i];
+      // Values next to each other ({a}{b}, {price}/{big}) are one text node in the server's HTML: adopt the run
+      let run = i + 1;
+      while (run < vnodes.length && vnodes[run].tag === null) run++;
+      if (v.tag === null && run - i > 1) {
+        cur = adoptTextRun(parent, cur, end, vnodes.slice(i, run));
+        i = run - 1;
+        continue;
+      }
       if (cur && cur !== end && canAdopt(cur, v)) {
         const next = cur.nextSibling; // (a component may put its own node in cur's place)
         adopt(cur, v, mounts);
@@ -483,6 +491,39 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
       unmount(cur);
       cur = next;
     }
+  }
+
+  /**
+   * Adopts the server's text for run, text VNodes next to each other, and returns the node after it. The server wrote
+   * them as one text node (none when all are empty): it is split so that each VNode has its own piece. The pieces
+   * don't map to the values one to one, so the server's text is kept only when it is exactly the browser's; otherwise
+   * (a number written another way) the browser's text is written: keeping a joined text would show a value twice.
+   */
+  function adoptTextRun(parent, cur, end, run) {
+    const joined = run.map((v) => v.text).join('');
+    let node = null;
+    let next = cur;
+    if (cur && cur !== end && cur.nodeType === 3) {
+      node = cur;
+      next = cur.nextSibling;
+      if (node.nodeValue !== joined) node.nodeValue = joined;
+    } else if (joined !== '' && cur && cur !== end) {
+      // The server wrote something else here (a page cached before a change): the run takes its place
+      next = cur.nextSibling;
+      parent.removeChild(cur);
+      unmount(cur);
+    }
+    for (let k = 0; k < run.length; k++) {
+      const v = run[k];
+      if (k === 0 && node) {
+        node.nodeValue = v.text;
+        v.el = node;
+        continue;
+      }
+      v.el = document.createTextNode(v.text);
+      parent.insertBefore(v.el, next || null);
+    }
+    return next;
   }
 
   function same(a, b) {
@@ -1207,12 +1248,52 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     let focusRow = -1;
     let focus = null;
     // (the server writes rows next to each other: each node is a row)
-    for (let cur = slot.start.nextSibling, i = 0; cur !== slot.end && focusRow < 0; cur = cur.nextSibling, i++) {
-      if ((focus = focusPath(cur))) focusRow = i;
+    const served = [];
+    for (let cur = slot.start.nextSibling, i = 0; cur !== slot.end; cur = cur.nextSibling, i++) {
+      served.push(cur);
+      if (focusRow < 0 && (focus = focusPath(cur))) focusRow = i;
     }
     if (slot.start.nextSibling !== slot.end) clearBetween(parent, slot.start, slot.end, null);
     if (items.length > 0) fillNewList(parent, slot, tpl, items, list.keyFn, list.fillFn, mounts);
+    // Each row shows the text the server wrote, as adopt() keeps it, until its values change
+    if (served.length === slot.els.length) {
+      for (let i = 0; i < served.length; i++) keepText(served[i], slot.els[i]);
+    }
     if (focus) refocus(slot.els[focusRow], focus); // (nothing to focus when the row is gone)
+  }
+
+  const NUMBER = /^\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*$/;
+
+  /**
+   * Whether the server's text a and the browser's b are the same, or the same number written another way: Java's 3.0
+   * for a whole double the browser writes 3, 1.0E25 for 1e+25, or a long past 2^53 the browser holds rounded.
+   * Hydration keeps the server's text then, so the page doesn't change on load; text that differs otherwise (a page
+   * cached before a change) is brought up to date.
+   */
+  function sameNumber(a, b) {
+    return a === b || (NUMBER.test(a) && NUMBER.test(b) && Number(a) === Number(b));
+  }
+
+  /**
+   * Whether hydration keeps the server's text a where the browser would write b. With lyn.keepServerText set (a
+   * server whose formatting the browser can't always match sets it before the components' code), always: the
+   * text changes only when its value does. Otherwise only for the same number (see sameNumber()).
+   */
+  function keepsServerText(a, b) {
+    return lyn.keepServerText === true || sameNumber(a, b);
+  }
+
+  /** Copies the text of the server's row from into its copy to, where the two have the same shape. */
+  function keepText(from, to) {
+    if (from.nodeType === 3 && to.nodeType === 3) {
+      if (from.nodeValue !== to.nodeValue && keepsServerText(from.nodeValue, to.nodeValue)) to.nodeValue = from.nodeValue;
+      return;
+    }
+    if (from.nodeType !== 1 || to.nodeType !== 1 || from.tagName !== to.tagName || from.hasAttribute('data-pe-html')) return;
+    const a = from.childNodes;
+    const b = to.childNodes;
+    if (a.length !== b.length) return;
+    for (let i = 0; i < a.length; i++) keepText(a[i], b[i]);
   }
 
   function patchList(parent, slot, list, mounts) {

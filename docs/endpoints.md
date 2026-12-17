@@ -81,7 +81,7 @@ A value that doesn't fit gets `400` with a message naming the parameter, and so 
  "data": {"errors": {"email": "email must be a valid email", "role": "role is required"}}}
 ```
 
-`error` is the first problem, plus how many more there are; `errors` (and `data.errors`, where the browser runtime reads them, as in Lyn for PHP) has one message per field. In a browser handler, `err.getMessage()` is that first problem and `fieldErrors(err)` the per-field map (see [Components & State](components.md#zero-asyncawait-server-calls)). `new LynErrors.ValidationError(errorsMap)` builds the same message from your own map.
+`error` is the first problem, plus how many more there are; `errors` (and `data.errors`, where the browser runtime reads them, as in Lyn for PHP) has one message per field. In a browser handler, `err.getMessage()` is that first problem and `fieldErrors(err)` the per-field map (see [Components & State](components.md#zero-asyncawait-server-calls)). With `call(...)`, the call's `.code` is `422` and its `.errorData` is the `data` object, so `get(get(c.errorData, "errors"), "email")` is the email field's message (see [`call()`](components.md#reactive-http--uploads-call)). `new LynErrors.ValidationError(errorsMap)` builds the same message from your own map.
 
 ```java
 validate(

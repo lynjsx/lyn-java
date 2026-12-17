@@ -19,7 +19,7 @@ import java.util.*;
 public final class LspServer {
     private static final List<Map<String, Object>> COMPLETIONS = Java8.listOf(
         comp("state", 3, "state(initial)", "Declare reactive component state synced from SSR to browser."),
-        comp("call", 3, "call(url, opts)", "Reactive HTTP/upload wrapper with .data, .status, .error, .loading, .progress, and .run()."),
+        comp("call", 3, "call(url, opts)", "Reactive HTTP/upload wrapper with .data, .status, .error, .loading, .progress, .errorData, .code, and .run()."),
         comp("live", 3, "live(channel, initialData)", "Subscribe to real-time LiveHub updates over SSE/ETag."),
         comp("context", 3, "context(key, defaultValue)", "Read or share reactive context across nested components."),
         comp("navigate", 3, "navigate(url)", "SPA/shallow URL navigation helper."),
@@ -42,7 +42,7 @@ public final class LspServer {
 
     private static final Map<String, String> HOVER_DOCS = Java8.stringMap(
         "state", "`state(initial)` — Declares a reactive state variable in a `.lynj` component. Serialized from Java SSR and mutated reactively in the browser without writing JS.",
-        "call", "`call(url, opts)` — Returns a `LynCall` with `.data`, `.status`, `.error`, `.loading`, `.progress` (0–100 upload %), and `.run(body)`.",
+        "call", "`call(url, opts)` — Returns a `LynCall` with `.data`, `.status`, `.error`, `.loading`, `.progress` (0–100 upload %), `.errorData` (a failed response's data, such as a 422's `{\"errors\": {...}}`), `.code` (the last HTTP status), and `.run(body)`.",
         "live", "`live(channel, initial)` — Subscribes the component to real-time `LiveHub` broadcasts (SSE + ETag 304 fallback) and refreshes automatically.",
         "context", "`context(key, defaultValue)` — Shares reactive state across nested `.lynj` components.",
         "navigate", "`navigate(url)` / `navigate(url, mapOf(\"shallow\", true))` — Updates browser URL and SPA view without full reload.",

@@ -1,0 +1,10 @@
+// An island whose markup the browser renders (runtime/blocks.js). Lyn Java renders components on the server only, so
+// test/node_runtime_sync_test.mjs adds runtime/components.js and an island of its own that renders components with it.
+public LynNode Toggle() {
+    boolean show = state(true);
+    return (<section><button id="toggle" onClick={() -> { show = !show; }}>toggle</button>{show ? (<p id="shown">shown</p>) : null}</section>);
+}
+
+public LynNode ComponentsPage() {
+    return (<main><Toggle /></main>);
+}

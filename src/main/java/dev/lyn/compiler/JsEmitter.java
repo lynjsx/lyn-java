@@ -152,9 +152,11 @@ public final class JsEmitter {
                         + ", \"status\": " + LynJson.quote(vn + "_status")
                         + ", \"error\": " + LynJson.quote(vn + "_error")
                         + ", \"loading\": " + LynJson.quote(vn + "_loading")
-                        + ", \"progress\": " + LynJson.quote(vn + "_progress") + " }");
+                        + ", \"progress\": " + LynJson.quote(vn + "_progress")
+                        + ", \"errorData\": " + LynJson.quote(vn + "_errorData")
+                        + ", \"code\": " + LynJson.quote(vn + "_code") + " }");
                     if (cs.isCallback()) {
-                        JavaToJs.HandlerOut h = j2j.emitHandler(cs.targetCode(), "...__args");
+                        JavaToJs.HandlerOut h = j2j.emitHandler(cs.targetCode(), "...__args", true);
                         String code = h.code().startsWith("async ") ? h.code() : ("async " + h.code());
                         fields.add("fn: " + code);
                     } else {

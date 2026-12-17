@@ -1,0 +1,31 @@
+// call()'s errorData (a failed response's data: a 422's per-field errors) and code (the last HTTP status)
+public LynNode Signup() {
+    String email = state("bad");
+    LynCall signup = call("/api/signup", mapOf("method", "POST", "lazy", true));
+    LynCall missing = call("/api/missing", mapOf("lazy", true));
+    LynCall save = call(() -> saveEmail(email));
+    LynCall sum = call(() -> { int a = 2; return addOnServer(a, 3); });
+    return (
+        <div>
+            <button id="send" onClick={() -> { signup.run(mapOf("email", email, "name", "")); }}>send</button>
+            <button id="send-ok" onClick={() -> { signup.run(mapOf("email", email, "name", "Ada")); }}>send ok</button>
+            <button id="fix" onClick={() -> { email = "ada@example.com"; }}>fix</button>
+            <button id="missing" onClick={() -> { missing.run(); }}>missing</button>
+            <button id="save" onClick={() -> { save.run(); }}>save</button>
+            <p id="signup-code">{signup.code}</p>
+            <p id="signup-status">{signup.status}</p>
+            <p id="signup-email">{str(get(get(signup.errorData, "errors"), "email"))}</p>
+            <p id="signup-name">{str(get(get(signup.errorData, "errors"), "name"))}</p>
+            <p id="signup-none">{signup.errorData == null ? "none" : "some"}</p>
+            <p id="missing-code">{missing.code}</p>
+            <p id="save-code">{save.code}</p>
+            <p id="save-email">{str(get(get(save.errorData, "errors"), "email"))}</p>
+            <p id="save-data">{str(save.data)}</p>
+            <p id="sum-data">{str(sum.data)}</p>
+        </div>
+    );
+}
+
+public LynNode CallsPage() {
+    return (<main><Signup /></main>);
+}
