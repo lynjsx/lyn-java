@@ -152,3 +152,9 @@ public LynNode TaskCard(String id, String title, String plan) {
 - Rendered pages inject `<meta name="lyn-permissions" content='[...]'>` (merged automatically on SPA navigation) so browser islands evaluate permissions reactively without extra round-trips.
 
 See [Admin Console (/_lyn/admin) & Granular RBAC](admin.md) for Roles, User Groups, and the `/_lyn/admin#rbac` Access Control console.
+
+## Values in `<script>` and `style`
+
+HTML escaping doesn't make a value safe inside a script, so `<script>var n = {n};</script>` is a compile error. Put data in an attribute (`<div data-n={n}>`) and read it from the script, or use `<script html={...}>` for text you wrote yourself. A string literal (`<script>{"go(1)"}</script>`) is fine.
+
+In `style={mapOf("color", color)}` each value stays in its own property: anything after a `;` is dropped, and so is a value with an unclosed quote, bracket or comment. Don't put visitors' text inside a `<style>` element.

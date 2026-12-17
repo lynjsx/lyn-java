@@ -41,7 +41,7 @@ Tokens must carry the `_exp` that `encodeSession` adds; a token without one is r
 
 Every token has a purpose. `encodeSession`/`decodeSession` use the purpose `session`; for anything else (password reset, email verification, invite links) use `LynAuth.signToken("password-reset", payload, ttl)` and `LynAuth.verifyToken("password-reset", token)`. A token is only accepted for the purpose it was made for, so a reset link can never sign anyone in. Tokens made before purposes existed are refused (users sign in again once).
 
-Log out server-side with `LynAuth.revokeToken(token)`: the token stops verifying even if a copy of the cookie survives. Revoked ids live in memory until the token would have expired; with several app nodes, plug in a shared store with `LynAuth.useRevocationStore(...)`. Each sign-in gets a new token, so issue a fresh one on login and on any privilege change.
+Log out server-side with `LynAuth.revokeToken(token)`: the token stops verifying even if a copy of the cookie survives. Revoked ids live in memory until the token would have expired; with several app nodes, plug in a shared store: `LynAuth.useRevocationStore(new LynAuth.CacheRevocationStore(LynCache.store()))` keeps them in `LynCache` (Redis or a shared directory). Each sign-in gets a new token, so issue a fresh one on login and on any privilege change.
 
 Set the cookie with `LynAuth.sessionCookie(...)`, which adds `Path=/`, `HttpOnly`, `SameSite=Lax`, `Max-Age` and (when asked) `Secure`:
 
@@ -52,6 +52,10 @@ res.headers.put("Set-Cookie", LynAuth.sessionCookie("lyn_session", token, 7 * 86
 // log out:
 res.headers.put("Set-Cookie", LynAuth.clearSessionCookie("lyn_session", true));
 ```
+
+To end every session of a user (after a password change, say), call `LynAuth.revokeUserTokens(userId, longestTtlSeconds)`, with the longest lifetime you pass to `encodeSession`: every token made for that `id` so far (sessions, reset links, admin sign-ins) is refused. A `RevocationStore` of your own must implement `revokeUpTo` and `revokedUpTo` for this.
+
+`LynAuth.login(user)` signs a user in for the current request only. Lyn clears it when the request ends, so the next visitor served by the same thread starts signed out. Set a session cookie to keep someone signed in.
 
 ## CSRF Protection
 

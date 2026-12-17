@@ -1,0 +1,93 @@
+# Hardening round 2 (H-36 to H-53)
+
+Date: 2026-12-17 · Branch: `hardening-round-2` (from `main` at `a6e0c69`) · Follows [`hardening-baseline.md`](hardening-baseline.md).
+
+Every finding was reproduced against the code before this branch, then fixed. Tests are in `src/test/java/dev/lyn/HardeningRound2Test.java` (group "Hardening round 2"); the "Test" column names the case. Each case fails on the old code, except where the table says otherwise. One more case, `underscoreHeadersAreOtherHeaders`, records something that was already sound: `X_Forwarded_For` doesn't stand in for `X-Forwarded-For`. Run the class with `--all` to see every failing case, not only the first.
+
+**Suite:** `bin/test`, 33 groups, 1,729 assertions, passing on JDK 17 and JDK 27 (main sources compiled with `--release 8`). Before: 32 groups, 1,325 assertions.
+
+## Findings
+
+| Item | Finding | Fix | Test |
+|---|---|---|---|
+| H-53 Sign-in leak | `LynAuth.login(user)` in a request stayed on the pooled thread. The next visitor served by it was signed in as that user. | `LynApp.handle` restores the thread's login, page and z-index state after every request (`LynAuth.beginRequest`). | `loginEndsWithTheRequest` |
+| H-45 Who gets in | With a users table and no ability configured, any account's password opened the Admin Console. | The account needs an admin role, `admin.access` or `*` (`AdminPanel.isConsoleAccount`). | `adminConsoleNeedsAnAdminAccount` |
+| H-45 RBAC | Anyone in the console could rewrite their own role to `*`. | Access Control needs an administrator or `admin.rbac`, and the latter can't grant, change or delete more than they hold. | `adminRbacEscalation` |
+| H-45 Sign-in limit | Signing in to one's own account reset the address's limit (48 guesses a minute instead of 10). There was no limit per account. | The address limit isn't reset. 20 failures per 15 minutes per account, except from addresses it has signed in from. | `adminLoginLimits` |
+| H-45 Dev sign-in | The development quick sign-in worked through a tunnel or proxy, and for a page that had rebound its name to 127.0.0.1. | Needs a local `Host` and no proxy headers. | `adminDevPickerIsLocalOnly` |
+| H-53 Admin sessions | They outlived a changed password, role or deleted account by up to 8 hours. | Checked against the account on each request. | `adminSessionsFollowTheAccount` |
+| H-53 Sign out everywhere | There was no way to end all of a user's sessions ("Left open" in round 1). | `LynAuth.revokeUserTokens`, `LynAuth.CacheRevocationStore`. | `signOutEverywhere` (new API, can't run on old code) |
+| H-45 Permission cache | The cache ignored permissions given on the user itself, and changes made by another node. | Those are part of the key; with a database, entries last 5 seconds; at most 10,000. | `permissionCacheSeesChanges` |
+| H-45 Access inspector | It returned every column of the user row (API tokens, TOTP secrets). | Only id, name, email, username, role and permissions. | `inspectorHidesSecretColumns` |
+| H-47 Limits per process | Rate limits, admin sign-in limits and used service signatures were per process even with a shared cache, so a signed call could be replayed to another node. | They are kept in `LynCache` too when its store is shared. | `limitsHoldAcrossProcesses` |
+| H-47 Rate-limit keys | Positional and named arguments had separate buckets (twice the limit). Each IPv6 address had its own. | One bucket per function and address or /64. | `rateLimitKeys` |
+| H-47 Transactions | All threads share the JDBC connection. A write by another request joined an open transaction and was lost if it rolled back. | Other threads wait for the transaction (30 s at most). | `otherThreadsStayOutOfATransaction` (fake JDBC driver) |
+| H-47 Queue | Two workers on one directory ran every job twice. An `Error` in a handler killed the worker. Finished jobs stayed in memory for good. | Jobs are taken under a directory lock; errors fail the job; 1,000 finished jobs are kept in memory. | `queueJobsRunOnce` |
+| H-47 Counters | `FileStore.increment` lost counts (3 of 200 kept with four writers). | Directory lock. | `fileCounterAcrossProcesses` |
+| H-36 Numbers | A 900,000-digit number, or `1e64000000`, for an `int` parameter cost 9 to 18 s of CPU. | Over 1,000 characters or an exponent beyond ±1,000: 400 (`ServerRegistry.boundedDecimal`). | `hugeNumbersAreRefusedCheaply` |
+| H-36 Validation | `validate(... "email")` and `numeric` were quadratic: 80 KB took 5.9 s. | Linear checks; emails over 254 characters are invalid. | `validationIsLinear` |
+| H-36 Form fields | 200,000 fields became 200,000 map entries. | 400 over 10,000 fields. | `formFieldLimitAndBadEscapes` |
+| H-36 Asset cache | Every made-up `/_lyn/*.js` name left a cache entry for good. | Only assets that exist are cached. | `unknownAssetNamesAreNotCached` |
+| H-36 Outbound answers | Answers from services and S3 were read without a limit ("Left open" in round 1). A Redis reply could announce 2 GB and cause an `OutOfMemoryError`. | 10 MB for service calls, 256 MB otherwise; caps on Redis sizes, lines and depth. | `outboundResponsesAreBounded`, `redisRepliesAreBounded` |
+| H-37 Slow clients | 48 stalled uploads blocked the built-in server for everyone. | 200 threads, and a limit on response time as well as request time. | `slowClientsDoNotBlockTheServer` |
+| H-37 Framing | `Content-Length: +5` was accepted, and the rest of the body was read as a second request. | 400 and the connection is closed. | `requestFraming` |
+| H-38 Servlet headers | Only the first line of a repeated header was read. A visitor's own `X-Forwarded-For` line could win over the proxy's. | All lines are joined. | `servletJoinsRepeatedHeaders` |
+| H-39 Caching | Pages of signed-in visitors and RPC answers had no `Cache-Control`. | `private, no-cache` for pages that depend on the visitor, `no-store` for RPC. A header the app sets wins. | `personalResponsesAreNotShared` |
+| H-40 Logs | Request data in exceptions could start a forged `[lyn]` line or send terminal escape sequences. | `LogText` escapes control characters and marks continuation lines. | `logsCannotBeForged` |
+| H-40 Job errors | In production the exception text of a failed job went to browsers with its progress. | A general text; `failedJobs()` keeps the original. | `jobErrorsStayOnTheServer` |
+| H-48 Style values | A value in `style={mapOf(...)}` could add declarations (`red; position: fixed`). | Values stay in their property (`LynBase.cssValue`). | `styleValuesStayInTheirProperty` |
+| H-48 Script text | `<script>var n = {n};</script>` compiled, with HTML escaping only: text from a visitor could run as code. | Compile error that says what to do instead. | `dataNeverBecomesScriptText` |
+| H-44 CSV | Admin Console exports contained live formulas. | `csvCell()` adds a leading `'`. | `csvExportIsNeutralised` |
+| H-50 Temp files | The start-up sweep deleted other users' `lynj-build-*` directories where it could. | Only directories owned by the current user. | `sweepLeavesOthersDirectories` (new API, can't run on old code) |
+| H-52 Packaging | A `.env` in `src/main/resources` ended up in the jar. Actions were pinned to tags, and checkout kept its token. | Hidden and backup files are excluded; actions are pinned to commits; `persist-credentials: false`. | checked with `mvn package` |
+| Not security | `lynj new` in a directory with an app replaced its `lyn.json`, layout and index. | Existing files are kept. | `newAppKeepsExistingFiles` |
+
+## Upgrade notes
+
+**Admin Console**
+
+1. Administrators sign in once more: old admin cookies lack the account check and are refused.
+2. Accounts without an admin role are refused unless they hold `admin.access` or `*`, or pass the ability you configured. Accounts with no role column or field at all still get in.
+3. The Access Control tab needs an administrator or the new `admin.rbac` permission.
+4. After 20 failed sign-ins in 15 minutes an account answers 429, except from addresses it has signed in from.
+5. The development quick sign-in no longer works through a tunnel or proxy.
+6. The access inspector and `Permissions.inspectUser` return only id, name, email, username, role and permissions of the user.
+
+**Requests and responses**
+
+7. Pages that depend on the visitor are sent with `Cache-Control: private, no-cache`, RPC answers with `no-store`. Set the header yourself to change that.
+8. `LynAuth.login(user)` ends with the request. Use a session cookie to keep someone signed in.
+9. Rate limits count positional and named RPC arguments together, and an IPv6 /64 as one client.
+10. These are refused with 400: forms with over 10,000 fields, and numbers of over 1,000 characters or with an exponent beyond ±1,000. Emails over 254 characters don't validate.
+11. `DevServer` uses up to 200 threads (`-Dlyn.http.threads`) and ends a response that takes over 600 s (`-Dsun.net.httpserver.maxRspTime`). Ambiguous `Content-Length` and `Transfer-Encoding` headers get 400.
+
+**Components**
+
+12. `<script>{expr}</script>` is a compile error unless the expression is a string literal or `rawHtml(...)`. Use `html={...}` or a `data-` attribute.
+13. A style value ends at the first `;` outside quotes and brackets. A value with an unclosed quote, bracket or comment is dropped.
+
+**Cache, queue, database, services**
+
+14. With `FileStore` or `RedisStore`, rate limits, admin sign-in limits and used service signatures are kept there, so they hold across nodes. A signed service call is refused while that store can't be reached. A custom store takes part when `shared()` returns true.
+15. `FileStore` sets the modification time of its files to their expiry, and deletes expired ones.
+16. Workers sharing a queue directory run each job once and see new jobs without a restart. 1,000 finished jobs stay in memory.
+17. In production, `progress()` and the `job:<id>` channel say "The job failed" instead of the exception text.
+18. On JDBC, statements from other threads wait while a `transaction(...)` runs, and throw after 30 s. Code that waits inside a transaction for another thread's write on the same connection now fails.
+19. Service answers over 10 MB fail, and other outbound answers over 256 MB (`-Dlyn.http.maxResponseBytes`).
+20. `LynAuth.revokeUserTokens` needs `revokeUpTo` and `revokedUpTo` in a custom `RevocationStore`.
+21. With a database, permission changes made by another node take effect within 5 seconds.
+22. Control characters in log lines are escaped, and continuation lines are indented.
+
+## Left open
+
+- **`<style>{value}</style>`** still compiles. Don't put visitors' text there.
+- **Style values in the browser.** The shared runtime (`runtime/lyn.js`) joins a style map without the check that the server now does, so a value that changes in the browser can still add declarations. This belongs in Lyn PHP's copy.
+- **`attr={true}`** on a non-boolean attribute (`aria-expanded`) renders `attr="true"` on the server and `attr=""` in the browser. The cause is in the shared runtime too.
+- **Sessions from a custom `authenticate` callback** can't be re-checked and last 8 hours.
+- **App sessions** don't end by themselves when a password changes: call `LynAuth.revokeUserTokens`.
+- **The exemption for addresses an account has signed in from** is kept per process and lost on restart.
+- **`DevServer` has no connection limit per address.** Put a reverse proxy in front of it in public.
+- **Queue files** stay on disk with their payloads after a job finishes. A job whose worker is killed stays `running`.
+- **The sqlite3 command** has no time limit of its own.
+- **JDBC transactions you begin on the connection yourself** (`setAutoCommit(false)`) aren't protected from other threads' writes.
+- **Not tested:** a real Redis server (a fake one for the caps; `SET NX EX` and the shared limits weren't run against Redis), a real JDBC driver for the transaction lock, and JDK 8 itself (only `--release 8`).

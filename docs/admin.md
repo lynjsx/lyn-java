@@ -162,6 +162,8 @@ public Map<String, Object> adminImportTasksCsv(UploadedFile file, boolean dryRun
 - Extra parameter controls (such as `Dry Run` checkbox)
 - Automatic **Import CSV** shortcut button next to **Export CSV** on sibling `Admin.TABLE` cards in the same group tab
 
+**Exporting tables as CSV:** cells that a spreadsheet would run as a formula (text starting with `=`, `+`, `-`, `@`, a tab or a line break) are exported with a leading `'`. Plain negative numbers are left alone.
+
 ---
 
 ## Programmatic Java Handlers (`AdminRegistry`)
@@ -233,9 +235,11 @@ app.admin(AdminPanel.config()
 ### Built-In Login & Localhost Dev Quick Sign-In
 
 - **Login page**: `GET /_lyn/admin/login` (automatically shown when authentication is required and `builtInLogin(true)` is active; set `.builtInLogin(false)` to redirect 302 to `LynAuth.loginRedirect()` instead).
-- **Login API**: `POST /_lyn/admin/api/login` — rate-limited to 10 attempts per 60 seconds per IP (`HTTP 429` with `Retry-After`), constant-time PBKDF2 timing guard, HMAC-SHA256 `HttpOnly; SameSite=Lax` cookie (`lyn_admin_session`).
+- **Login API**: `POST /_lyn/admin/api/login` — rate-limited to 10 attempts per 60 seconds per address (an IPv6 /64 counts as one) and 20 failures per 15 minutes per account (`HTTP 429` with `Retry-After`; addresses the account has signed in from are exempt from the account limit), constant-time PBKDF2 timing guard, HMAC-SHA256 `HttpOnly; SameSite=Lax` cookie (`lyn_admin_session`).
+- **Who gets in**: with a `users` table or `LynAuth.registerUsers(...)`, a correct password isn't enough: the account needs an admin role (`admin`, `super`, `superadmin`, `super_admin`, `owner`), or the `admin.access` or `*` permission, or the ability you set with `.ability(...)`. If your accounts have no role at all, every one of them gets in, so set an ability.
+- **Session end**: admin sessions last 8 hours. They end earlier when the account is deleted, its password or role changes, or the environment credentials change. Sessions from a custom `authenticate` callback can't be re-checked and last the full 8 hours.
 - **Logout API**: `POST /_lyn/admin/api/logout` — clears `lyn_admin_session` cookie and permission cache.
-- **Localhost Dev Quick Admin Sign-In**: `POST /_lyn/admin/api/dev-login` — shown on `/_lyn/admin/login` **only** on loopback (`127.0.0.1`/`::1`) in development, lists **only** admin-role accounts (`admin`, `super`, `superadmin`, `super_admin`, `owner`), rejects non-admin accounts with `403`, and is **strictly disabled in production** (`403`).
+- **Localhost Dev Quick Admin Sign-In**: `POST /_lyn/admin/api/dev-login` — shown on `/_lyn/admin/login` **only** on loopback (`127.0.0.1`/`::1`) in development, with a local `Host` and no proxy headers (so not through a tunnel), lists **only** admin-role accounts (`admin`, `super`, `superadmin`, `super_admin`, `owner`), rejects non-admin accounts with `403`, and is **strictly disabled in production** (`403`).
 
 ### Built-In Security Headers & CSRF Protection
 
@@ -346,6 +350,8 @@ Map<String, Object> snapshot = Permissions.inspectUser(2);
 ```
 
 ### Managing Access Control in `/_lyn/admin`
+
+Access Control is for administrators (an admin role, or the `*` permission). Give someone else the `admin.rbac` permission to let them manage access as well: they can only grant, edit, assign or delete what they hold themselves. Other console users get `403` from `/_lyn/admin/api/rbac*`.
 
 Open **Access Control** in the `/_lyn/admin` topbar (`/_lyn/admin#rbac`) to:
 

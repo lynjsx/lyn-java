@@ -58,6 +58,12 @@ public LynNode ReportProgress(String jobId) {
 ./bin/lynj queue:work --dir .lyn-queue
 ```
 
+Several workers, and the web process, can share one directory: each job is taken by one worker, and the web process sees jobs finish that a worker ran. A worker picks up newly dispatched jobs without a restart. A job whose worker is killed stays `running`.
+
+In production `LynQueue.progress(id)` and the `job:<id>` channel don't include the exception text of a failed job (it can name tables, hosts and paths, and progress goes to browsers): `error` is `"The job failed"`. `LynQueue.failedJobs()` has the full text. For a message meant for the user, report it as progress from the handler.
+
+The last 1,000 finished jobs are kept in memory. With a directory, older ones stay on disk.
+
 Inspect queue counts (`queued`, `running`, `completed`, `failed`) and recent jobs in **Lyn Studio** (`/_lyn/studio` → **Jobs & Queue** tab) or programmatically via `LynQueue.stats()` and `LynQueue.failedJobs()`.
 
 ## Cron Scheduler (`LynSchedule`)

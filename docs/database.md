@@ -100,6 +100,8 @@ Map<String, Object> order = db.transaction(() -> {
 db.afterCommit(() -> mailer.sendReceipt(order)); // your own work, also run after COMMIT
 ```
 
+All threads share the JDBC connection. While a `transaction(...)` runs, statements from other threads wait for it (up to 30 seconds, then they throw), so they can't become part of it. Keep transactions short, and don't wait inside one for another thread that uses the same connection.
+
 A transaction you begin on the JDBC connection yourself (`setAutoCommit(false)`) is seen too: the events wait until it is over and go out at the next write or `db.flushDeferred()`. Lyn can't tell its COMMIT from a ROLLBACK, so prefer `transaction(...)`. The default sqlite3 CLI driver runs every statement in its own process, so no transaction can span two statements: `transaction(...)` throws `UnsupportedOperationException` there.
 
 ### Mass assignment

@@ -58,6 +58,8 @@ Page.status(201);
 Page.header("X-Frame-Options", "DENY");
 ```
 
+Pages that depend on the visitor (a signed-in user, a `Cookie` or `Authorization` header, or a cookie being set) are sent with `Cache-Control: private, no-cache`, so a CDN or proxy can't give one person's page to another. RPC answers get `no-store`. To cache such a page on purpose, set the header yourself: `Page.header("Cache-Control", "public, max-age=60")`.
+
 Server-side redirects:
 
 ```java
