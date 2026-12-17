@@ -1,0 +1,10 @@
+// Island i1 on this page: text bindings and a handler only (no block, so no blocks.js on this page)
+public LynNode Alpha() {
+    String name = state("alpha");
+    int n = state(1);
+    return (<section><h1 id="a-name">{name}</h1><button id="a-inc" onClick={() -> { n = n + 1; }}>{n}</button></section>);
+}
+
+public LynNode Index() {
+    return (<div><Alpha /></div>);
+}

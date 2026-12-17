@@ -18,7 +18,9 @@ import java.util.Objects;
  * The browser runtime files shared with Lyn PHP (runtime/call.js, runtime/components.js) and what Java wires to them:
  * call()'s errorData and code, an island's text kept as the server wrote it (a whole double, a long past 2^53, and
  * lyn.keepServerText), and a component's failed update reported for it alone. test/fixtures/runtime-sync is served
- * over HTTP (LynAppTester) and to Node (test/node_runtime_sync_test.mjs).
+ * over HTTP (LynAppTester) and to Node (test/node_runtime_sync_test.mjs). Also what Java's own nav.js, hmr.js and
+ * blocks.js took from Lyn PHP: each component script run on its own, no <script> or <base> made from data, and SPA
+ * navigation that gives the new page's islands their own state and loads the runtime modules they need.
  */
 public final class RuntimeSyncTest {
     private static int assertions = 0;
@@ -41,6 +43,8 @@ public final class RuntimeSyncTest {
         componentInBrowserMarkupIsACompileError();
         fixtureOverHttp();
         fixtureInNode();
+        isolationInNode();
+        spaStateInNode();
         return assertions;
     }
 
@@ -128,6 +132,42 @@ public final class RuntimeSyncTest {
             String numbers = t.get("/numbers").assertOk().body();
             ok(numbers.contains("-->3.0<!--") && numbers.contains("-->9007199254740993<!--") && numbers.contains("-->w=3.0<!--"), "numbers page: " + numbers);
         } finally {
+            app.project().close();
+        }
+    }
+
+    /**
+     * runtime/dist in Node, pages from a map (test/node_runtime_isolation_test.mjs): after an SPA navigation or a hot
+     * reload, one component script that throws is reported once and the islands after it still hydrate (nav.js
+     * runScript); a <script>, <base> or a name that isn't a tag, from data, renders nothing in __pe.h / __pe.t and is
+     * reported once (blocks.js).
+     */
+    private static void isolationInNode() throws Exception {
+        Process proc = new ProcessBuilder("node", Paths.get("test/node_runtime_isolation_test.mjs").toAbsolutePath().toString())
+            .redirectErrorStream(true).start();
+        String output = new String(Java8.readAllBytes(proc.getInputStream()), StandardCharsets.UTF_8);
+        int code = proc.waitFor();
+        ok(code == 0 && output.contains("NODE RUNTIME ISOLATION PASSED!"), "Node runtime isolation:\n" + output);
+    }
+
+    /**
+     * SPA navigation between pages Java renders (test/fixtures/spa-state, node test/node_spa_state_test.mjs): / and
+     * /beta both have islands i1 and i2, with their state at the end of <body>, outside the slot. Each page's islands
+     * start from that page's state (nav.js swapState), the layout's island keeps its own, and /beta's blocks.js,
+     * which / doesn't load, is loaded once before its components run (loadScripts). A page fetch redirected to another
+     * site is a full page load, never swapped in; one redirected on this site is swapped in.
+     */
+    private static void spaStateInNode() throws Exception {
+        LynApp app = LynApp.fromDir(Paths.get("test/fixtures/spa-state").toAbsolutePath());
+        DevServer srv = new DevServer(app, "127.0.0.1", 0, true).start();
+        try {
+            Process proc = new ProcessBuilder("node", Paths.get("test/node_spa_state_test.mjs").toAbsolutePath().toString(), srv.baseUrl())
+                .redirectErrorStream(true).start();
+            String output = new String(Java8.readAllBytes(proc.getInputStream()), StandardCharsets.UTF_8);
+            int code = proc.waitFor();
+            ok(code == 0 && output.contains("NODE SPA STATE PASSED!"), "Node SPA state:\n" + output);
+        } finally {
+            srv.stop();
             app.project().close();
         }
     }

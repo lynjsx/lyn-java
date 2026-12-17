@@ -93,7 +93,7 @@ if (user == null) {
 
 ## SPA & Shallow URL Navigation (`navigate()`)
 
-When `"navigation": "spa"` is configured in `lyn.json`, internal `<a href="...">` links swap page `<lyn-slot>` regions smoothly without a full browser reload and keep back/forward history in sync.
+When `"navigation": "spa"` is configured in `lyn.json`, internal `<a href="...">` links swap page `<lyn-slot>` regions smoothly without a full browser reload and keep back/forward history in sync. The islands of the new page start from the state the server rendered for that page, and the runtime modules they need that the old page didn't load are loaded first. The layout's islands stay as they were.
 
 For in-page URL state updates (such as filters or tabs) without re-fetching the page, pass `mapOf("shallow", true)`:
 
