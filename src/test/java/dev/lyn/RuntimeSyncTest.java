@@ -59,6 +59,8 @@ public final class RuntimeSyncTest {
             ok(html.contains("\"errorData\": \"signup_errorData\"") && html.contains("\"code\": \"signup_code\""), "call() binds errorData and code: " + html);
             ok(html.contains("\"signup_errorData\":null") && html.contains("\"signup_code\":0"), "errorData and code in the island's state: " + html);
             ok(html.contains("(s.signup_code)"), "signup.code reads the call's code in the browser: " + html);
+            // call(() -> fn(x)): the callback returns fn's value, the call's data
+            ok(html.contains("{ return await __lyn.callServer(\"saveEmail\", [s.email]); }"), "an expression callback returns its value: " + html);
             ok(html.matches("(?s).*<p id=\"signup-code\"><!--pe:t:\\d+-->0<!--.*"), "the server renders code 0: " + html);
             ok(html.matches("(?s).*<p id=\"signup-none\"><!--pe:t:\\d+-->none<!--.*"), "the server renders errorData null: " + html);
             // The endpoint's 422: per-field errors in "data" (what call()'s errorData is)

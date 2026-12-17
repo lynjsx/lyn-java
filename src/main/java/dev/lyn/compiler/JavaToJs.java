@@ -203,6 +203,14 @@ public final class JavaToJs {
 
     /** Emits `(s, p, e) => { ... }` (3-arg signature matching runtime/lyn.js and runtime/blocks.js!). */
     public HandlerOut emitHandler(String rawCode, String defaultParam) {
+        return emitHandler(rawCode, defaultParam, false);
+    }
+
+    /**
+     * A handler's JavaScript. With returnValue (a call() callback: its value is the call's data), a lambda whose body
+     * is an expression returns it, as Java's lambda does.
+     */
+    public HandlerOut emitHandler(String rawCode, String defaultParam, boolean returnValue) {
         String code = rawCode == null ? "" : rawCode.trim();
         boolean prevAsync = needsAsync;
         needsAsync = false;
@@ -255,7 +263,7 @@ public final class JavaToJs {
                 bodyJs = emitBlockBody(inner, defaultParam.equals("el"));
             } else {
                 String exprJs = emitExpr(bodyRaw);
-                bodyJs = defaultParam.equals("el") ? ("return " + exprJs + ";") : (exprJs + ";");
+                bodyJs = defaultParam.equals("el") || returnValue ? ("return " + exprJs + ";") : (exprJs + ";");
             }
         } finally {
             handlerDepth--;

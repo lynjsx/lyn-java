@@ -40,6 +40,9 @@ async function callPage() {
   // A callback call runs on hydration: saveEmail("bad") is refused by validate(...), a 422 with per-field errors
   assert.equal(text($('save-code')), '422', 'a server function\'s failed response gives its status');
   assert.equal(text($('save-email')), 'email must be a valid email', 'errorData has the server function\'s field errors');
+  assert.equal(text($('save-data')), '', 'no data from a failed call');
+  // A callback whose body is a block: what it returns is the call's data
+  assert.equal(text($('sum-data')), '5', 'a block callback\'s return value is data');
 
   // Lazy URL calls: nothing has answered yet
   assert.equal(text($('signup-code')), '0', 'code is 0 before the first response');
@@ -68,6 +71,7 @@ async function callPage() {
   await click('save');
   assert.equal(text($('save-code')), '200', 'a callback that resolves counts as 200');
   assert.equal(text($('save-email')), '');
+  assert.equal(text($('save-data')), 'saved ada@example.com', 'call(() -> fn(x)): the callback\'s value is data');
   return errors;
 }
 

@@ -9,3 +9,7 @@ public String saveEmail(String email) {
     validate(mapOf("email", email), stringMap("email", "required|email"));
     return "saved " + email;
 }
+
+public int addOnServer(int a, int b) {
+    return a + b;
+}

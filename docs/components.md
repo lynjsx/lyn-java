@@ -138,7 +138,7 @@ onChange={e -> {
 }}
 ```
 
-You can also pass a Java lambda callback to `call(() -> fetchReport(id))` to track loading/error state for arbitrary server RPC workflows. When the server function fails, `.code` is its HTTP status and `.errorData` its data (a `422` from `validate(...)`: `{"errors": {...}}`).
+You can also pass a Java lambda callback to `call(() -> fetchReport(id))` to track loading/error state for arbitrary server RPC workflows. `.data` is what the lambda returns (`call(() -> fetchReport(id))` returns `fetchReport`'s value; a block body returns with `return`). When the server function fails, `.code` is its HTTP status and `.errorData` its data (a `422` from `validate(...)`: `{"errors": {...}}`).
 
 Per-field errors from an endpoint that calls `validate(...)` (see [Validation](endpoints.md#validation-validate)):
 

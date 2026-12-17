@@ -4,6 +4,7 @@ public LynNode Signup() {
     LynCall signup = call("/api/signup", mapOf("method", "POST", "lazy", true));
     LynCall missing = call("/api/missing", mapOf("lazy", true));
     LynCall save = call(() -> saveEmail(email));
+    LynCall sum = call(() -> { int a = 2; return addOnServer(a, 3); });
     return (
         <div>
             <button id="send" onClick={() -> { signup.run(mapOf("email", email, "name", "")); }}>send</button>
@@ -20,6 +21,7 @@ public LynNode Signup() {
             <p id="save-code">{save.code}</p>
             <p id="save-email">{str(get(get(save.errorData, "errors"), "email"))}</p>
             <p id="save-data">{str(save.data)}</p>
+            <p id="sum-data">{str(sum.data)}</p>
         </div>
     );
 }
