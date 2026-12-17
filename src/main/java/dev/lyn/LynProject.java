@@ -327,6 +327,9 @@ public final class LynProject {
         if (proj == null) throw new IllegalStateException("No active LynProject while rendering <" + name + ">");
         CompEntry entry = proj.components.get(name);
         if (entry == null) throw new HttpError("Unknown component <" + name + ">", 500);
+        // Pages and layouts are refused before rendering (LynApp); anywhere else a guarded component is left out, like
+        // one whose @Permission isn't held
+        if (entry.auth() != null && proj.serverReg.authStatus(entry.auth(), dev.lyn.auth.LynAuth.user()) != 0) return new LynNode("");
         if (entry.permissions() != null && !entry.permissions().isEmpty()) {
             for (PermissionAnn p : entry.permissions()) {
                 if (p.enforce() && !Permissions.allowed(p.key())) {

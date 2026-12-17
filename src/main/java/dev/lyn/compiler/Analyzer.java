@@ -275,6 +275,8 @@ public final class Analyzer {
         AdminMeta pendingAdmin = null;
         List<PermissionAnn> pendingPerms = new ArrayList<>();
         String pendingDoc = "";
+        String guardName = null; // the last guard seen and its line, until a method takes it
+        int guardLine = 0;
 
         int pos = 0;
         int len = src.length();
@@ -319,6 +321,10 @@ public final class Analyzer {
                     } catch (IllegalArgumentException iae) {
                         throw new CompileError(iae.getMessage(), file, line, 1);
                     }
+                    if (!annName.equals("Route")) { // a method that loses its @Admin becomes a public RPC
+                        guardName = annName;
+                        guardLine = line;
+                    }
                     pos = cur;
                     continue;
                 }
@@ -359,11 +365,13 @@ public final class Analyzer {
                     pendingAdmin = null;
                     pendingPerms = new ArrayList<>();
                     pendingDoc = "";
+                    guardName = null;
                     pos = bEnd + 1;
                     continue;
                 }
             }
 
+            if (guardName != null) throw looseGuard(guardName, guardLine);
             pendingRoute = null;
             pendingAuth = null;
             pendingRate = null;
@@ -375,6 +383,8 @@ public final class Analyzer {
             if (!stmt.isEmpty()) fields.add(stmt);
             pos = end[0] > pos ? end[0] : pos + 1;
         }
+
+        if (guardName != null) throw looseGuard(guardName, guardLine);
 
         Map<String, FnDef> fnByName = new HashMap<>();
         for (FnDef fn : functions) fnByName.put(fn.name, fn);
@@ -568,6 +578,12 @@ public final class Analyzer {
         }
     }
 
+    /** A guard that ends up on no method would leave the function below it open to everyone without a word. */
+    private CompileError looseGuard(String name, int line) {
+        return new CompileError("@" + name + " has no effect here: put it directly above the method it is for, "
+            + "with only other Lyn annotations in between (no field, class, ';' or other annotation)", file, line, 1);
+    }
+
     private static RouteAnn parseRouteAnn(String inner) {
         List<String> parts = splitArgs(inner);
         String path = "/";
@@ -597,9 +613,20 @@ public final class Analyzer {
         int max = 60, per = 60;
         for (String p : splitArgs(inner)) {
             String t = p.trim();
-            if (t.startsWith("max")) max = Integer.parseInt(t.substring(t.indexOf('=') + 1).trim());
-            else if (t.startsWith("per") || t.startsWith("window")) per = Integer.parseInt(t.substring(t.indexOf('=') + 1).trim());
+            if (t.isEmpty()) continue;
+            String v = t.substring(t.indexOf('=') + 1).trim();
+            boolean isMax = t.startsWith("max"), isPer = t.startsWith("per") || t.startsWith("window");
+            // Skipping what isn't understood would quietly mean the default of 60 calls a minute
+            if (t.indexOf('=') < 0 || !(isMax || isPer)) {
+                throw new IllegalArgumentException("@RateLimit takes max = N and per = SECONDS, not '" + t + "'");
+            }
+            int n;
+            try { n = Integer.parseInt(v); } catch (NumberFormatException e) {
+                throw new IllegalArgumentException("@RateLimit needs a plain number for '" + t + "'");
+            }
+            if (isMax) max = n; else per = n;
         }
+        if (per <= 0) throw new IllegalArgumentException("@RateLimit per must be at least 1 second");
         return new RateLimitAnn(max, per);
     }
 

@@ -555,16 +555,27 @@ public final class LynApp {
         return LynAuth.user();
     }
 
-    /** Enforces @Auth and @Permission on the page component: login redirect / 401 for guests, 403 for missing abilities. */
+    /**
+     * Enforces @Auth, @Permission and @RateLimit on the page component and the layouts around it: login redirect / 401
+     * for guests, 403 for missing abilities.
+     */
     private LynResponse checkPageAuth(PageRoute route, LynRequest req, Object activeUser) {
-        CompEntry ce = project.components().get(route.comp());
+        for (String layout : route.layouts()) {
+            LynResponse denied = checkComponentAuth(layout, req, activeUser);
+            if (denied != null) return denied;
+        }
+        return checkComponentAuth(route.comp(), req, activeUser);
+    }
+
+    private LynResponse checkComponentAuth(String comp, LynRequest req, Object activeUser) {
+        CompEntry ce = project.components().get(comp);
         if (ce == null) return null;
         int status = 0;
         if (ce.auth() != null) {
             status = project.serverRegistry().authStatus(ce.auth(), activeUser);
         }
         if (status == 0 && ce.rateLimit() != null) {
-            project.serverRegistry().checkRateLimit("page:" + route.comp(), ce.rateLimit(), req.clientIp());
+            project.serverRegistry().checkRateLimit("page:" + comp, ce.rateLimit(), req.clientIp());
         }
         if (status == 0 && ce.permissions() != null && !ce.permissions().isEmpty()) {
             for (PermissionAnn p : ce.permissions()) {
@@ -577,7 +588,8 @@ public final class LynApp {
             }
         }
         if (status == 0) return null;
-        if (status == 401 && config.loginPath != null && !config.loginPath.isEmpty()) {
+        boolean onLoginPage = config.loginPath != null && config.loginPath.split("\\?", 2)[0].equals(req.path);
+        if (status == 401 && config.loginPath != null && !config.loginPath.isEmpty() && !onLoginPage) {
             String next = req.path + (req.queryString.isEmpty() ? "" : "?" + req.queryString);
             String sep = config.loginPath.contains("?") ? "&" : "?";
             try {
