@@ -50,13 +50,13 @@ final class BuildDirs {
 
     /** Creates and locks a fresh build directory with its {@code dev/lyn/compiled} source folder. */
     static Path create(int buildId) {
-        if (SWEPT.compareAndSet(false, true)) sweepAbandoned(tempRoot());
         Path dir;
         try {
             dir = Files.createTempDirectory(PREFIX + buildId + "-");
         } catch (IOException e) {
             throw new RuntimeException("Cannot create compile directory", e);
         }
+        if (SWEPT.compareAndSet(false, true)) sweepAbandoned(tempRoot(), ownerOf(dir));
         try {
             FileChannel ch = FileChannel.open(dir.resolve(LOCK_FILE), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
             LIVE.put(dir, ch);
@@ -105,6 +105,23 @@ final class BuildDirs {
      * whether they are still in use. Returns how many were deleted.
      */
     static int sweepAbandoned(Path root) {
+        Path probe = null;
+        try {
+            probe = Files.createTempFile("lynj-owner-", ".tmp");
+            return sweepAbandoned(root, ownerOf(probe));
+        } catch (IOException e) {
+            return 0;
+        } finally {
+            if (probe != null) try { Files.deleteIfExists(probe); } catch (IOException ignored) {}
+        }
+    }
+
+    /**
+     * Only directories owned by {@code me} are touched: the temp directory is shared, and whoever owns a directory can
+     * swap its contents for symbolic links while it is being deleted (as root, that would delete files anywhere).
+     */
+    static int sweepAbandoned(Path root, java.nio.file.attribute.UserPrincipal me) {
+        if (me == null) return 0;
         int deleted = 0;
         long cutoff = System.currentTimeMillis() - SWEEP_MIN_AGE_MS;
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(root, PREFIX + "*")) {
@@ -112,6 +129,7 @@ final class BuildDirs {
                 // never open the lock file of this JVM's own directories: on POSIX systems closing any channel to a
                 // file drops every lock this process holds on it
                 if (LIVE.containsKey(dir) || !Files.isDirectory(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
+                if (!me.equals(ownerOf(dir))) continue;
                 Path lock = dir.resolve(LOCK_FILE);
                 if (!Files.isRegularFile(lock, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue;
                 try {
@@ -128,6 +146,14 @@ final class BuildDirs {
             // the sweep is best effort: an unreadable temp dir must not stop a build
         }
         return deleted;
+    }
+
+    private static java.nio.file.attribute.UserPrincipal ownerOf(Path p) {
+        try {
+            return Files.getOwner(p, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException | UnsupportedOperationException e) {
+            return null;
+        }
     }
 
     private static boolean lockIsFree(Path lock) {

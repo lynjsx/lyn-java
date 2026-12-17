@@ -118,6 +118,25 @@ public final class LynAuth {
         Permissions.clearCache();
     }
 
+    /**
+     * Called by LynApp around every request: the returned action puts this thread's login state back to what it was,
+     * so a login() in a page, endpoint or middleware ends with its own request (a session cookie is what carries a
+     * sign-in to the next one).
+     */
+    public static Runnable beginRequest() {
+        final Object prevUser = CURRENT_USER.get();
+        final Boolean prevHas = HAS_OVERRIDE.get();
+        return () -> {
+            if (Boolean.TRUE.equals(prevHas)) {
+                CURRENT_USER.set(prevUser);
+                HAS_OVERRIDE.set(Boolean.TRUE);
+            } else {
+                CURRENT_USER.remove();
+                HAS_OVERRIDE.remove();
+            }
+        };
+    }
+
     public static <T> T withUser(Object user, Supplier<T> action) {
         Object prevUser = CURRENT_USER.get();
         Boolean prevHas = HAS_OVERRIDE.get();
@@ -363,6 +382,7 @@ public final class LynAuth {
         data.put("_aud", purpose.trim());
         data.put("_jti", hex(id));
         data.put("_iat", now);
+        data.put("_ims", System.currentTimeMillis()); // to the millisecond, for revokeUserTokens
         data.put("_exp", now + ttlSeconds);
         String b64 = Base64.getUrlEncoder().withoutPadding()
             .encodeToString(LynJson.stringify(data).getBytes(StandardCharsets.UTF_8));
@@ -388,6 +408,13 @@ public final class LynAuth {
             if (!purpose.trim().equals(parsed.get("_aud"))) return null;
             Object jti = parsed.get("_jti");
             if (jti instanceof String && isRevoked((String) jti)) return null;
+            String subject = tokenSubject(parsed);
+            if (subject != null) {
+                Object ims = parsed.get("_ims"), iat = parsed.get("_iat");
+                long issued = ims instanceof Number ? ((Number) ims).longValue()
+                    : iat instanceof Number ? ((Number) iat).longValue() * 1000L : 0L;
+                if (issued <= revocations.revokedUpTo(subject)) return null;
+            }
             return parsed;
         } catch (Exception e) {
             return null;
@@ -401,6 +428,35 @@ public final class LynAuth {
     public interface RevocationStore {
         void revoke(String jti, long expiresEpochSeconds);
         boolean isRevoked(String jti);
+
+        /** Remembers that every token of {@code subject} issued up to {@code cutoffMillis} is revoked. */
+        default void revokeUpTo(String subject, long cutoffMillis, long expiresEpochSeconds) {
+            throw new UnsupportedOperationException("This RevocationStore does not implement revokeUpTo (LynAuth.revokeUserTokens needs it)");
+        }
+
+        /** The cut-off {@link #revokeUpTo} stored for {@code subject}, or 0. */
+        default long revokedUpTo(String subject) { return 0L; }
+    }
+
+    /**
+     * Revocations in a LynCache store: with RedisStore every node sees a log-out, with FileStore it survives a restart.
+     * {@code LynAuth.useRevocationStore(new LynAuth.CacheRevocationStore(LynCache.store()))}
+     */
+    public static final class CacheRevocationStore implements RevocationStore {
+        private final dev.lyn.cache.LynCache.Store cache;
+        public CacheRevocationStore(dev.lyn.cache.LynCache.Store cache) {
+            this.cache = Objects.requireNonNull(cache, "cache");
+        }
+        private static Integer ttl(long exp) {
+            return (int) Math.max(1, Math.min(Integer.MAX_VALUE, exp - System.currentTimeMillis() / 1000L + 1));
+        }
+        @Override public void revoke(String jti, long exp) { cache.put("lyn:revoked:" + jti, 1, ttl(exp)); }
+        @Override public boolean isRevoked(String jti) { return cache.get("lyn:revoked:" + jti) != null; }
+        @Override public void revokeUpTo(String subject, long cutoff, long exp) { cache.put("lyn:revoked-sub:" + subject, cutoff, ttl(exp)); }
+        @Override public long revokedUpTo(String subject) {
+            Object v = cache.get("lyn:revoked-sub:" + subject);
+            return v instanceof Number ? ((Number) v).longValue() : 0L;
+        }
     }
 
     /** In-process store, pruned of ids whose tokens have expired. Use a shared store when running several nodes. */
@@ -414,6 +470,17 @@ public final class LynAuth {
         @Override public boolean isRevoked(String jti) {
             Long exp = revoked.get(jti);
             return exp != null && exp >= System.currentTimeMillis() / 1000L;
+        }
+        /** subject -> { cut-off in ms, when the last token it covers has expired (epoch seconds) } */
+        private final Map<String, long[]> subjects = new ConcurrentHashMap<>();
+        @Override public void revokeUpTo(String subject, long cutoff, long exp) {
+            long now = System.currentTimeMillis() / 1000L;
+            if (subjects.size() > 10_000) subjects.values().removeIf(e -> e[1] < now);
+            subjects.put(subject, new long[] { cutoff, exp });
+        }
+        @Override public long revokedUpTo(String subject) {
+            long[] e = subjects.get(subject);
+            return e != null && e[1] >= System.currentTimeMillis() / 1000L ? e[0] : 0L;
         }
     }
 
@@ -442,6 +509,30 @@ public final class LynAuth {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** The user a token was made for: its payload's id column, "id", "uid" or "sub". */
+    private static String tokenSubject(Map<String, Object> payload) {
+        for (String k : new String[] { idColumn, "id", "uid", "sub" }) {
+            Object v = payload.get(k);
+            if (v != null && !(v instanceof Map<?, ?>) && !(v instanceof Collection<?>)) return String.valueOf(v);
+        }
+        return null;
+    }
+
+    /**
+     * Signs a user out everywhere: every token made for this id so far (sessions, reset links, admin sign-ins) stops
+     * verifying; tokens made afterwards work. Call it when the password or the role changes, or the account is
+     * disabled, then give the current browser a new session.
+     *
+     * @param longestTtlSeconds the longest lifetime you give tokens: how long this has to be remembered
+     */
+    public static void revokeUserTokens(Object userId, long longestTtlSeconds) {
+        if (userId == null) throw new IllegalArgumentException("User id is required");
+        long cutoff = System.currentTimeMillis();
+        revocations.revokeUpTo(String.valueOf(userId), cutoff, cutoff / 1000L + Math.max(1, longestTtlSeconds) + 1);
+        // A token issued right after this call must not fall into the revoked millisecond
+        while (System.currentTimeMillis() <= cutoff) Thread.yield();
     }
 
     private static boolean isRevoked(String jti) {

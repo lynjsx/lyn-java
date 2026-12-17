@@ -34,10 +34,22 @@
             <resource>
                 <directory>runtime/dist</directory>
                 <targetPath>dev/lyn/runtime/dist</targetPath>
+                <!-- no .env, .DS_Store or editor leftovers in the jar -->
+                <excludes>
+                    <exclude>**/.*</exclude>
+                    <exclude>**/.*/**</exclude>
+                    <exclude>**/*~</exclude>
+                </excludes>
             </resource>
             <resource>
                 <!-- the pre-built UI components (dev/lyn/ui/components/*.lynj) -->
                 <directory>src/main/resources</directory>
+                <!-- no .env, .DS_Store or editor leftovers in the jar -->
+                <excludes>
+                    <exclude>**/.*</exclude>
+                    <exclude>**/.*/**</exclude>
+                    <exclude>**/*~</exclude>
+                </excludes>
             </resource>
         </resources>
     </build>

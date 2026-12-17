@@ -11,11 +11,16 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Zero-dependency HTTP/1.1 server powered by JDK's built-in com.sun.net.httpserver.HttpServer (Java 8+). */
 public final class DevServer {
+    /** Requests handled at once, slow clients included ({@code -Dlyn.http.threads}). */
+    private static final int MAX_THREADS = Math.max(4, Integer.getInteger("lyn.http.threads", 200));
     private static final int MAX_HMR_CLIENTS = 64;
     private static final long HMR_POLL_MS = 150L;
     private static final long HMR_HEARTBEAT_MS = 15_000L;
@@ -46,14 +51,22 @@ public final class DevServer {
         if (System.getProperty("sun.net.httpserver.maxReqTime") == null) {
             System.setProperty("sun.net.httpserver.maxReqTime", "30");
         }
+        // And how long it may take to read the answer: without it a client that stops reading keeps its thread for good.
+        if (System.getProperty("sun.net.httpserver.maxRspTime") == null) {
+            System.setProperty("sun.net.httpserver.maxRspTime", "600");
+        }
         server = HttpServer.create(new InetSocketAddress(host, port), 128);
         server.createContext("/", this::handleExchange);
         AtomicInteger seq = new AtomicInteger();
-        executor = Executors.newFixedThreadPool(Math.max(4, Runtime.getRuntime().availableProcessors()), r -> {
+        // The JDK server reads each request (and writes each answer) on a pool thread, so a thread per CPU meant a
+        // handful of slow clients could occupy all of them. Idle threads end after 30 s.
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(MAX_THREADS, MAX_THREADS, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
             Thread t = new Thread(r, "lyn-http-" + seq.incrementAndGet());
             t.setDaemon(true);
             return t;
         });
+        pool.allowCoreThreadTimeOut(true);
+        executor = pool;
         AtomicInteger hmrSeq = new AtomicInteger();
         hmrExecutor = Executors.newCachedThreadPool(r -> {
             Thread t = new Thread(r, "lyn-hmr-" + hmrSeq.incrementAndGet());
@@ -103,17 +116,18 @@ public final class DevServer {
             Map<String, String> hdrs = new LinkedHashMap<>();
             for (Map.Entry<String, List<String>> e : ex.getRequestHeaders().entrySet()) {
                 if (e.getValue() != null && !e.getValue().isEmpty()) {
-                    hdrs.put(e.getKey().toLowerCase(Locale.ROOT), String.join(", ", e.getValue()));
+                    String name = e.getKey().toLowerCase(Locale.ROOT);
+                    hdrs.put(name, String.join(name.equals("cookie") ? "; " : ", ", e.getValue()));
                 }
+            }
+            if (!hasClearLength(ex.getRequestHeaders())) {
+                badRequest(ex, "Ambiguous request length");
+                return;
             }
             java.net.URI target = ex.getRequestURI();
             // Absolute-form ("GET http://other/admin") is for proxies, and "//other/admin" must not route as "/admin"
             if (target.getScheme() != null) {
-                byte[] msg = "Bad request target".getBytes(StandardCharsets.UTF_8);
-                ex.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
-                ex.getResponseHeaders().set("Connection", "close");
-                ex.sendResponseHeaders(400, msg.length);
-                try (OutputStream os = ex.getResponseBody()) { os.write(msg); }
+                badRequest(ex, "Bad request target");
                 return;
             }
             String path = target.getRawAuthority() != null
@@ -129,7 +143,7 @@ public final class DevServer {
             } catch (Java8.TooLargeException | NumberFormatException tooLarge) {
                 byte[] msg = "{\"ok\":false,\"error\":\"Request body too large\"}".getBytes(StandardCharsets.UTF_8);
                 ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
-                ex.getResponseHeaders().set("Connection", "close");
+                endConnection(ex);
                 ex.sendResponseHeaders(tooLarge instanceof NumberFormatException ? 400 : 413, msg.length);
                 try (OutputStream os = ex.getResponseBody()) { os.write(msg); }
                 return;
@@ -168,6 +182,49 @@ public final class DevServer {
         } finally {
             if (!handedOff) ex.close();
         }
+    }
+
+    /**
+     * False when a proxy in front could disagree with the JDK about where this request ends (request smuggling):
+     * Content-Length together with Transfer-Encoding, several lengths, or one that isn't plain digits.
+     */
+    private static boolean hasClearLength(Headers h) {
+        List<String> lengths = h.get("Content-Length");
+        List<String> codings = h.get("Transfer-Encoding");
+        if (codings != null && (lengths != null || codings.size() != 1 || !codings.get(0).trim().equalsIgnoreCase("chunked"))) return false;
+        if (lengths == null) return true;
+        if (lengths.size() != 1) return false;
+        String v = lengths.get(0).trim();
+        if (v.isEmpty() || v.length() > 18) return false;
+        for (int i = 0; i < v.length(); i++) if (v.charAt(i) < '0' || v.charAt(i) > '9') return false;
+        return true;
+    }
+
+    /**
+     * Closes the connection after this response: what follows a refused request must not be read as another one. The
+     * header is enough on current JDKs. JDK 8's server sends it and then reads on, unless its own flag is set too.
+     */
+    private static void endConnection(HttpExchange ex) {
+        ex.getResponseHeaders().set("Connection", "close");
+        if (!System.getProperty("java.specification.version", "").startsWith("1.")) return;
+        try {
+            java.lang.reflect.Field impl = ex.getClass().getDeclaredField("impl");
+            impl.setAccessible(true);
+            Object exchange = impl.get(ex);
+            java.lang.reflect.Field close = exchange.getClass().getDeclaredField("close");
+            close.setAccessible(true);
+            close.setBoolean(exchange, true);
+        } catch (ReflectiveOperationException | RuntimeException otherServer) {
+            // Not the JDK's own server: it has the header
+        }
+    }
+
+    private static void badRequest(HttpExchange ex, String text) throws IOException {
+        byte[] msg = text.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+        endConnection(ex);
+        ex.sendResponseHeaders(400, msg.length);
+        try (OutputStream os = ex.getResponseBody()) { os.write(msg); }
     }
 
     private void streamHmr(HttpExchange ex) {

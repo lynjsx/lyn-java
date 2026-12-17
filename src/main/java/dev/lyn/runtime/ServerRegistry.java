@@ -68,7 +68,13 @@ public final class ServerRegistry {
     }
 
     private final Map<String, Entry> fns = new LinkedHashMap<>();
-    private final Map<String, Deque<Long>> rateCounts = new ConcurrentHashMap<>();
+    private static final class RateBucket {
+        final Deque<Long> hits = new ArrayDeque<>();
+        volatile long windowMs;
+    }
+
+    private final Map<String, RateBucket> rateCounts = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong nextPrune = new java.util.concurrent.atomic.AtomicLong();
     private volatile AuthChecker authChecker;
 
     public void setAuthChecker(AuthChecker checker) { this.authChecker = checker; }
@@ -88,6 +94,7 @@ public final class ServerRegistry {
         if (entry == null) throw new HttpError("Unknown server function: " + name, 404);
 
         checkAuth(entry.auth(), user);
+        checkAdminAbility(entry.admin(), user);
         checkPermissions(entry.permissions(), user);
         checkRateLimit(name, entry.rateLimit(), clientIp);
 
@@ -124,9 +131,23 @@ public final class ServerRegistry {
     public Object invokeNamed(String name, Object target, Method method, List<Param> declaredParams,
                               AuthAnn auth, List<PermissionAnn> permissions, RateLimitAnn rateLimit,
                               Map<String, Object> namedArgs, Object user, String clientIp, LynRequest req) {
+        return invokeNamed(name, target, method, declaredParams, auth, permissions, rateLimit, namedArgs, user, clientIp, req,
+            "admin:" + name);
+    }
+
+    /** invokeNamed for a registered RPC function: shares the rate-limit bucket of {@link #invoke} (positional arguments). */
+    public Object invokeNamed(Entry entry, Map<String, Object> namedArgs, Object user, String clientIp, LynRequest req) {
+        checkAdminAbility(entry.admin(), user);
+        return invokeNamed(entry.name(), entry.target(), entry.method(), entry.params(), entry.auth(), entry.permissions(),
+            entry.rateLimit(), namedArgs, user, clientIp, req, entry.name());
+    }
+
+    private Object invokeNamed(String name, Object target, Method method, List<Param> declaredParams,
+                               AuthAnn auth, List<PermissionAnn> permissions, RateLimitAnn rateLimit,
+                               Map<String, Object> namedArgs, Object user, String clientIp, LynRequest req, String rateKey) {
         checkAuth(auth, user);
         checkPermissions(permissions, user);
-        checkRateLimit("admin:" + name, rateLimit, clientIp);
+        checkRateLimit(rateKey, rateLimit, clientIp);
 
         Class<?>[] pTypes = method.getParameterTypes();
         Object[] callArgs = new Object[pTypes.length];
@@ -204,6 +225,14 @@ public final class ServerRegistry {
         }
     }
 
+    /**
+     * {@code @Admin(ability = ...)} holds for a function's own address too (its @Route, /_lyn/rpc), not only for the
+     * Admin Console, which checks it itself.
+     */
+    public void checkAdminAbility(AdminMeta admin, Object user) {
+        if (admin != null && admin.ability != null) checkAuth(new AuthAnn(admin.ability), user);
+    }
+
     /** Enforces repeatable @Permission annotations (401 for guests, 403 for missing permission). */
     public void checkPermissions(List<PermissionAnn> perms, Object user) {
         if (perms == null || perms.isEmpty()) return;
@@ -231,31 +260,62 @@ public final class ServerRegistry {
     /** Sliding-window rate limit keyed by name and client IP (null limit: no-op). */
     public void checkRateLimit(String name, RateLimitAnn limit, String clientIp) {
         if (limit == null) return;
-        String key = name + "|" + (clientIp == null ? "127.0.0.1" : clientIp);
+        String key = name + "|" + dev.lyn.http.LynApp.rateLimitAddress(clientIp);
         long now = System.currentTimeMillis();
         long window = limit.perSeconds() * 1000L;
         if (rateCounts.size() > MAX_RATE_KEYS) pruneRateCounts(now);
-        Deque<Long> q = rateCounts.computeIfAbsent(key, k -> new ArrayDeque<Long>());
-        synchronized (q) {
+        RateBucket bucket = rateCounts.computeIfAbsent(key, k -> new RateBucket());
+        bucket.windowMs = window;
+        Deque<Long> q = bucket.hits;
+        synchronized (bucket) {
             while (!q.isEmpty() && q.peekFirst() < now - window) q.pollFirst();
             if (q.size() >= limit.max()) {
                 throw new HttpError("Rate limit exceeded for " + name + "()", 429);
             }
             q.addLast(now);
         }
+        if (window > 0 && sharedCount(key, window, now) > limit.max()) {
+            throw new HttpError("Rate limit exceeded for " + name + "()", 429);
+        }
+    }
+
+    /**
+     * Hits of this key in the current window counted in LynCache when its store is shared between processes (Redis, a
+     * directory): otherwise N nodes allow N times the limit. 0 when it isn't shared, or can't be reached (this
+     * process's own count still holds).
+     */
+    public static long sharedCount(String key, long windowMs, long nowMs) {
+        dev.lyn.cache.LynCache.Store store = dev.lyn.cache.LynCache.store();
+        if (store == null || !store.shared()) return 0L;
+        try {
+            return store.increment("lyn:rate:" + (nowMs / windowMs) + ":" + key, 1, (int) Math.min(Integer.MAX_VALUE, windowMs / 1000L + 1));
+        } catch (RuntimeException e) {
+            warnShared(e);
+            return 0L;
+        }
+    }
+
+    private static volatile long nextSharedWarning;
+
+    private static void warnShared(RuntimeException e) {
+        long now = System.currentTimeMillis();
+        if (now < nextSharedWarning) return;
+        nextSharedWarning = now + 60_000L;
+        System.err.println("[lyn] the shared cache can't be reached; rate limits hold per process: " + dev.lyn.util.LogText.line(e.getMessage()));
     }
 
     private static final int MAX_RATE_KEYS = 10_000;
-    /** Longest window kept for pruning: buckets idle longer than this are dropped. */
-    private static final long PRUNE_IDLE_MS = 3_600_000L;
 
+    /** Drops buckets whose hits have all left their own window; at most one scan a second, whoever asks. */
     private void pruneRateCounts(long now) {
-        Iterator<Map.Entry<String, Deque<Long>>> it = rateCounts.entrySet().iterator();
+        long due = nextPrune.get();
+        if (now < due || !nextPrune.compareAndSet(due, now + 1000L)) return;
+        Iterator<RateBucket> it = rateCounts.values().iterator();
         while (it.hasNext()) {
-            Deque<Long> q = it.next().getValue();
-            synchronized (q) {
-                Long last = q.peekLast();
-                if (last == null || last < now - PRUNE_IDLE_MS) it.remove();
+            RateBucket b = it.next();
+            synchronized (b) {
+                Long last = b.hits.peekLast();
+                if (last == null || last < now - b.windowMs) it.remove();
             }
         }
     }
@@ -316,11 +376,11 @@ public final class ServerRegistry {
             }
             if (t == java.math.BigDecimal.class) {
                 if (raw instanceof Map<?, ?> || raw instanceof Collection<?>) throw bad(pname, "a number");
-                return new java.math.BigDecimal(String.valueOf(raw).trim());
+                return boundedDecimal(raw, pname);
             }
             if (t == java.math.BigInteger.class) {
                 if (raw instanceof Map<?, ?> || raw instanceof Collection<?>) throw bad(pname, "an integer");
-                return new java.math.BigDecimal(String.valueOf(raw).trim()).toBigIntegerExact();
+                return boundedDecimal(raw, pname).toBigIntegerExact();
             }
             if (t.isEnum()) {
                 String v = String.valueOf(raw).trim();
@@ -341,6 +401,18 @@ public final class ServerRegistry {
 
     private static boolean isFinite(double d) { return !Double.isNaN(d) && !Double.isInfinite(d); }
 
+    /** Longest number text a parameter accepts, and how far an exponent may move the point: 1e64000000 is 10 characters
+     *  that take BigDecimal 18 seconds to write out, and parsing long digit strings is quadratic. */
+    private static final int MAX_NUMBER_CHARS = 1_000;
+
+    private static java.math.BigDecimal boundedDecimal(Object raw, String pname) {
+        String s = String.valueOf(raw).trim();
+        if (s.length() > MAX_NUMBER_CHARS) throw bad(pname, "a number of at most " + MAX_NUMBER_CHARS + " characters");
+        java.math.BigDecimal bd = new java.math.BigDecimal(s);
+        if (Math.abs((long) bd.scale()) > MAX_NUMBER_CHARS) throw bad(pname, "a number in range");
+        return bd;
+    }
+
     private static long integral(Object raw, long min, long max, String pname) {
         if (raw instanceof Map<?, ?> || raw instanceof Collection<?> || raw instanceof Boolean) throw bad(pname, "an integer");
         java.math.BigDecimal bd;
@@ -349,9 +421,9 @@ public final class ServerRegistry {
         } else if (raw instanceof Number) {
             double d = ((Number) raw).doubleValue();
             if (!isFinite(d)) throw bad(pname, "an integer");
-            bd = new java.math.BigDecimal(String.valueOf(raw));
+            bd = boundedDecimal(raw, pname);
         } else {
-            bd = new java.math.BigDecimal(String.valueOf(raw).trim());
+            bd = boundedDecimal(raw, pname);
         }
         java.math.BigInteger bi;
         try { bi = bd.toBigIntegerExact(); } catch (ArithmeticException e) { throw bad(pname, "a whole number"); }

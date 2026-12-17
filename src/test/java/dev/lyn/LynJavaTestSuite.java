@@ -85,6 +85,9 @@ public final class LynJavaTestSuite {
         test("Common hardening baseline (H-01..H-35): Studio cross-site, token purposes & revocation, COOP/HSTS, JSON limit, request targets, redirects, trusted proxies, page @RateLimit, admin sessions, mesh V3, validation, srcset, private files, outbound", () -> {
             assertions += CommonHardeningTest.runAll();
         });
+        test("Hardening round 2 (H-36..H-53): identity per request, hostile input cost, rate limits, admin logins/sessions/RBAC, framing, slow clients, caching, logs, queue, CSV", () -> {
+            assertions += HardeningRound2Test.runAll();
+        });
         test("CI regressions from Lyn PHP: Live notifications wait for COMMIT (transaction(), SAVEPOINTs, JDBC), cron across DST, Permissions cache per database", () -> {
             assertions += CiRegressionTest.runAll();
         });

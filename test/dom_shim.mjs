@@ -191,6 +191,23 @@ export class Element extends Node {
     return out;
   }
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  set innerHTML(html) {
+    this.childNodes = [];
+    for (const c of [...parseHtml(html).childNodes]) this.appendChild(c);
+  }
+  get outerHTML() {
+    const inner = (n) => n.childNodes.map((c) => (c.nodeType === 1 ? c.outerHTML : c.nodeType === 8 ? '<!--' + c.data + '-->' : c.data)).join('');
+    const attrs = this.attributes.map(({ name, value }) => ' ' + name + '="' + value.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"').join('');
+    const tag = this.tagName.toLowerCase();
+    return '<' + tag + attrs + '>' + inner(this) + '</' + tag + '>';
+  }
+  focus() {}
+  cloneNode(deep) {
+    const el = new Element(this.tagName);
+    for (const { name, value } of this.attributes) el.setAttribute(name, value);
+    if (deep) for (const c of this.childNodes) el.appendChild(c.nodeType === 1 ? c.cloneNode(true) : c.nodeType === 8 ? new Comment(c.data) : new Text(c.data));
+    return el;
+  }
 }
 
 // Lightweight HTML parser building Element/Text/Comment tree from SSR HTML
@@ -261,8 +278,11 @@ export function parseHtml(html) {
   return root;
 }
 
-/** Loads path from a running server into a fresh sandbox and hydrates it: { root, doc, sandbox, historyCalls }. */
-export async function loadPage(baseUrl, path = '/') {
+/**
+ * Loads path from a running server into a fresh sandbox and hydrates it: { root, doc, sandbox, historyCalls }.
+ * before(root, sandbox) runs once the HTML is there, before any script.
+ */
+export async function loadPage(baseUrl, path = '/', before = null) {
   const res = await fetch(baseUrl + path);
   assert.equal(res.status, 200);
   const html = await res.text();
@@ -346,6 +366,7 @@ export async function loadPage(baseUrl, path = '/') {
   sandbox.self = sandbox;
   sandbox.globalThis = sandbox;
   const ctx = vm.createContext(sandbox);
+  if (before) before(root, sandbox);
 
   // Execute external runtime scripts (except hmr.js which polls forever) then inline component scripts
   const scripts = root.querySelectorAll('script');

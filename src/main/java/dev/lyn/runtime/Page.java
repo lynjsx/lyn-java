@@ -32,6 +32,15 @@ public final class Page {
         return st;
     }
 
+    /** Starts a request on this thread with a clean state; returns what was there for {@link #restore}. */
+    public static State enter(String path, Map<String, String> query) {
+        State prev = CURRENT.get();
+        reset(null, path, query, null);
+        return prev;
+    }
+
+    public static void restore(State prev) { CURRENT.set(prev != null ? prev : new State()); }
+
     public static State snapshot() { return CURRENT.get(); }
 
     public static String title(String value) {

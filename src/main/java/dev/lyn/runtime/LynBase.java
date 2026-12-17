@@ -20,6 +20,14 @@ public abstract class LynBase {
         "multiple", "hidden", "open", "autofocus", "novalidate"
     );
 
+    /** Whether an attribute is on or off by being there: disabled, checked, ... */
+    public static boolean _isBooleanAttr(String name) {
+        return BOOL_ATTRS.contains(name.toLowerCase(Locale.ROOT));
+    }
+
+    // Attributes whose values are the words "true" and "false", like every aria-* one (as in runtime/lyn.js)
+    private static final Set<String> STRING_BOOLEANS = Java8.setOf("draggable", "spellcheck", "contenteditable");
+
     // --- Java 8+ Collection Literals usable in every .lynj file ---
 
     protected static Map<String, Object> mapOf(Object... kv) {
@@ -111,6 +119,39 @@ public abstract class LynBase {
         return srcset;
     }
 
+    private static final java.util.regex.Pattern CSS_PROPERTY = java.util.regex.Pattern.compile("[-a-z_][-a-z0-9_]*");
+
+    private static final java.util.regex.Pattern CSS_ESCAPE = java.util.regex.Pattern.compile("\\\\[\\s\\S]?|[;{}]");
+
+    /**
+     * A style map's value kept in its own declaration: what would end it ("red; position: fixed") gets a backslash, as
+     * the browser does it too (cssEscape in runtime/lyn.js). Quoted strings and url(data:...;base64,...) keep working.
+     */
+    static String cssEscape(String css) {
+        java.util.regex.Matcher m = CSS_ESCAPE.matcher(css);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String s = m.group();
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(s.length() == 2 ? s : "\\" + s));
+        }
+        return m.appendTail(sb).toString();
+    }
+
+    private static final java.util.regex.Pattern LYN_MARKERS =
+        java.util.regex.Pattern.compile("data-pe-|(?:<!(?:--)?|</)(?=/?pe:)", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /**
+     * {rawHtml(html)} written between tags. There is no element to mark with data-pe-html as html={...} does, so markers
+     * the browser runtime would take for Lyn's own (data-pe-* attributes, pe: comments) are renamed.
+     */
+    protected static LynNode _rawChild(String html) {
+        if (html == null) return rawHtml(html);
+        java.util.regex.Matcher m = LYN_MARKERS.matcher(html);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) m.appendReplacement(sb, m.group().charAt(0) == '<' ? "$0 " : "data-x-pe-");
+        return rawHtml(m.appendTail(sb).toString());
+    }
+
     protected static String _renderAttr(String name, Object val) {
         // key identifies list items to the browser's diff (runtime/blocks.js), which never writes it to the DOM either
         // permission is a framework RBAC visibility guard and must never leak into rendered DOM HTML
@@ -124,15 +165,16 @@ public abstract class LynBase {
             return truthy(val) ? (" " + attr) : "";
         }
         if (val instanceof Boolean) {
-            return ((Boolean) val).booleanValue() ? (" " + attr + "=\"true\"") : "";
+            if (((Boolean) val).booleanValue()) return " " + attr + "=\"true\"";
+            return STRING_BOOLEANS.contains(lowerName) || lowerName.startsWith("aria-") ? (" " + attr + "=\"false\"") : "";
         }
         if ("style".equals(attr) && val instanceof Map<?, ?>) {
             Map<?, ?> m = (Map<?, ?>) val;
             List<String> parts = new ArrayList<>();
             for (Map.Entry<?, ?> e : m.entrySet()) {
-                if (e.getValue() == null) continue;
+                if (e.getValue() == null || Boolean.FALSE.equals(e.getValue())) continue;
                 String k = String.valueOf(e.getKey()).replaceAll("([A-Z])", "-$1").toLowerCase(Locale.ROOT);
-                parts.add(k + ": " + e.getValue());
+                if (CSS_PROPERTY.matcher(k).matches()) parts.add(k + ": " + cssEscape(String.valueOf(e.getValue())));
             }
             return parts.isEmpty() ? "" : (" style=\"" + _attrEsc(String.join("; ", parts)) + "\"");
         }
@@ -543,7 +585,7 @@ public abstract class LynBase {
                             errors.put(field, field + " must be " + (isMin ? "at least " : "at most ") + n + " characters"); break;
                         }
                     }
-                } else if ("email".equals(chk) && !sVal.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+                } else if ("email".equals(chk) && !isEmail(sVal)) {
                     errors.put(field, field + " must be a valid email"); break;
                 } else if (("int".equals(chk) || "integer".equals(chk)) && !(val instanceof Integer || val instanceof Long || val instanceof Short || val instanceof Byte)
                         && !sVal.matches("^-?\\d+$")) {
@@ -563,12 +605,30 @@ public abstract class LynBase {
         return clean;
     }
 
+    /** local@domain.tld without spaces, at most 254 characters (the longest address SMTP can carry); one linear pass. */
+    static boolean isEmail(String s) {
+        if (s.length() > 254) return false;
+        int at = s.indexOf('@');
+        if (at <= 0 || s.indexOf('@', at + 1) >= 0) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ' ' || (c >= 0x09 && c <= 0x0d)) return false;
+        }
+        // a dot with something on both sides of it, after the @
+        int dot = s.indexOf('.', at + 2);
+        return dot >= 0 && dot < s.length() - 1;
+    }
+
+    // Possessive quantifiers: nothing here can match a shorter run of digits, so never try (the greedy form is quadratic)
+    private static final java.util.regex.Pattern NUMBER =
+        java.util.regex.Pattern.compile("-?(?:\\d++\\.?+\\d*+|\\.\\d++)(?:[eE][-+]?+\\d++)?+");
+
     private static Double toNumberOrNull(Object val, String sVal) {
         if (val instanceof Number) {
             double d = ((Number) val).doubleValue();
             return Double.isNaN(d) || Double.isInfinite(d) ? null : d;
         }
-        if (!sVal.trim().matches("-?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][-+]?\\d+)?")) return null;
+        if (!NUMBER.matcher(sVal.trim()).matches()) return null;
         double d = Double.parseDouble(sVal.trim());
         return Double.isInfinite(d) ? null : d;
     }

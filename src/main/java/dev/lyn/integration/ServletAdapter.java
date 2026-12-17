@@ -35,7 +35,7 @@ public final class ServletAdapter {
             Enumeration<?> en = (Enumeration<?>) namesObj;
             while (en.hasMoreElements()) {
                 String name = String.valueOf(en.nextElement());
-                String val = invokeString(servletReq, "getHeader", new Class<?>[]{ String.class }, new Object[]{ name });
+                String val = headerValue(servletReq, name);
                 if (val != null) headers.put(name.toLowerCase(Locale.ROOT), val);
             }
         }
@@ -77,6 +77,26 @@ public final class ServletAdapter {
             os.write(lres.bodyBytes);
             os.flush();
         }
+    }
+
+    /**
+     * Every line of a header, joined with ", " as DevServer does. getHeader() returns only the first one, which is the
+     * visitor's own when a proxy adds its X-Forwarded-For as a second line.
+     */
+    private static String headerValue(Object servletReq, String name) throws Exception {
+        Object all = null;
+        try {
+            all = invoke(servletReq, "getHeaders", new Class<?>[]{ String.class }, new Object[]{ name });
+        } catch (NoSuchMethodException notAServletRequest) {
+            // a minimal stand-in without getHeaders()
+        }
+        if (!(all instanceof Enumeration<?>) || !((Enumeration<?>) all).hasMoreElements()) {
+            return invokeString(servletReq, "getHeader", new Class<?>[]{ String.class }, new Object[]{ name });
+        }
+        // Cookie lines are joined the way the Cookie header separates cookies
+        StringJoiner joined = new StringJoiner(name.equalsIgnoreCase("cookie") ? "; " : ", ");
+        for (Enumeration<?> en = (Enumeration<?>) all; en.hasMoreElements(); ) joined.add(String.valueOf(en.nextElement()));
+        return joined.toString();
     }
 
     private static Object invoke(Object target, String name) throws Exception {

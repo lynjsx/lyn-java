@@ -21,9 +21,30 @@
     'multiple', 'hidden', 'open', 'autofocus', 'novalidate'
   ]);
 
+  // Attributes whose values are the words "true" and "false", like every aria-* one
+  const STRING_BOOLEANS = new Set(['draggable', 'spellcheck', 'contenteditable']);
+
   const registry = new Map();
   // Modules added with lyn.extend(), by name
   const modules = Object.create(null);
+
+  // ---------------------------------------------------------------------------------------------
+  // Walking up from an element. A form answers with a control of that name first (<input name="closest">), and
+  // HTML that came from someone else may have one, so these don't ask the element itself.
+
+  const nativeClosest = global.Element && global.Element.prototype.closest;
+  const nativeParent = global.Node && (Object.getOwnPropertyDescriptor(global.Node.prototype, 'parentElement') || {}).get;
+  const closestOf = (el, selector) => (nativeClosest ? nativeClosest.call(el, selector) : el.closest(selector));
+  const parentElementOf = (node) => (nativeParent ? nativeParent.call(node) : node.parentElement);
+
+  /**
+   * Whether node is inside html={...} content (its element has data-pe-html). Sanitized HTML keeps data-* attributes
+   * and comments, so markers in there are never Lyn's own.
+   */
+  function inHtml(node) {
+    const parent = parentElementOf(node);
+    return !!parent && closestOf(parent, '[data-pe-html]') !== null;
+  }
 
   // ---------------------------------------------------------------------------------------------
   // Error reporting
@@ -294,6 +315,23 @@
     return out;
   }
 
+  /** A style map's value kept in its own declaration (as LynBase.cssEscape): \-escapes what would end it. */
+  function cssEscape(css) {
+    return css.replace(/\\[\s\S]?|[;{}]/g, (m) => (m.length === 2 ? m : '\\' + m));
+  }
+
+  /** The declarations of a style map, as the server writes them (LynBase._renderAttr). */
+  function styleOf(map) {
+    const out = [];
+    for (const key of ownKeys(map)) {
+      const v = map[key];
+      const name = key.replace(/[A-Z]/g, '-$&').toLowerCase();
+      if (v === null || v === undefined || v === false || !/^[-a-z_][-a-z0-9_]*$/.test(name)) continue;
+      out.push(name + ': ' + cssEscape(php.strval(v)));
+    }
+    return out.join('; ');
+  }
+
   // trusted: the value was written literally in the component source (static template), not computed from data
   function applyAttr(el, name, val, trusted) {
     const attrName = name === 'className' ? 'class' : (name === 'htmlFor' ? 'for' : name);
@@ -311,6 +349,7 @@
     if (attrName === 'html') {
       const next = val === null || val === undefined || val === false ? '' : php.strval(val);
       if (el.__lynHtml !== next) {
+        el.setAttribute('data-pe-html', '');
         el.innerHTML = next;
         el.__lynHtml = next;
       }
@@ -345,9 +384,9 @@
 
     if (attrName === 'style') {
       if (val && typeof val === 'object') {
-        el.setAttribute('style', ownKeys(raw(val)).map((k) => [k, raw(val)[k]])
-          .filter(([, v]) => v !== null && v !== undefined && v !== false)
-          .map(([k, v]) => k + ':' + php.strval(v)).join(';'));
+        const css = styleOf(raw(val));
+        if (css === '') el.removeAttribute('style');
+        else el.setAttribute('style', css);
       } else if (val === null || val === undefined || val === false) {
         el.removeAttribute('style');
       } else {
@@ -375,10 +414,12 @@
       return;
     }
 
-    if (val === null || val === undefined || val === false) {
+    if (val === false && (STRING_BOOLEANS.has(lower) || lower.startsWith('aria-'))) {
+      el.setAttribute(attrName, 'false');
+    } else if (val === null || val === undefined || val === false) {
       el.removeAttribute(attrName);
     } else if (val === true) {
-      el.setAttribute(attrName, '');
+      el.setAttribute(attrName, 'true'); // as the server writes it
     } else {
       const str = php.strval(val);
       el.setAttribute(attrName, URL_ATTRS.has(lower) ? safeUrl(str) : (SRCSET_ATTRS.has(lower) ? safeSrcset(str) : str));
@@ -1019,7 +1060,7 @@
       elementsById.set(rootEl.getAttribute('data-pe-e'), rootEl);
     }
     rootEl.querySelectorAll('[data-pe-e]').forEach((el) => {
-      if (el.closest('[data-pe-id]') === rootEl) {
+      if (!inHtml(el) && closestOf(el, '[data-pe-id]') === rootEl) {
         elementsById.set(el.getAttribute('data-pe-e'), el);
       }
     });
@@ -1038,7 +1079,7 @@
     // Handlers this island passed to child components as props: the children mark the elements they
     // attach to with data-pe-h="<island id>:<handler id>:<event>"
     if (def.handlers) {
-      const marked = Array.from(rootEl.querySelectorAll('[data-pe-h]'));
+      const marked = Array.from(rootEl.querySelectorAll('[data-pe-h]')).filter((el) => !inHtml(el));
       if (rootEl.hasAttribute('data-pe-h')) marked.push(rootEl);
       for (const el of marked) {
         for (const token of el.getAttribute('data-pe-h').split(/\s+/)) {
@@ -1059,8 +1100,8 @@
     const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_COMMENT);
     let comment;
     while ((comment = walker.nextNode())) {
-      const parentEl = comment.parentElement;
-      if (parentEl && parentEl.closest('[data-pe-id]') !== rootEl) {
+      const parentEl = parentElementOf(comment);
+      if (parentEl && (inHtml(comment) || closestOf(parentEl, '[data-pe-id]') !== rootEl)) {
         continue;
       }
       const text = comment.nodeValue;
@@ -1209,6 +1250,7 @@
   function hydrateAll() {
     const roots = document.querySelectorAll('[data-pe-id]');
     roots.forEach((root) => {
+      if (inHtml(root)) return;
       const compName = root.getAttribute('data-pe-comp');
       if (compName && registry.has(compName)) {
         hydrateIsland(root, registry.get(compName), compName);
@@ -1263,7 +1305,7 @@
      */
     extend(name, factory) {
       if (modules[name]) return;
-      modules[name] = factory({ global, lyn, php, modules, report, runHandler, applyAttr, isPlainObject, reactive, raw, writes, hydrateAll, rpcUrl, whenReady, mount, unmount }) || {};
+      modules[name] = factory({ global, lyn, php, modules, report, runHandler, applyAttr, isPlainObject, reactive, raw, writes, hydrateAll, rpcUrl, whenReady, mount, unmount, inHtml, closestOf, parentElementOf }) || {};
     },
     // Shows another page of the app: a normal page load, done in place by the nav module on 'spa' pages.
     // With { shallow: true } on the same origin, updates the URL via the History API without loading.

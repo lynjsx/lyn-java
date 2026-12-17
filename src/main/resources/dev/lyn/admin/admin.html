@@ -2920,13 +2920,22 @@ function tablePage(id, page) {
 }
 window.tablePage = tablePage;
 
+// Excel, LibreOffice and Google Sheets run a cell that starts with = + - @ (or a tab or CR before one) as a formula.
+// A leading apostrophe makes it text; plain numbers such as -5 stay numbers.
+function csvCell(v) {
+  let s = String(v ?? '');
+  if (/^\s*[=+\-@]/.test(s) || /^[\t\r]/.test(s)) {
+    if (!/^-?\d+(?:\.\d+)?$/.test(s)) s = "'" + s;
+  }
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+
 function exportCsv(id) {
   const it = (schema.items || []).find(x => x.id === id);
   const rows = extractRows(stOf(id).result);
   if (!rows || !rows.length || typeof rows[0] !== 'object') return;
   const cols = Object.keys(rows[0]);
-  const escCsv = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-  const lines = [cols.map(escCsv).join(','), ...rows.map(r => cols.map(c => escCsv(typeof r[c] === 'object' && r[c] !== null ? JSON.stringify(r[c]) : r[c])).join(','))];
+  const lines = [cols.map(csvCell).join(','), ...rows.map(r => cols.map(c => csvCell(typeof r[c] === 'object' && r[c] !== null ? JSON.stringify(r[c]) : r[c])).join(','))];
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);

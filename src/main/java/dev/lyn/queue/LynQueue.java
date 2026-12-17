@@ -108,9 +108,23 @@ public final class LynQueue {
 
         public synchronized Map<String, Object> progress(String id) {
             Map<String, Object> rec = jobs.get(id);
-            if (rec == null) return null;
+            if (storageDir != null && (rec == null || !"completed".equals(rec.get("status")))) {
+                // Another process (lynj queue:work) may have taken the job further than this one knows
+                Map<String, Object> onDisk = readRecord(id);
+                if (onDisk != null) rec = onDisk;
+            }
+            return rec == null ? null : progressView(rec);
+        }
+
+        private static Map<String, Object> progressView(Map<String, Object> rec) {
             Map<String, Object> out = new LinkedHashMap<>();
             for (String k : PROGRESS_KEYS) out.put(k, rec.get(k));
+            if (rec.get("error") != null && dev.lyn.LynConfig.isProductionEnv()) {
+                // This goes to browsers: an exception's text names tables, hosts and paths. failedJobs() has it
+                String error = String.valueOf(rec.get("error")), message = String.valueOf(rec.get("message"));
+                if (message.endsWith(": " + error)) out.put("message", message.substring(0, message.length() - error.length() - 2));
+                out.put("error", "The job failed");
+            }
             return out;
         }
 
@@ -120,17 +134,10 @@ public final class LynQueue {
             Map<String, Object> rec = null;
             HandlerSpec spec;
             synchronized (this) {
-                for (String jid : order) {
-                    Map<String, Object> j = jobs.get(jid);
-                    if (j != null && "queued".equals(j.get("status")) && ((Number) j.get("available_at")).longValue() <= nowMs) {
-                        rec = j;
-                        break;
-                    }
-                }
+                // Workers in several processes share the directory: taking a job is "see it queued, mark it running"
+                // under the directory's lock, so two of them never run the same one
+                rec = storageDir == null ? reserve(nowMs) : Java8.withDirectoryLock(storageDir, () -> reserve(nowMs));
                 if (rec == null) return null;
-                rec.put("status", "running");
-                rec.put("attempts", ((Number) rec.get("attempts")).intValue() + 1);
-                persist(rec);
                 spec = handlers.get(String.valueOf(rec.get("name")));
             }
             publish(rec);
@@ -146,11 +153,61 @@ public final class LynQueue {
                     rec.put("result", result);
                     rec.put("error", null);
                     persist(rec);
+                    pruneFinished(String.valueOf(rec.get("id")));
                 }
                 publish(rec);
                 return rec;
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // An Error too (a StackOverflowError on a hostile payload): the job fails, the worker goes on
                 return fail(rec, e.getMessage() != null ? e.getMessage() : e.toString());
+            }
+        }
+
+        /** The next due job, marked running, or null. Call with this manager's lock (and the directory's) held. */
+        private Map<String, Object> reserve(long nowMs) {
+            Map<String, Object> rec = reserveKnown(nowMs);
+            if (rec != null || storageDir == null) return rec;
+            loadNew();
+            return reserveKnown(nowMs);
+        }
+
+        private Map<String, Object> reserveKnown(long nowMs) {
+            for (String jid : new ArrayList<>(order)) {
+                Map<String, Object> j = jobs.get(jid);
+                if (!isDue(j, nowMs)) continue;
+                if (storageDir != null) {
+                    Map<String, Object> onDisk = readRecord(jid);
+                    if (onDisk != null) {
+                        jobs.put(jid, onDisk);
+                        j = onDisk;
+                        if (!isDue(j, nowMs)) continue; // another worker has it, or had it and put it back for later
+                    }
+                }
+                j.put("status", "running");
+                j.put("attempts", ((Number) j.get("attempts")).intValue() + 1);
+                persist(j);
+                return j;
+            }
+            return null;
+        }
+
+        private static boolean isDue(Map<String, Object> j, long nowMs) {
+            return j != null && "queued".equals(j.get("status")) && j.get("available_at") instanceof Number
+                && j.get("attempts") instanceof Number && ((Number) j.get("available_at")).longValue() <= nowMs;
+        }
+
+        /** Finished jobs kept in memory (for progress() and Studio); older ones stay on disk when there is a directory. */
+        private static final int MAX_FINISHED = 1_000;
+        private final Deque<String> finished = new ArrayDeque<>();
+
+        private void pruneFinished(String id) {
+            finished.addLast(id);
+            while (finished.size() > MAX_FINISHED) {
+                String old = finished.pollFirst();
+                Map<String, Object> rec = jobs.get(old);
+                if (rec == null || "queued".equals(rec.get("status")) || "running".equals(rec.get("status"))) continue;
+                jobs.remove(old);
+                order.remove(old);
             }
         }
 
@@ -172,7 +229,7 @@ public final class LynQueue {
             }
             List<Map<String, Object>> recent = new ArrayList<>();
             int start = Math.max(0, order.size() - 25);
-            for (int i = order.size() - 1; i >= start; i--) recent.add(progress(order.get(i)));
+            for (int i = order.size() - 1; i >= start; i--) recent.add(progressView(jobs.get(order.get(i))));
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("queued", q);
             out.put("running", r);
@@ -200,6 +257,7 @@ public final class LynQueue {
                 } else {
                     rec.put("status", "failed");
                     rec.put("message", "Failed: " + msg);
+                    pruneFinished(String.valueOf(rec.get("id")));
                 }
                 persist(rec);
             }
@@ -209,7 +267,7 @@ public final class LynQueue {
 
         private void publish(Map<String, Object> rec) {
             String id = String.valueOf(rec.get("id"));
-            LiveHub.global().notify("job:" + id, progress(id));
+            LiveHub.global().notify("job:" + id, progressView(rec));
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put("id", id);
             summary.put("name", rec.get("name"));
@@ -225,21 +283,41 @@ public final class LynQueue {
             } catch (IOException ignored) {}
         }
 
-        private void loadPersisted() {
+        private static final java.util.regex.Pattern JOB_FILE = java.util.regex.Pattern.compile("(job_[0-9a-zA-Z_-]{1,64})\\.json");
+        /** Job files already read once (memory then holds what is needed of them). */
+        private final Set<String> seenFiles = new HashSet<>();
+
+        private void loadPersisted() { loadNew(); }
+
+        /** Reads the job files that have appeared since the last look: jobs other processes dispatched. */
+        private void loadNew() {
+            List<String> ids = new ArrayList<>();
             try (Stream<Path> stream = Files.list(storageDir)) {
-                stream.filter(p -> p.getFileName().toString().startsWith("job_") && p.toString().endsWith(".json"))
-                      .sorted()
-                      .forEach(p -> {
-                          try {
-                              Map<String, Object> rec = LynJson.parseObject(Java8.readString(p));
-                              if (rec.get("id") instanceof String) {
-                                  String id = (String) rec.get("id");
-                                  jobs.put(id, rec);
-                                  order.add(id);
-                              }
-                          } catch (Exception ignored) {}
-                      });
-            } catch (IOException ignored) {}
+                stream.forEach(p -> {
+                    java.util.regex.Matcher m = JOB_FILE.matcher(p.getFileName().toString());
+                    if (m.matches() && !seenFiles.contains(m.group(1))) ids.add(m.group(1));
+                });
+            } catch (IOException | java.io.UncheckedIOException ignored) {}
+            Collections.sort(ids);
+            for (String id : ids) {
+                Map<String, Object> rec = readRecord(id);
+                if (rec == null) continue;
+                seenFiles.add(id);
+                if (jobs.containsKey(id)) continue;
+                jobs.put(id, rec);
+                order.add(id);
+                if ("completed".equals(rec.get("status")) || "failed".equals(rec.get("status"))) pruneFinished(id);
+            }
+        }
+
+        private Map<String, Object> readRecord(String id) {
+            if (id == null || !JOB_FILE.matcher(id + ".json").matches()) return null;
+            try {
+                Map<String, Object> rec = LynJson.parseObject(Java8.readString(storageDir.resolve(id + ".json")));
+                return id.equals(rec.get("id")) ? rec : null;
+            } catch (Exception gone) {
+                return null;
+            }
         }
     }
 

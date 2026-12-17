@@ -36,7 +36,7 @@ public final class LynMail {
         public LogDriver() { this(System.out); }
         public LogDriver(PrintStream out) { this.out = out; }
         @Override public void deliver(Message msg) {
-            out.println("[LynMail] To: " + msg.to() + " | From: " + msg.from() + " | Subject: " + msg.subject());
+            out.println("[LynMail] " + dev.lyn.util.LogText.line("To: " + msg.to() + " | From: " + msg.from() + " | Subject: " + msg.subject()));
         }
     }
 
@@ -215,9 +215,21 @@ public final class LynMail {
         if (addr == null || addr.trim().isEmpty()) throw new IllegalArgumentException("Mail " + field + " address is required");
         checkHeader(field, addr);
         String a = addr.trim();
-        if (!BARE_ADDR.matcher(a).matches() && !NAMED_ADDR.matcher(a).matches()) {
+        if (!BARE_ADDR.matcher(a).matches() && !(NAMED_ADDR.matcher(a).matches() && isOneName(a.substring(0, a.lastIndexOf('<'))))) {
             throw new IllegalArgumentException("Invalid mail " + field + " address");
         }
+    }
+
+    /** "x@evil.example, Ann <ann@app.example>" is two recipients: a ',' or ';' in a name must be inside quotes. */
+    private static boolean isOneName(String name) {
+        boolean quoted = false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (quoted && c == '\\') i++;
+            else if (c == '"') quoted = !quoted;
+            else if (!quoted && (c == ',' || c == ';')) return false;
+        }
+        return !quoted;
     }
 
     /** The bare address for the SMTP envelope (MAIL FROM / RCPT TO). */

@@ -41,7 +41,7 @@ Tokens must carry the `_exp` that `encodeSession` adds; a token without one is r
 
 Every token has a purpose. `encodeSession`/`decodeSession` use the purpose `session`; for anything else (password reset, email verification, invite links) use `LynAuth.signToken("password-reset", payload, ttl)` and `LynAuth.verifyToken("password-reset", token)`. A token is only accepted for the purpose it was made for, so a reset link can never sign anyone in. Tokens made before purposes existed are refused (users sign in again once).
 
-Log out server-side with `LynAuth.revokeToken(token)`: the token stops verifying even if a copy of the cookie survives. Revoked ids live in memory until the token would have expired; with several app nodes, plug in a shared store with `LynAuth.useRevocationStore(...)`. Each sign-in gets a new token, so issue a fresh one on login and on any privilege change.
+Log out server-side with `LynAuth.revokeToken(token)`: the token stops verifying even if a copy of the cookie survives. Revoked ids live in memory until the token would have expired; with several app nodes, plug in a shared store: `LynAuth.useRevocationStore(new LynAuth.CacheRevocationStore(LynCache.store()))` keeps them in `LynCache` (Redis or a shared directory). Each sign-in gets a new token, so issue a fresh one on login and on any privilege change.
 
 Set the cookie with `LynAuth.sessionCookie(...)`, which adds `Path=/`, `HttpOnly`, `SameSite=Lax`, `Max-Age` and (when asked) `Secure`:
 
@@ -52,6 +52,10 @@ res.headers.put("Set-Cookie", LynAuth.sessionCookie("lyn_session", token, 7 * 86
 // log out:
 res.headers.put("Set-Cookie", LynAuth.clearSessionCookie("lyn_session", true));
 ```
+
+To end every session of a user (after a password change, say), call `LynAuth.revokeUserTokens(userId, longestTtlSeconds)`, with the longest lifetime you pass to `encodeSession`: every token made for that `id` so far (sessions, reset links, admin sign-ins) is refused. A `RevocationStore` of your own must implement `revokeUpTo` and `revokedUpTo` for this.
+
+`LynAuth.login(user)` signs a user in for the current request only. Lyn clears it when the request ends, so the next visitor served by the same thread starts signed out. Set a session cookie to keep someone signed in.
 
 ## CSRF Protection
 
@@ -105,6 +109,14 @@ public Map<String, Object> deleteWorkspace(String id) {
 @Route("/admin")
 public LynNode AdminPage() { return (<h1>Admin</h1>); }
 ```
+
+On a `layout.lynj` component, `@Auth`, `@Permission` and `@RateLimit` cover every page inside that layout. They work on the `not_found.lynj` page too. A component with `@Auth` that another component uses as a tag is left out of the page for visitors who don't pass, like one with `@Permission`.
+
+Put guards directly above the method. A guard that could never run is a compile error: one followed by a `;`, a field or a class, one on a `private` function, `@RateLimit` on a component that is neither a page nor a layout, `@Admin` on a component, or two components or overloads of one name with different guards. So are arguments the compiler can't read: `@Auth` takes nothing or one text in quotes, `@Permission` one key plus its named options, and `@RateLimit` `max = N` and `per = SECONDS`. Constants and expressions aren't evaluated. Guards check calls from outside (a page request, an endpoint, an RPC, the Admin Console). A guarded function that your own server code calls, for example a page while it renders, still runs, so guard the page as well.
+
+`Permissions.grant(...)` replaces the current user's permissions until the request ends. For rules that apply to everyone, use `Permissions.resolveUsing(...)` at startup.
+
+Prefer guards to comparing `req.path` in middleware. If you do compare paths: `req.path` never ends with a slash (`/admin/` arrives as `/admin`), and Admin Console calls go to `/_lyn/admin/api/...`, not to the function's own address.
 
 Guests get `401`, or a redirect to `login_path` (from `lyn.json`) with `?next=` when you set one. Signed-in users without the ability get `403`. When sending users back to `next`, use `Page.redirectLocal(next)`: it only follows same-site paths, so it can't be an open redirect. (`Page.redirect` itself also refuses other sites; see [Pages](pages.md).)
 

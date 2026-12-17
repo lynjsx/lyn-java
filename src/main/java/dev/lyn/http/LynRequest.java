@@ -2,15 +2,14 @@ package dev.lyn.http;
 
 import dev.lyn.json.LynJson;
 
-import java.io.UnsupportedEncodingException;
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.regex.*;
 
 public final class LynRequest {
     public final String method;
-    public final String path;
+    /** Without the slash at the end: LynApp drops it, since /admin/ is the page /admin (middleware compares this). */
+    public String path;
     public final String queryString;
     public final Map<String, String> headers = new LinkedHashMap<>();
     public final byte[] rawBytes;
@@ -26,12 +25,17 @@ public final class LynRequest {
     public boolean secure;
     /** Outcome of LynService.verifyRequest for this request (null: not checked yet), so middleware and app agree. */
     public Boolean serviceVerified;
+    /** The Admin Console session AdminPanel resolved for this request (empty: none; null: not looked at yet). */
+    public Map<String, Object> adminSession;
 
     private static final Pattern BOUNDARY_RE = Pattern.compile("boundary=(?:\"([^\"]+)\"|([^\\s;]+))", Pattern.CASE_INSENSITIVE);
     private static final Pattern NAME_RE = Pattern.compile("\\bname=\"([^\"]+)\"");
     private static final Pattern FILENAME_RE = Pattern.compile("\\bfilename=\"([^\"]*)\"");
     /** Multipart parts beyond this are ignored (the body size limit bounds memory; this bounds work). */
     public static final int MAX_MULTIPART_PARTS = 1000;
+    private static final int MAX_BOUNDARY = 70;
+    /** URL-encoded fields accepted in one query string or form body; more is a 400 (10 MB can hold millions). */
+    public static final int MAX_FORM_FIELDS = 10_000;
 
     private Map<String, String> parsedQuery;
     private Object parsedJson;
@@ -97,7 +101,10 @@ public final class LynRequest {
             ensureMultipart();
             return parsedForm;
         }
-        if (parsedForm == null) parsedForm = parseUrlEncoded(rawBody());
+        // A JSON body is no form: param() falls through to here for a name the JSON doesn't have
+        if (parsedForm == null) {
+            parsedForm = contentType().toLowerCase(Locale.ROOT).contains("json") ? new LinkedHashMap<>() : parseUrlEncoded(rawBody());
+        }
         return parsedForm;
     }
 
@@ -130,6 +137,8 @@ public final class LynRequest {
         Matcher bm = BOUNDARY_RE.matcher(contentType());
         if (!bm.find()) return;
         String boundary = bm.group(1) != null ? bm.group(1) : bm.group(2);
+        // RFC 2046 allows 70 characters. Searching 10 MB for one of 300,000 takes minutes
+        if (boundary.length() > MAX_BOUNDARY) throw new dev.lyn.LynErrors.HttpError("Multipart boundary too long", 400);
         String delim = "--" + boundary;
         String raw = new String(rawBytes, StandardCharsets.ISO_8859_1);
 
@@ -174,8 +183,15 @@ public final class LynRequest {
     private static Map<String, String> parseUrlEncoded(String s) {
         Map<String, String> out = new LinkedHashMap<>();
         if (s == null || s.isEmpty()) return out;
-        for (String pair : s.split("&")) {
+        int fields = 0;
+        for (int from = 0, amp; from <= s.length(); from = amp + 1) {
+            amp = s.indexOf('&', from);
+            if (amp < 0) amp = s.length();
+            String pair = s.substring(from, amp);
             if (pair.isEmpty()) continue;
+            if (++fields > MAX_FORM_FIELDS) {
+                throw new dev.lyn.LynErrors.HttpError("Too many form or query fields (max " + MAX_FORM_FIELDS + ")", 400);
+            }
             int eq = pair.indexOf('=');
             String k = eq >= 0 ? pair.substring(0, eq) : pair;
             String v = eq >= 0 ? pair.substring(eq + 1) : "";
@@ -184,11 +200,22 @@ public final class LynRequest {
         return out;
     }
 
+    /** application/x-www-form-urlencoded decoding as browsers do it: a '%' that starts no valid escape stays a '%'. */
     private static String urlDecode(String s) {
-        try {
-            return URLDecoder.decode(s, "UTF-8");
-        } catch (UnsupportedEncodingException e) {
-            return s;
+        if (s.indexOf('%') < 0) return s.replace('+', ' ');
+        byte[] in = s.getBytes(StandardCharsets.UTF_8);
+        byte[] out = new byte[in.length];
+        int n = 0;
+        for (int i = 0; i < in.length; i++) {
+            int hi, lo;
+            if (in[i] == '%' && i + 2 < in.length
+                && (hi = Character.digit((char) in[i + 1], 16)) >= 0 && (lo = Character.digit((char) in[i + 2], 16)) >= 0) {
+                out[n++] = (byte) (hi << 4 | lo);
+                i += 2;
+            } else {
+                out[n++] = in[i] == '+' ? (byte) ' ' : in[i];
+            }
         }
+        return new String(out, 0, n, StandardCharsets.UTF_8);
     }
 }

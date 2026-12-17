@@ -25,6 +25,7 @@ import dev.lyn.runtime.ComponentContext;
 import dev.lyn.runtime.ContextStore;
 import dev.lyn.runtime.ServerRegistry;
 import dev.lyn.util.Java8;
+import dev.lyn.util.LogText;
 
 import java.io.*;
 import java.lang.reflect.Method;
@@ -54,6 +55,9 @@ public final class AdminPanel {
     public static final String SESSION_COOKIE = "lyn_admin_session";
     /** Token purpose of the admin cookie: an app session token (or any other) is not an admin sign-in. */
     public static final String TOKEN_PURPOSE = "admin";
+
+    /** The permission for the Access Control tab, for people who aren't administrators: they can't grant more than they hold. */
+    public static final String RBAC_PERMISSION = "admin.rbac";
 
     private static final long SESSION_TTL_SECONDS = 8L * 3600L;
     private static final int LOGIN_RATE_MAX = 10;
@@ -196,7 +200,8 @@ public final class AdminPanel {
         this.requireLogin = c.requireLogin;
         this.autoDiscover = c.autoDiscover;
         this.includeAll = c.includeAll;
-        this.allowLoopbackDev = c.allowLoopbackDev;
+        // Never in production, whatever the configuration says
+        this.allowLoopbackDev = !LynConfig.isProductionEnv() && c.allowLoopbackDev;
         this.allowedHosts = new ArrayList<>(c.allowedHosts);
         this.prefix = c.prefix;
         this.rpcPath = c.rpcPath;
@@ -217,11 +222,21 @@ public final class AdminPanel {
 
     public static void clearRateLimits() {
         LOGIN_ATTEMPTS.clear();
+        ACCOUNT_FAILURES.clear();
+        KNOWN_ADDRESSES.clear();
     }
 
     /** Decodes and returns the authenticated admin session user from the request cookie, or null. */
     public Map<String, Object> resolveAdminSessionUser(LynRequest req) {
         if (req == null) return null;
+        if (req.adminSession == null) {
+            Map<String, Object> user = readAdminSession(req);
+            req.adminSession = user != null ? user : Collections.<String, Object>emptyMap();
+        }
+        return req.adminSession.isEmpty() ? null : req.adminSession;
+    }
+
+    private Map<String, Object> readAdminSession(LynRequest req) {
         String cookieHdr = req.header("cookie");
         if (cookieHdr == null || cookieHdr.isEmpty()) return null;
         Matcher m = COOKIE_RE.matcher(cookieHdr);
@@ -231,10 +246,56 @@ public final class AdminPanel {
         try {
             Map<String, Object> decoded = LynAuth.verifyToken(TOKEN_PURPOSE, token);
             if (decoded == null) return null;
-            return normalizeUser(decoded);
+            return currentAccount(decoded);
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * The account a session token stands for, as it is now: a token is good for 8 hours, but not for an account that
+     * has been deleted, demoted or given another password since. Null when it no longer is that account's session.
+     */
+    private Map<String, Object> currentAccount(Map<String, Object> token) {
+        String source = strVal(token.get("_src"));
+        if ("custom".equals(source)) {
+            return authenticate != null ? normalizeUser(token) : null; // only the app's authenticator knows more
+        }
+        if ("env".equals(source)) {
+            return authenticate == null && hasEnvCredentials() && LynAuth.secureCompare(envFingerprint(), strVal(token.get("_pv")))
+                ? normalizeUser(token) : null;
+        }
+        if ("dev".equals(source)) {
+            return allowLoopbackDev ? normalizeUser(token) : null;
+        }
+        if (!"account".equals(source) || authenticate != null || hasEnvCredentials()) return null;
+        Map<String, Object> row = accountById(token.get("_uid"));
+        if (row == null || !(row.get(LynAuth.passwordColumn()) instanceof String)) return null;
+        if (!LynAuth.secureCompare(fingerprint((String) row.get(LynAuth.passwordColumn())), strVal(token.get("_pv")))) return null;
+        return normalizeUser(row);
+    }
+
+    /** The account's row (password column included) from the users table, or the registered accounts without one. */
+    private Map<String, Object> accountById(Object id) {
+        if (id == null) return null;
+        if (hasDbUsersTable()) return LynDb.table(LynAuth.tableName()).where(LynAuth.idColumn(), id).first();
+        for (Map<String, Object> u : LynAuth.registeredUsersRaw()) {
+            if (String.valueOf(id).equals(String.valueOf(accountId(u)))) return u;
+        }
+        return null;
+    }
+
+    private static Object accountId(Map<String, Object> row) {
+        return row.get(LynAuth.idColumn()) != null ? row.get(LynAuth.idColumn()) : row.get("id");
+    }
+
+    /** Ties a session to the password it was made with, without putting the hash in the cookie. */
+    private static String fingerprint(String storedPassword) {
+        return LynAuth.hmacHex("lyn-admin-password:" + storedPassword, LynAuth.secret()).substring(0, 32);
+    }
+
+    private static String envFingerprint() {
+        return fingerprint(envStr("LYN_ADMIN_PASSWORD_HASH") + "\n" + envStr("LYN_ADMIN_PASSWORD") + "\n" + envStr("LYN_ADMIN_EMAIL") + "\n" + envStr("LYN_ADMIN_USER"));
     }
 
     public LynResponse handle(LynRequest req) {
@@ -838,11 +899,17 @@ public final class AdminPanel {
         try {
             if ("schema".equals(action)) return apiSchema(req, activeUser, rawUser);
             if ("invoke".equals(action)) return apiInvoke(req, rawUser);
-            if ("rbac".equals(action)) return apiRbacState(req);
-            if ("rbac/permissions".equals(action)) return apiRbacPermissions(req);
-            if ("rbac/roles".equals(action)) return apiRbacRoles(req);
-            if ("rbac/groups".equals(action)) return apiRbacGroups(req);
-            if ("rbac/inspect".equals(action)) return apiRbacInspect(req);
+            if (action.equals("rbac") || action.startsWith("rbac/")) {
+                // Opening the console is one thing, deciding who may do what another
+                if (!isFullAdmin(rawUser) && !LynAuth.can(RBAC_PERMISSION, rawUser)) {
+                    return rbacForbidden("Access Control needs an administrator or the '" + RBAC_PERMISSION + "' permission.");
+                }
+                if ("rbac".equals(action)) return apiRbacState(req);
+                if ("rbac/permissions".equals(action)) return apiRbacPermissions(req, rawUser);
+                if ("rbac/roles".equals(action)) return apiRbacRoles(req, rawUser);
+                if ("rbac/groups".equals(action)) return apiRbacGroups(req, rawUser);
+                if ("rbac/inspect".equals(action)) return apiRbacInspect(req);
+            }
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Unknown admin API endpoint"), 404);
         } catch (IllegalArgumentException e) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", e.getMessage()), 422);
@@ -1021,9 +1088,7 @@ public final class AdminPanel {
                 ? (err.getMessage() != null ? err.getMessage() : err.toString())
                 : "Internal Server Error";
             if (!showDetail) {
-                java.io.StringWriter sw = new java.io.StringWriter();
-                err.printStackTrace(new java.io.PrintWriter(sw));
-                System.err.println("[lyn] admin action " + LynResponse.sanitizeHeaderValue(id) + " failed\n" + sw);
+                System.err.println("[lyn] admin action " + LogText.line(id) + " failed\n" + LogText.stackTrace(err));
             }
             return LynResponse.json(Java8.linkedMap(
                 "ok", false,
@@ -1058,7 +1123,53 @@ public final class AdminPanel {
         ));
     }
 
-    private LynResponse apiRbacPermissions(LynRequest req) {
+    private static LynResponse rbacForbidden(String msg) {
+        return LynResponse.json(Java8.linkedMap("ok", false, "error", msg), 403);
+    }
+
+    /**
+     * Whether this visitor may change any role, group and permission. Without a user (a guard, or the local developer)
+     * whoever got in is trusted. With one: holders of "*", the account of LYN_ADMIN_PASSWORD, and users whose role is
+     * an admin role (admin, superadmin, owner...) that nobody has defined a narrower RBAC role for.
+     */
+    private boolean isFullAdmin(Object user) {
+        if (user == null) return guard != null || allowLoopbackDev;
+        if (Permissions.covers(user, "*")) return true;
+        Map<String, Object> u = normalizeUser(user);
+        if (u == null) return false;
+        if ("env-admin".equals(u.get("id")) && authenticate == null && hasEnvCredentials()) return true;
+        String role = strVal(u.get("role")).trim().toLowerCase(Locale.ROOT);
+        return ADMIN_ROLES.contains(role) && roleBySlug(role) == null;
+    }
+
+    private static Map<String, Object> roleBySlug(String slug) {
+        for (Map<String, Object> r : Permissions.listRoles()) if (slug.equalsIgnoreCase(strVal(r.get("slug")))) return r;
+        return null;
+    }
+
+    /**
+     * A user with admin.rbac who isn't a full admin can't hand out, change or take away anything above what they hold
+     * themselves. Returns the refusal, or null when {@code keys} and {@code roles} are all within reach.
+     */
+    private LynResponse beyondReach(Object user, Collection<String> keys, Collection<Integer> roleIds, String... slugs) {
+        if (isFullAdmin(user)) return null;
+        for (String k : keys) {
+            if (!Permissions.covers(user, k)) return rbacForbidden("You can't change who holds '" + k + "': you don't hold it yourself.");
+        }
+        for (String slug : slugs) {
+            // Defining a role named "admin" would redefine what every user with role=admin may do
+            if (slug != null && ADMIN_ROLES.contains(Permissions.roleSlug(slug))) return rbacForbidden("Only a full admin can define the role '" + Permissions.roleSlug(slug) + "'.");
+        }
+        for (Integer id : roleIds) {
+            Map<String, Object> role = Permissions.getRole(id);
+            if (role == null) continue;
+            LynResponse no = beyondReach(user, toStringList(role.get("permissions")), Collections.<Integer>emptyList(), strVal(role.get("slug")));
+            if (no != null) return no;
+        }
+        return null;
+    }
+
+    private LynResponse apiRbacPermissions(LynRequest req, Object rawUser) {
         if ("POST".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
             if (body.isEmpty()) {
@@ -1075,13 +1186,15 @@ public final class AdminPanel {
         if ("DELETE".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
             String key = !body.isEmpty() ? strVal(body.get("key")) : strVal(req.query("key"));
+            LynResponse no = beyondReach(rawUser, Collections.singletonList(key), Collections.<Integer>emptyList()); // it leaves every role
+            if (no != null) return no;
             boolean deleted = Permissions.deleteCustomPermission(key);
             return LynResponse.json(Java8.linkedMap("ok", true, "deleted", deleted));
         }
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "POST, DELETE"));
     }
 
-    private LynResponse apiRbacRoles(LynRequest req) {
+    private LynResponse apiRbacRoles(LynRequest req, Object rawUser) {
         if ("POST".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
             if (body.isEmpty()) {
@@ -1092,6 +1205,9 @@ public final class AdminPanel {
             String slug = body.get("slug") instanceof String ? (String) body.get("slug") : null;
             String desc = strVal(body.get("description"));
             List<String> perms = toStringList(body.get("permissions"));
+            LynResponse no = beyondReach(rawUser, perms, id > 0 ? Collections.singletonList(id) : Collections.<Integer>emptyList(),
+                slug != null && !slug.trim().isEmpty() ? slug : (id > 0 ? null : name));
+            if (no != null) return no;
 
             Map<String, Object> role = id > 0
                 ? Permissions.updateRole(id, name, desc, perms, slug)
@@ -1104,12 +1220,14 @@ public final class AdminPanel {
             if (id <= 0) {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "Role id is required"), 400);
             }
+            LynResponse no = beyondReach(rawUser, Collections.<String>emptyList(), Collections.singletonList(id));
+            if (no != null) return no;
             return LynResponse.json(Java8.linkedMap("ok", true, "deleted", Permissions.deleteRole(id)));
         }
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "POST, DELETE"));
     }
 
-    private LynResponse apiRbacGroups(LynRequest req) {
+    private LynResponse apiRbacGroups(LynRequest req, Object rawUser) {
         if ("POST".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
             if (body.isEmpty()) {
@@ -1121,6 +1239,10 @@ public final class AdminPanel {
             String desc = strVal(body.get("description"));
             List<Integer> roleIds = toIntList(body.get("roleIds"));
             List<String> memberIds = toStringList(body.get("memberIds"));
+            Set<Integer> touched = new LinkedHashSet<>(roleIds != null ? roleIds : Collections.<Integer>emptyList());
+            if (id > 0) touched.addAll(groupRoleIds(id));
+            LynResponse no = beyondReach(rawUser, Collections.<String>emptyList(), touched);
+            if (no != null) return no;
 
             Map<String, Object> group = id > 0
                 ? Permissions.updateUserGroup(id, name, desc, roleIds, memberIds, slug)
@@ -1133,9 +1255,17 @@ public final class AdminPanel {
             if (id <= 0) {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "User group id is required"), 400);
             }
+            LynResponse no = beyondReach(rawUser, Collections.<String>emptyList(), groupRoleIds(id));
+            if (no != null) return no;
             return LynResponse.json(Java8.linkedMap("ok", true, "deleted", Permissions.deleteUserGroup(id)));
         }
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "POST, DELETE"));
+    }
+
+    private static List<Integer> groupRoleIds(int groupId) {
+        Map<String, Object> g = Permissions.getUserGroup(groupId);
+        List<Integer> ids = g != null ? toIntList(g.get("roleIds")) : null;
+        return ids != null ? ids : Collections.<Integer>emptyList();
     }
 
     private LynResponse apiRbacInspect(LynRequest req) {
@@ -1234,6 +1364,11 @@ public final class AdminPanel {
                 }
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "Unauthenticated"), 401);
             }
+            if (!isConsoleAccount(adminSession)) {
+                return expectsJson
+                    ? LynResponse.json(Java8.linkedMap("ok", false, "error", NOT_AN_ADMIN), 403)
+                    : LynResponse.html(renderForbiddenHtml(NOT_AN_ADMIN), 403, Collections.<String, String>emptyMap());
+            }
             return null;
         }
 
@@ -1256,6 +1391,29 @@ public final class AdminPanel {
         }
 
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Forbidden"), 403);
+    }
+
+    private static final String NOT_AN_ADMIN =
+        "This account is not an administrator (its role is none of admin, superadmin, owner and it doesn't hold 'admin.access').";
+
+    /**
+     * With accounts from a users table and neither an ability nor an authenticator to judge them, a right password isn't
+     * enough: the role must be an admin one, or RBAC must grant "admin.access". A table without a role column can't
+     * tell its accounts apart, and lets all of them in as before.
+     */
+    private boolean isConsoleAccount(Map<String, Object> user) {
+        if (ability != null || authenticate != null || hasEnvCredentials() || user == null) return true;
+        if (ADMIN_ROLES.contains(strVal(user.get("role")).trim().toLowerCase(Locale.ROOT))) return true;
+        return Permissions.allowed("admin.access", user) || !accountsHaveRoles();
+    }
+
+    private boolean accountsHaveRoles() {
+        if (hasDbUsersTable()) {
+            for (String c : LynDb.columns(LynAuth.tableName())) if (c.equalsIgnoreCase("role")) return true;
+            return false;
+        }
+        for (Map<String, Object> u : LynAuth.registeredUsersRaw()) if (u.containsKey("role")) return true;
+        return false;
     }
 
     private boolean hasExplicitAuth() {
@@ -1285,8 +1443,12 @@ public final class AdminPanel {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "POST"));
         }
 
-        String bucket = "lyn_admin_login:" + req.clientIp();
+        String address = LynApp.rateLimitAddress(req.clientIp());
+        String bucket = "lyn_admin_login:" + address;
         long retrySec = checkLoginRateLimit(bucket);
+        if (retrySec == 0 && ServerRegistry.sharedCount(bucket, LOGIN_RATE_WINDOW_MS, System.currentTimeMillis()) > LOGIN_RATE_MAX) {
+            retrySec = LOGIN_RATE_WINDOW_MS / 1000L;
+        }
         if (retrySec > 0) {
             return LynResponse.json(
                 Java8.linkedMap("ok", false, "error", "Too many login attempts. Try again in " + retrySec + "s."),
@@ -1303,9 +1465,23 @@ public final class AdminPanel {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Email/username and password are required."), 422);
         }
 
+        // Guesses at one account are limited whatever address they come from, except from an address its owner has
+        // signed in from: an attack must not lock them out
+        String account = LynAuth.hmacHex("lyn-admin-login:" + identity.toLowerCase(Locale.ROOT), LynAuth.secret());
+        long accountRetry = KNOWN_ADDRESSES.contains(account + "|" + address) ? 0L : accountLimitedFor(account);
+        if (accountRetry > 0) {
+            return LynResponse.json(
+                Java8.linkedMap("ok", false, "error", "Too many failed sign-ins for this account. Try again in " + accountRetry + "s."),
+                429,
+                Java8.mapOf("Retry-After", String.valueOf(accountRetry))
+            );
+        }
+
         Map<String, Object> user = null;
+        Map<String, Object> session = new LinkedHashMap<>();
 
         if (authenticate != null) {
+            session.put("_src", "custom");
             Object res = authenticate.authenticate(identity, password, req);
             if (Boolean.TRUE.equals(res)) {
                 user = Java8.linkedMap("id", identity, "name", identity, "email", identity, "role", "admin");
@@ -1313,6 +1489,8 @@ public final class AdminPanel {
                 user = normalizeUser(res);
             }
         } else if (hasEnvCredentials()) {
+            session.put("_src", "env");
+            session.put("_pv", envFingerprint());
             String envUser = envStr("LYN_ADMIN_EMAIL");
             if (envUser == null) envUser = envStr("LYN_ADMIN_USER");
             if (envUser == null) envUser = "admin";
@@ -1347,7 +1525,7 @@ public final class AdminPanel {
                 LynAuth.verifyPassword(password, getDummyHash());
             } else if (LynAuth.verifyPassword(password, (String) row.get(pwCol))) {
                 user = normalizeUser(row);
-                rehashIfNeeded(table, row, pwCol, password);
+                accountSession(session, row, rehashIfNeeded(table, row, pwCol, password));
             }
         } else if (!LynAuth.registeredUsersRaw().isEmpty()) {
             String pwCol = LynAuth.passwordColumn();
@@ -1364,6 +1542,7 @@ public final class AdminPanel {
                 LynAuth.verifyPassword(password, getDummyHash());
             } else if (LynAuth.verifyPassword(password, (String) row.get(pwCol))) {
                 user = normalizeUser(row);
+                accountSession(session, row, (String) row.get(pwCol));
             }
         } else {
             return LynResponse.json(Java8.linkedMap(
@@ -1373,6 +1552,11 @@ public final class AdminPanel {
         }
 
         if (user == null) {
+            countLoginFailure(account);
+            if (ServerRegistry.sharedCount("lyn_admin_account:" + account, ACCOUNT_WINDOW_MS, System.currentTimeMillis()) >= ACCOUNT_FAILURES_MAX) {
+                // Other nodes have seen the rest of the guesses
+                for (int i = 0; i < ACCOUNT_FAILURES_MAX; i++) countLoginFailure(account);
+            }
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid email/username or password."), 401);
         }
 
@@ -1383,9 +1567,14 @@ public final class AdminPanel {
                 "error", "Account does not have the required '" + ability + "' permission."
             ), 403);
         }
+        if (!isConsoleAccount(user)) {
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", NOT_AN_ADMIN), 403);
+        }
 
-        LOGIN_ATTEMPTS.remove(bucket);
-        String cookie = buildSessionCookie(user, req);
+        // The address keeps its count: clearing it let anyone with an account of their own guess at others without limit
+        if (KNOWN_ADDRESSES.size() >= 10_000) KNOWN_ADDRESSES.clear();
+        KNOWN_ADDRESSES.add(account + "|" + address);
+        String cookie = buildSessionCookie(user, session, req);
         return LynResponse.json(Java8.linkedMap("ok", true, "user", user), 200, Java8.mapOf("Set-Cookie", cookie));
     }
 
@@ -1422,19 +1611,29 @@ public final class AdminPanel {
 
         Map<String, Object> user = normalizeUser(picked);
         Permissions.clearCache();
-        String cookie = buildSessionCookie(user, req);
+        String cookie = buildSessionCookie(user, Java8.linkedMap("_src", "dev"), req);
         return LynResponse.json(Java8.linkedMap("ok", true, "user", user), 200, Java8.mapOf("Set-Cookie", cookie));
     }
 
     /** Upgrades a stored hash made with older parameters (fewer PBKDF2 iterations) after a successful sign-in. */
-    private static void rehashIfNeeded(String table, Map<String, Object> row, String pwCol, String password) {
+    private static String rehashIfNeeded(String table, Map<String, Object> row, String pwCol, String password) {
+        String stored = (String) row.get(pwCol);
         try {
             Object id = row.get(LynAuth.idColumn());
-            if (id == null || !LynAuth.needsRehash((String) row.get(pwCol))) return;
-            LynDb.table(table).where(LynAuth.idColumn(), id).update(Java8.linkedMap(pwCol, LynAuth.hashPassword(password)));
+            if (id == null || !LynAuth.needsRehash(stored)) return stored;
+            String upgraded = LynAuth.hashPassword(password);
+            LynDb.table(table).where(LynAuth.idColumn(), id).update(Java8.linkedMap(pwCol, upgraded));
+            return upgraded;
         } catch (RuntimeException e) {
-            System.err.println("[lyn] admin: could not upgrade the password hash: " + e.getMessage());
+            System.err.println("[lyn] admin: could not upgrade the password hash: " + LogText.line(e.getMessage()));
+            return stored;
         }
+    }
+
+    private static void accountSession(Map<String, Object> session, Map<String, Object> row, String storedPassword) {
+        session.put("_src", "account");
+        session.put("_uid", accountId(row));
+        session.put("_pv", fingerprint(storedPassword));
     }
 
     private LynResponse apiLogout(LynRequest req) {
@@ -1455,7 +1654,11 @@ public final class AdminPanel {
 
     private boolean isLocalDevQuickLoginAllowed(LynRequest req) {
         if (!allowLoopbackDev || LynConfig.isProductionEnv()) return false;
-        return LynApp.isLoopback(req.remoteAddr);
+        if (!LynApp.isLoopback(req.remoteAddr)) return false;
+        // A tunnel or proxy on this machine makes every visitor's socket local, and DNS rebinding makes another site's
+        // page talk to 127.0.0.1 under its own name
+        for (String h : PROXY_HEADERS) if (req.header(h) != null) return false;
+        return LynApp.isLocalHostHeader(req.header("host"), allowedHostNames());
     }
 
     private List<Map<String, Object>> devAdminAccounts(LynRequest req) {
@@ -1475,7 +1678,7 @@ public final class AdminPanel {
         return admins;
     }
 
-    private String buildSessionCookie(Map<String, Object> user, LynRequest req) {
+    private String buildSessionCookie(Map<String, Object> user, Map<String, Object> session, LynRequest req) {
         Map<String, Object> payload = new LinkedHashMap<>();
         if (user != null) {
             payload.put("id", user.get("id"));
@@ -1483,6 +1686,7 @@ public final class AdminPanel {
             payload.put("email", user.get("email"));
             payload.put("role", user.get("role"));
         }
+        payload.putAll(session);
         payload.put("_admin", true);
         String token = LynAuth.signToken(TOKEN_PURPOSE, payload, SESSION_TTL_SECONDS);
         return LynAuth.sessionCookie(SESSION_COOKIE, token, SESSION_TTL_SECONDS, isHttpsRequest(req));
@@ -1516,6 +1720,39 @@ public final class AdminPanel {
             }
             q.addLast(now);
             return 0L;
+        }
+    }
+
+    private static final int ACCOUNT_FAILURES_MAX = 20;
+    private static final long ACCOUNT_WINDOW_MS = 15 * 60_000L;
+    /** Recent failed sign-ins per account (an HMAC of its name), and addresses a right password has come from. */
+    private static final Map<String, Deque<Long>> ACCOUNT_FAILURES = new ConcurrentHashMap<>();
+    private static final Set<String> KNOWN_ADDRESSES = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+
+    private static long accountLimitedFor(String account) {
+        Deque<Long> q = ACCOUNT_FAILURES.get(account);
+        if (q == null) return 0L;
+        long now = System.currentTimeMillis();
+        synchronized (q) {
+            while (!q.isEmpty() && q.peekFirst() < now - ACCOUNT_WINDOW_MS) q.pollFirst();
+            return q.size() < ACCOUNT_FAILURES_MAX ? 0L : (Math.max(1000L, q.peekFirst() + ACCOUNT_WINDOW_MS - now) + 999L) / 1000L;
+        }
+    }
+
+    private static void countLoginFailure(String account) {
+        long now = System.currentTimeMillis();
+        if (ACCOUNT_FAILURES.size() > 10_000) {
+            ACCOUNT_FAILURES.values().removeIf(q -> {
+                synchronized (q) {
+                    return q.isEmpty() || q.peekLast() < now - ACCOUNT_WINDOW_MS;
+                }
+            });
+            if (ACCOUNT_FAILURES.size() > 100_000) ACCOUNT_FAILURES.clear();
+        }
+        Deque<Long> q = ACCOUNT_FAILURES.computeIfAbsent(account, k -> new ArrayDeque<Long>());
+        synchronized (q) {
+            q.addLast(now);
+            while (q.size() > ACCOUNT_FAILURES_MAX) q.pollFirst();
         }
     }
 

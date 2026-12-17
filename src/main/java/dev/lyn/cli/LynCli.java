@@ -74,7 +74,7 @@ public final class LynCli {
         Files.createDirectories(dir.resolve("ui/api"));
         Files.createDirectories(dir.resolve("public"));
 
-        Java8.writeString(dir.resolve("lyn.json"), String.join("\n",
+        writeNew(out, dir.resolve("lyn.json"), String.join("\n",
             "{",
             "  \"title\": " + LynJson.quote(appName) + ",",
             "  \"ui\": \"ui\",",
@@ -87,14 +87,14 @@ public final class LynCli {
             ""
         ));
 
-        Java8.writeString(dir.resolve("public/style.css"), String.join("\n",
+        writeNew(out, dir.resolve("public/style.css"), String.join("\n",
             "body { font-family: system-ui, sans-serif; max-width: 720px; margin: 48px auto; padding: 0 20px; color: #0f172a; background: #f8fafc; }",
             "button { padding: 8px 16px; border-radius: 8px; border: 1px solid #cbd5e1; background: #ea580c; color: #fff; font-weight: 600; cursor: pointer; }",
             ".card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; }",
             ""
         ));
 
-        Java8.writeString(dir.resolve("ui/pages/layout.lynj"), String.join("\n",
+        writeNew(out, dir.resolve("ui/pages/layout.lynj"), String.join("\n",
             "public LynNode Layout(Map<String, Object> props) {",
             "    Object children = props.get(\"children\");",
             "    return (",
@@ -113,7 +113,7 @@ public final class LynCli {
             ""
         ));
 
-        Java8.writeString(dir.resolve("ui/pages/index.lynj"), String.join("\n",
+        writeNew(out, dir.resolve("ui/pages/index.lynj"), String.join("\n",
             "public Map<String, Object> greet(String name) {",
             "    return mapOf(\"message\", \"Hello from Java, \" + name + \"!\");",
             "}",
@@ -141,6 +141,15 @@ public final class LynCli {
         out.println("Created Lyn Java app in " + dir);
         out.println("Run: lynj serve " + args[0]);
         return 0;
+    }
+
+    /** A scaffolded file, unless the directory already has one: "lynj new ." in an existing app must not replace it. */
+    private static void writeNew(PrintStream out, Path file, String content) throws IOException {
+        if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            out.println("Kept existing " + file);
+            return;
+        }
+        Java8.writeString(file, content);
     }
 
     private static int cmdServe(String[] args, PrintStream out, PrintStream err) throws Exception {
