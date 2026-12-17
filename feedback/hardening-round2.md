@@ -2,15 +2,18 @@
 
 Date: 2026-12-17 · Branch: `hardening-round-2` (from `main` at `a6e0c69`) · Follows [`hardening-baseline.md`](hardening-baseline.md).
 
-Every finding was reproduced against the code before this branch, then fixed. Tests are in `src/test/java/dev/lyn/HardeningRound2Test.java` (group "Hardening round 2"); the "Test" column names the case. Each case fails on the old code, except where the table says otherwise. Three more cases record what was already sound: `underscoreHeadersAreOtherHeaders` (`X_Forwarded_For` doesn't stand in for `X-Forwarded-For`), `consoleAppliesFunctionGuards` (the Admin Console applies a function's own guards) and `pathsThatLookAlike` (`/admin%0A` and `/admin%20` aren't `/admin`). Run the class with `--all` to see every failing case, not only the first.
+Every finding was reproduced against the code before this branch, then fixed. Tests are in `src/test/java/dev/lyn/HardeningRound2Test.java` (group "Hardening round 2"); the "Test" column names the case. Each case fails on the old code, except where the table says otherwise. Four more cases record what was already sound: `underscoreHeadersAreOtherHeaders` (`X_Forwarded_For` doesn't stand in for `X-Forwarded-For`), `consoleAppliesFunctionGuards` (the Admin Console applies a function's own guards and `setAuthChecker`), `startupLoginIsNotEveryones` (a `login()` at startup doesn't sign visitors in) and `pathsThatLookAlike` (`/admin%0A` and `/admin%20` aren't `/admin`). Run the class with `--all` to see every failing case, not only the first.
 
-**Suite:** `bin/test`, 33 groups, 1,782 assertions, passing on JDK 17 and JDK 27 (main sources compiled with `--release 8`). Before: 32 groups, 1,325 assertions.
+**Suite:** `bin/test`, 33 groups, 1,882 assertions, passing on JDK 17 and JDK 27 (main sources compiled with `--release 8`). Before: 32 groups, 1,325 assertions.
 
 ## Findings
 
 | Item | Finding | Fix | Test |
 |---|---|---|---|
 | H-13 Layout guards | `@Auth` on a layout was ignored without a word, so the pages inside it were public. So was `@Auth` on a component used as a tag. | The layouts around a page are checked like the page itself; a guarded component is left out for others. | `layoutAndChildGuards` |
+| H-13 Guards that never ran | `@Admin(ability = ...)` held only in the console, while the function's `@Route` and RPC were public. Guards on `not_found.lynj` were ignored. With two overloads of the same length, the guard of one and the body of the other could be combined. When two layouts had the same name, only one was used, with or without the guard. | The ability holds everywhere, `not_found` is checked. Guards that can't run are compile errors (private functions, `@RateLimit` inside a page, `@Admin` on a component, same names with different guards). | `guardsRunOnEveryTarget` (every guard on 13 kinds of target), `guardsThatCannotRun` |
+| H-13 Guard arguments | Arguments the compiler couldn't read were skipped or misread: `@Auth("admin")` followed by `@Auth` asked for any signed-in user, `@Admin(abilty = "x")` had no ability, and a constant was taken for its own name. | Compile errors. | `guardArgumentsAreRead` |
+| H-45 Grants | `Permissions.grant` held for the whole process: granted to one visitor in middleware, it granted everyone. | It holds for the request, or outside one for the thread. | `grantsEndWithTheRequest` |
 | H-13 Loose guards | `@Auth("admin");` or a guard above a field was dropped, and the function below it was public. `@RateLimit(1, 60)` and `@RateLimit(limit = 1)` meant 60 calls a minute. | Compile errors. Misspelled annotations already were. | `guardsThatWouldBeIgnored` |
 | H-53 Sign-in leak | `LynAuth.login(user)` in a request stayed on the pooled thread. The next visitor served by it was signed in as that user. | `LynApp.handle` restores the thread's login, page and z-index state after every request (`LynAuth.beginRequest`). | `loginEndsWithTheRequest` |
 | H-45 Who gets in | With a users table and no ability configured, any account's password opened the Admin Console. | The account needs an admin role, `admin.access` or `*` (`AdminPanel.isConsoleAccount`). | `adminConsoleNeedsAnAdminAccount` |
@@ -64,28 +67,31 @@ Every finding was reproduced against the code before this branch, then fixed. Te
 9. Rate limits count positional and named RPC arguments together, and an IPv6 /64 as one client.
 10. These are refused with 400: forms with over 10,000 fields, multipart boundaries over 70 characters, and numbers of over 1,000 characters or with an exponent beyond ±1,000. Emails over 254 characters don't validate.
 11. `DevServer` uses up to 200 threads (`-Dlyn.http.threads`) and ends a response that takes over 600 s (`-Dsun.net.httpserver.maxRspTime`). Ambiguous `Content-Length` and `Transfer-Encoding` headers get 400.
+12. `Permissions.grant` holds for the current request, or outside one for the current thread. A grant made at startup no longer reaches visitors: use `Permissions.resolveUsing`.
 
 **Components**
 
-12. `<script>{expr}</script>` is a compile error unless the expression is a string literal or `rawHtml(...)`. Use `html={...}` or a `data-` attribute.
-13. `@Auth`, `@Permission` and `@RateLimit` on a layout now apply to all pages inside it, and `@Auth` on a component used as a tag hides it from others. Check that your login page isn't inside a guarded layout.
-14. A guard that isn't directly above a method is a compile error, as is `@RateLimit` with anything but `max` and `per`. Look at each function this reports: until now it wasn't protected.
-15. A style value ends at the first `;` outside quotes and brackets. A value with an unclosed quote, bracket or comment is dropped.
+13. `<script>{expr}</script>` is a compile error unless the expression is a string literal or `rawHtml(...)`. Use `html={...}` or a `data-` attribute.
+14. `@Auth`, `@Permission` and `@RateLimit` on a layout now apply to all pages inside it, and `@Auth` on a component used as a tag hides it from others. Check that your login page isn't inside a guarded layout.
+15. A guard that isn't directly above a method is a compile error, as are arguments that can't be read: constants and expressions, unknown option names (`@Admin` included), extra arguments, a second `@Auth` or `@RateLimit`, and `@RateLimit` with anything but `max` and `per`. The same goes for guards that can't run: on private functions, `@RateLimit` on a component inside a page, `@Admin` on a component, and two components or same-length overloads of one name with different guards. Look at each one this reports: until now it wasn't protected.
+16. `@Admin(ability = ...)` is now required at the function's `@Route` and over RPC as well, and guards on `not_found.lynj` run.
+17. A style value ends at the first `;` outside quotes and brackets. A value with an unclosed quote, bracket or comment is dropped.
 
 **Cache, queue, database, services**
 
-16. With `FileStore` or `RedisStore`, rate limits, admin sign-in limits and used service signatures are kept there, so they hold across nodes. A signed service call is refused while that store can't be reached. A custom store takes part when `shared()` returns true.
-17. `FileStore` sets the modification time of its files to their expiry, and deletes expired ones.
-18. Workers sharing a queue directory run each job once and see new jobs without a restart. 1,000 finished jobs stay in memory.
-19. In production, `progress()` and the `job:<id>` channel say "The job failed" instead of the exception text.
-20. On JDBC, statements from other threads wait while a `transaction(...)` runs, and throw after 30 s. Code that waits inside a transaction for another thread's write on the same connection now fails.
-21. Service answers over 10 MB fail, and other outbound answers over 256 MB (`-Dlyn.http.maxResponseBytes`).
-22. `LynAuth.revokeUserTokens` needs `revokeUpTo` and `revokedUpTo` in a custom `RevocationStore`.
-23. With a database, permission changes made by another node take effect within 5 seconds.
-24. Control characters in log lines are escaped, and continuation lines are indented.
+18. With `FileStore` or `RedisStore`, rate limits, admin sign-in limits and used service signatures are kept there, so they hold across nodes. A signed service call is refused while that store can't be reached. A custom store takes part when `shared()` returns true.
+19. `FileStore` sets the modification time of its files to their expiry, and deletes expired ones.
+20. Workers sharing a queue directory run each job once and see new jobs without a restart. 1,000 finished jobs stay in memory.
+21. In production, `progress()` and the `job:<id>` channel say "The job failed" instead of the exception text.
+22. On JDBC, statements from other threads wait while a `transaction(...)` runs, and throw after 30 s. Code that waits inside a transaction for another thread's write on the same connection now fails.
+23. Service answers over 10 MB fail, and other outbound answers over 256 MB (`-Dlyn.http.maxResponseBytes`).
+24. `LynAuth.revokeUserTokens` needs `revokeUpTo` and `revokedUpTo` in a custom `RevocationStore`.
+25. With a database, permission changes made by another node take effect within 5 seconds.
+26. Control characters in log lines are escaped, and continuation lines are indented.
 
 ## Left open
 
+- **Functions of one name in two files** still share one RPC name, and the last file wins, guards included. A page that calls its own guarded `save()` can reach another file's. The guarded body isn't exposed by this. Making it an error would stop apps that repeat small public helpers.
 - **Reactive markup that calls a server function** (`<p>{price(n)}</p>` with `n` from `state`) compiles to `await` outside an `async` function, so the page's script doesn't load. Found while checking guards; not a security problem (the browser calls the guarded RPC, the body isn't sent), and not fixed here.
 - **A trailing slash** is ignored when matching pages and endpoints, so middleware that compares `req.path` with `/admin` doesn't see `/admin/`. Documented; use `@Auth`.
 - **`<style>{value}</style>`** still compiles. Don't put visitors' text there.

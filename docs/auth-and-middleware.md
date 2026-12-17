@@ -110,9 +110,11 @@ public Map<String, Object> deleteWorkspace(String id) {
 public LynNode AdminPage() { return (<h1>Admin</h1>); }
 ```
 
-On a `layout.lynj` component, `@Auth`, `@Permission` and `@RateLimit` cover every page inside that layout. A component with `@Auth` that another component uses as a tag is left out of the page for visitors who don't pass, like one with `@Permission`.
+On a `layout.lynj` component, `@Auth`, `@Permission` and `@RateLimit` cover every page inside that layout. They work on the `not_found.lynj` page too. A component with `@Auth` that another component uses as a tag is left out of the page for visitors who don't pass, like one with `@Permission`.
 
-Put guards directly above the method. A guard that ends up on nothing (followed by a `;`, a field or a class) is a compile error, and so is `@RateLimit` with anything but `max = N` and `per = SECONDS`. Guards apply to requests: a server function that your own server code calls, for example while rendering a page, runs without them.
+Put guards directly above the method. A guard that could never run is a compile error: one followed by a `;`, a field or a class, one on a `private` function, `@RateLimit` on a component that is neither a page nor a layout, `@Admin` on a component, or two components or overloads of one name with different guards. So are arguments the compiler can't read: `@Auth` takes nothing or one text in quotes, `@Permission` one key plus its named options, and `@RateLimit` `max = N` and `per = SECONDS`. Constants and expressions aren't evaluated. Guards check calls from outside (a page request, an endpoint, an RPC, the Admin Console). A guarded function that your own server code calls, for example a page while it renders, still runs, so guard the page as well.
+
+`Permissions.grant(...)` replaces the current user's permissions until the request ends. For rules that apply to everyone, use `Permissions.resolveUsing(...)` at startup.
 
 Prefer guards to comparing `req.path` in middleware. If you do compare paths, remember that `/admin/` is the same page as `/admin`.
 

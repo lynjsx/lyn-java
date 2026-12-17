@@ -28,7 +28,7 @@ Lyn Java 0.1.0 serving /path/to/app (Java 17.0.19)
   Health:        http://127.0.0.1:8084/_lyn/health
 ```
 
-Annotate any `.lynj` endpoint or server method with `@Admin`:
+Annotate any `.lynj` endpoint or server method with `@Admin`. It lists the function in the console, but doesn't protect its own address: anyone can open a `@Route` such as `/api/admin/stats` below. Add `@Auth("admin")` or `@Permission(...)`, or set `ability`, for data that isn't public:
 
 ```java
 // ui/api/admin.lynj
@@ -111,7 +111,7 @@ Hide any convention-matched method from `/_lyn/admin` with `@Admin(hidden = true
     icon = "users",                   // Built-in SVG icon key (e.g. dashboard, users, tasks, settings, shield, key)
     order = 2,                        // Sort order inside the group tab (default 100)
     groupOrder = -1,                  // Optional fallback order for the group tab when AdminGroups.group() is not set
-    ability = "team.manage",          // Optional per-item ability/permission filter
+    ability = "team.manage",          // Optional ability needed in the console, at the @Route and over RPC
     columns = {"id", "name", "role"}, // Preferred table column order OR CSV template headers for Admin.IMPORT
     confirm = "Confirm action?",      // Inline confirmation prompt before executing
     danger = false,                   // Red danger accent & button
