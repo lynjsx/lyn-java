@@ -8,7 +8,8 @@ import java.util.regex.*;
 
 public final class LynRequest {
     public final String method;
-    public final String path;
+    /** Without the slash at the end: LynApp drops it, since /admin/ is the page /admin (middleware compares this). */
+    public String path;
     public final String queryString;
     public final Map<String, String> headers = new LinkedHashMap<>();
     public final byte[] rawBytes;

@@ -139,6 +139,10 @@ public final class LynApp {
     public LynResponse handle(LynRequest req) {
         // Server threads are pooled: LynAuth.login(), Page and z-index state belong to this request and must not be
         // there for the next visitor the thread serves. What the embedding app had set before comes back afterwards.
+        if (req.path.length() > 1 && req.path.endsWith("/") && !req.path.endsWith("//")
+            && !req.path.equals(config.rpcPath) && !req.path.equals(config.livePath)) {
+            req.path = req.path.substring(0, req.path.length() - 1);
+        }
         Runnable restoreUser = LynAuth.beginRequest(), restoreGrants = Permissions.beginRequest();
         Page.State prevPage = Page.enter(req.path, null);
         ZIndex.reset();
@@ -815,7 +819,9 @@ public final class LynApp {
 
     private LynResponse serveStatic(String path) {
         if (!Files.isDirectory(config.publicDir) || path.contains("..") || path.indexOf('\0') >= 0 || path.contains("\\")) return null;
-        String rel = path.replaceAll("^/+", "");
+        // //private/a.txt must not be another name for /private/a.txt, which a middleware may guard
+        if (path.contains("//")) return null;
+        String rel = path.startsWith("/") ? path.substring(1) : path;
         if (rel.isEmpty()) return null;
         // No dotfiles (.env, .git, .htpasswd…) except the /.well-known/ convention
         for (String seg : rel.split("/")) {
