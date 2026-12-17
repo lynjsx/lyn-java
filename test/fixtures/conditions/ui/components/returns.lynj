@@ -1,0 +1,71 @@
+// Returns an if chooses: the browser switches between them, and each one has working handlers
+public LynNode RetEarly() {
+    boolean open = state(false);
+    if (open) return (<p data-go="" onClick={() -> { open = false; }}>open</p>);
+    return (<button data-go="" onClick={() -> { open = true; }}>closed</button>);
+}
+
+public LynNode RetBoth() {
+    int n = state(0);
+    if (n > 0) {
+        if (n > 1) {
+            return (<p data-go="" onClick={() -> { n = 0; }}>two</p>);
+        }
+        return (<><i>one</i><p data-go="" onClick={() -> { n++; }}>more</p></>);
+    } else {
+        return (<button data-go="" onClick={() -> { n++; }}>zero</button>);
+    }
+}
+
+public LynNode RetNull() {
+    int n = state(0);
+    if (n > 1) {
+        return null;
+    }
+    String line = "n is " + n;
+    return (<p data-go="" onClick={() -> { n++; }}>{line}</p>);
+}
+
+public LynNode RetTernary() {
+    boolean open = state(false);
+    LynNode a = (<p data-go="" onClick={() -> { open = false; }}>open</p>);
+    return open ? a : (<button data-go="" onClick={() -> { open = true; }}>closed</button>);
+}
+
+// Only a prop decides: the server picks, and the component is alive whichever it is
+public LynNode RetProp(boolean admin) {
+    int n = state(0);
+    if (admin) {
+        return (<p data-go="" onClick={() -> { n += 10; }}>admin {n}</p>);
+    } else {
+        return (<button data-go="" onClick={() -> { n++; }}>guest {n}</button>);
+    }
+}
+
+public LynNode RetPropTernary(boolean admin) {
+    int n = state(0);
+    return admin ? (<p data-go="" onClick={() -> { n += 10; }}>admin {n}</p>) : (<button data-go="" onClick={() -> { n++; }}>guest {n}</button>);
+}
+
+// A return in a switch or loop that state doesn't decide
+public LynNode RetSwitch(int count) {
+    int n = state(0);
+    switch (count) {
+        case 1:
+            return (<p data-go="" onClick={() -> { n++; }}>one {n}</p>);
+        case 2:
+            for (int i = 0; i < 5; i++) {
+                if (i == count) return (<p data-go="" onClick={() -> { n += 2; }}>at {i}: {n}</p>);
+            }
+        default:
+            return (<p data-go="" onClick={() -> { n += 3; }}>other {n}</p>);
+    }
+}
+
+// No state, no handler: no JavaScript
+public LynNode RetStatic(boolean admin) {
+    String who;
+    if (admin) who = "admin"; else who = "guest";
+    if (who.equals("admin")) return (<b>hello {who}</b>);
+    return (<i>hello {who}</i>);
+}

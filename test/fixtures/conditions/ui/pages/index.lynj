@@ -1,0 +1,5 @@
+// Renders the component named ?c=... for an admin (?admin=1) or a guest: see ConditionsTest
+public LynNode Index() {
+    boolean admin = "1".equals(Page.query("admin"));
+    return (<main id="box">{renderComponent(str(Page.query("c")), mapOf("admin", admin, "count", 2))}</main>);
+}

@@ -103,6 +103,9 @@ public final class LynJavaTestSuite {
         test("Runtime shared with Lyn PHP: call()'s errorData and code, server text kept for numbers (whole double, long past 2^53) and lyn.keepServerText, component update isolation, component scripts isolated after navigation and hot reload, no <script>/<base> from data, SPA navigation with each page's island state and the modules it needs (Node E2E)", () -> {
             assertions += RuntimeSyncTest.runAll();
         });
+        test("Conditions: locals, returns and Page.title() an if chooses follow the state (Node E2E), the server decides conditions that read no state and sends nothing only the other branch reads, compile errors at their line for what the browser can't follow", () -> {
+            assertions += ConditionsTest.runAll();
+        });
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }

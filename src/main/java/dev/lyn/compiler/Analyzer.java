@@ -113,14 +113,6 @@ public final class Analyzer {
         public boolean isCallback() { return isCallback; }
     }
 
-    public static final class DerivedVar {
-        private final String name;
-        private final String exprCode;
-        public DerivedVar(String name, String exprCode) { this.name = name; this.exprCode = exprCode; }
-        public String name() { return name; }
-        public String exprCode() { return exprCode; }
-    }
-
     public static final class PageBinding {
         private final String kind;
         private final String exprCode;
@@ -130,8 +122,8 @@ public final class Analyzer {
     }
 
     public static final class CompDef {
-        /** Source line of each entry in {@link #stmts} (same order). */
-        public List<Integer> stmtLines = new ArrayList<>();
+        /** Source line of the body's opening brace: body line k (0-based) is source line bodyLine + k (0: not known). */
+        public int bodyLine;
         public final String name;
         public final List<Param> params;
         public final String body;
@@ -145,8 +137,6 @@ public final class Analyzer {
         public final List<ContextVar> contextVars = new ArrayList<>();
         public final List<LiveVar> liveVars = new ArrayList<>();
         public final List<CallSpec> callSpecs = new ArrayList<>();
-        public final List<DerivedVar> derivedVars = new ArrayList<>();
-        public final List<PageBinding> pageBindings = new ArrayList<>();
         public boolean usesPagePath;
         public boolean usesNav;
         public boolean isInteractive;
@@ -249,7 +239,6 @@ public final class Analyzer {
     private static final Pattern PRIVATE_HEAD = Pattern.compile("\\A(?:private|protected)\\b");
     private static final Pattern JSX_REF = Pattern.compile("__lyn_jsx__\\((\\d+)\\)");
     private static final Pattern CALL_RE = Pattern.compile("\\b([a-z_][A-Za-z0-9_]*)\\s*\\(");
-    private static final Pattern IDENT_RE = Pattern.compile("\\b([A-Za-z_][A-Za-z0-9_]*)\\b");
 
     private final String raw;
     private final String file;
@@ -359,7 +348,7 @@ public final class Analyzer {
                                 + "To protect a page, use @Auth or @Permission", file, line, 1);
                         }
                         CompDef cd = analyzeComponent(name, params, body, line, pendingRoute, pendingAuth, pendingRate, pendingPerms, jsx);
-                        cd.stmtLines = statementLines(body, bodyLine);
+                        cd.bodyLine = bodyLine;
                         components.add(cd);
                     } else {
                         FnDef fd = new FnDef(retType, name, params, body, line, pendingRoute, pendingAuth, pendingRate,
@@ -406,25 +395,13 @@ public final class Analyzer {
                                      RouteAnn route, AuthAnn auth, RateLimitAnn rate, List<PermissionAnn> perms, List<JsxNode> jsx) {
         List<String> stmts = splitTopStatements(body);
         CompDef cd = new CompDef(name, params, body, stmts, line, route, auth, rate, perms);
-        Set<String> reactive = new HashSet<>();
 
         Pattern pVar = Pattern.compile("\\A(?:var|[A-Za-z_][A-Za-z0-9_.<>?,\\[\\]\\s]*?)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+)\\z", Pattern.DOTALL);
-        Pattern pPage = Pattern.compile("\\APage\\.(title|head|redirect)\\s*\\((.*)\\)\\z", Pattern.DOTALL);
 
         for (String rawStmt : stmts) {
             String s = rawStmt.trim();
             if (s.endsWith(";")) s = s.substring(0, s.length() - 1).trim();
             if (s.isEmpty() || s.startsWith("return ") || s.startsWith("return(")) continue;
-
-            Matcher pm = pPage.matcher(s);
-            if (pm.matches()) {
-                String kind = pm.group(1);
-                String expr = pm.group(2).trim();
-                if (readsAny(expr, reactive) || expr.contains("Page.path")) {
-                    cd.pageBindings.add(new PageBinding(kind, expr));
-                }
-                continue;
-            }
 
             Matcher vm = pVar.matcher(s);
             if (!vm.matches()) continue;
@@ -434,18 +411,15 @@ public final class Analyzer {
             if (Analyzer.isWholeCall(rhs, "state")) {
                 String inner = extractCallArgs(rhs);
                 cd.stateVars.add(new StateVar(vName, inner.isEmpty() ? "null" : inner));
-                reactive.add(vName);
             } else if (Analyzer.isWholeCall(rhs, "context")) {
                 List<String> args = splitArgs(extractCallArgs(rhs));
                 if (args.isEmpty()) throw new CompileError("context() requires a key", file, line, 1);
                 cd.contextVars.add(new ContextVar(vName, args.get(0), args.size() > 1 ? args.get(1) : "null"));
-                reactive.add(vName);
             } else if (Analyzer.isWholeCall(rhs, "live")) {
                 List<String> args = splitArgs(extractCallArgs(rhs));
                 if (args.isEmpty()) throw new CompileError("live() requires at least 1 argument", file, line, 1);
                 if (args.size() >= 2) cd.liveVars.add(new LiveVar(vName, args.get(0), args.get(1)));
                 else cd.liveVars.add(new LiveVar(vName, null, args.get(0)));
-                reactive.add(vName);
             } else if (Analyzer.isWholeCall(rhs, "call")) {
                 List<String> args = splitArgs(extractCallArgs(rhs));
                 if (args.isEmpty()) throw new CompileError("call() requires a URL or callback", file, line, 1);
@@ -462,11 +436,6 @@ public final class Analyzer {
                 }
                 boolean isCb = target.contains("->");
                 cd.callSpecs.add(new CallSpec(vName, target, opts, isCb));
-                reactive.add(vName);
-            } else if (readsAny(rhs, reactive) || rhs.contains("Page.path")
-                || rhs.contains("isAllowed(") || rhs.contains("is_allowed(") || rhs.contains("Permissions.allowed(")) {
-                cd.derivedVars.add(new DerivedVar(vName, rhs));
-                reactive.add(vName);
             }
         }
 
@@ -474,7 +443,7 @@ public final class Analyzer {
         cd.usesNav = cd.usesPagePath || body.contains("navigate(");
         boolean hasEvents = bodyHasEvents(body, jsx);
         cd.isInteractive = !cd.stateVars.isEmpty() || !cd.contextVars.isEmpty() || !cd.liveVars.isEmpty()
-            || !cd.callSpecs.isEmpty() || !cd.pageBindings.isEmpty() || hasEvents || cd.usesPagePath;
+            || !cd.callSpecs.isEmpty() || hasEvents || cd.usesPagePath;
         return cd;
     }
 
@@ -874,15 +843,6 @@ public final class Analyzer {
         return out;
     }
 
-    public static boolean readsAny(String expr, Set<String> names) {
-        if (names.isEmpty() || expr == null) return false;
-        Matcher m = IDENT_RE.matcher(expr);
-        while (m.find()) {
-            if (names.contains(m.group(1))) return true;
-        }
-        return false;
-    }
-
     /**
      * Whether code is one call of fn and nothing else: `state(5)`, also over several lines (`state(\n 5)`) or with a
      * line separator in a string, never `state(1) + other(2)`.
@@ -977,30 +937,7 @@ public final class Analyzer {
 
     public static List<String> splitTopStatements(String body) {
         List<String> out = new ArrayList<>();
-        int pos = 0, len = body.length();
-        while (pos < len) {
-            pos = skipWsAndComments(body, pos);
-            if (pos >= len) break;
-            int[] end = new int[1];
-            String stmt = readStatement(body, pos, end).trim();
-            if (!stmt.isEmpty()) out.add(stmt);
-            pos = end[0] > pos ? end[0] : pos + 1;
-        }
-        return out;
-    }
-
-    /** The source line where each statement of {@link #splitTopStatements} starts (body begins on bodyLine). */
-    static List<Integer> statementLines(String body, int bodyLine) {
-        List<Integer> out = new ArrayList<>();
-        int pos = 0, len = body.length();
-        while (pos < len) {
-            pos = skipWsAndComments(body, pos);
-            if (pos >= len) break;
-            int[] end = new int[1];
-            String stmt = readStatement(body, pos, end).trim();
-            if (!stmt.isEmpty()) out.add(bodyLine + lineAt(body, pos) - 1);
-            pos = end[0] > pos ? end[0] : pos + 1;
-        }
+        for (Flow.Stmt s : new Flow.Parser(Flow.blankComments(body)).list(0, body.length(), null)) out.add(body.substring(s.from, s.to).trim());
         return out;
     }
 

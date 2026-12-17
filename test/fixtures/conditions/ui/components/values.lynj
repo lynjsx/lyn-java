@@ -1,0 +1,137 @@
+// Locals whose value an if chooses: the browser recomputes them when the state changes
+public LynNode ValElseIf() {
+    int n = state(0);
+    final String label;
+    if (n == 0) label = "zero";
+    else if (n == 1) label = "one";
+    else label = "many";
+    return (<p data-go="" onClick={() -> { n++; }}>{label}</p>);
+}
+
+public LynNode ValDefault() {
+    int n = state(0);
+    var label = "none";
+    String extra = null, tail = "!";
+    if (n > 0) { label = "some"; extra = "x" + n; }
+    if (n > 1) tail = extra + "?";
+    return (<p data-go="" class={label} title={tail} onClick={() -> { n++; }}>{label}{extra}{tail}</p>);
+}
+
+// Each reader sees the value the local has there
+public LynNode ValTwice() {
+    int n = state(0);
+    String v = "a" + n;
+    String first = v;
+    v = "b" + n;
+    if (n > 0) v += "+";
+    String second = v;
+    v = v + "|" + first;
+    int k = 10;
+    k++;
+    if (n > 0) k += n;
+    return (<p data-go="" onClick={() -> { n++; }}>{first} {second} {v} {k}</p>);
+}
+
+public LynNode ValMarkup() {
+    int n = state(0);
+    LynNode mark = null;
+    if (n == 1) {
+        mark = (<b class="one" onClick={() -> { n = 5; }}>one</b>);
+    } else if (n > 1) {
+        mark = (<i>{n} times</i>);
+    }
+    return (<div><button data-go="" onClick={() -> { n++; }}>go</button><span>{mark}</span></div>);
+}
+
+// A handler reads the value the local has now
+public LynNode ValHandler() {
+    int n = state(0);
+    String said = state("-");
+    String word;
+    if (n % 2 == 0) { word = "even"; } else { word = "odd"; }
+    return (<p data-go="" onClick={() -> { said = word; n++; }}>{said}</p>);
+}
+
+// What only the server computed (a loop, a switch, a server function) goes with the page
+public LynNode ValServer(int count) {
+    int n = state(0);
+    int total = 0;
+    for (int i = 1; i <= count; i++) total += i;
+    String size;
+    switch (count) {
+        case 1: size = "one"; break;
+        default: size = "more";
+    }
+    int more = plus(count);
+    String label = "-";
+    if (n > 0) label = size + total + more;
+    return (<p data-go="" onClick={() -> { n++; }}>{label}</p>);
+}
+
+public int plus(int x) { return x + 100; }
+
+public LynNode ValTernary(int count) {
+    int n = state(0);
+    String label = count > 1 ? "big" + n : "small" + n;
+    boolean odd = n % 2 == 1;
+    if (odd && n < 5) label = label + "!";
+    return (<p data-go="" onClick={() -> { n++; }}>{label}</p>);
+}
+
+// A local read in a lambda of the markup, after it was assigned more than once
+public LynNode ValLambda() {
+    int n = state(0);
+    String unit = "kg";
+    if (n > 0) unit = "lb";
+    return (<p data-go="" onClick={() -> { n++; }}>{map(listOf(1, 2), x -> (<b>{x}{unit}</b>))}</p>);
+}
+
+public LynNode ValTitle() {
+    int n = state(0);
+    if (n > 1) {
+        Page.title("many");
+    } else if (n > 0) {
+        Page.title("one");
+    } else {
+        Page.title("none");
+    }
+    return (<p data-go="" onClick={() -> { n++; }}>{n}</p>);
+}
+
+// A local without state() that handlers assign changes like state, also after an if gave it its first value
+public LynNode ValAssigned(int count) {
+    String a = "x", b = a + "y", seen = "";
+    String word = "few";
+    if (count > 5) word = "many";
+    return (<p data-go="" onClick={() -> { word = word + "!"; seen = b; }}>{word} {seen}</p>);
+}
+
+// Where a declared variable is bound by its condition (and a cast in the branch)
+public LynNode ValCast(Object count) {
+    int n = state(0);
+    String label = "?";
+    if (count instanceof Integer) {
+        int c = (Integer) count;
+        if (n > 0) { label = "n" + (n + c); } else label = "c" + c;
+    }
+    return (<p data-go="" onClick={() -> { n++; }}>{label}</p>);
+}
+
+public LynNode ValContext() {
+    String theme = context("theme", "light");
+    int n = state(0);
+    String look = "plain";
+    if (theme.equals("dark")) look = "night";
+    else if (n > 0) look = "day" + n;
+    if (n > 1) return (<b data-go="" onClick={() -> { theme = "dark"; n = 1; }}>{look}/{theme}</b>);
+    return (<p data-go="" onClick={() -> { n++; }}>{look}/{theme}</p>);
+}
+
+// (a || b) && c keeps its parentheses where the server decides c; a ?: keeps its place among other operators
+public LynNode ValParens(boolean admin) {
+    int n = state(0);
+    String label = "no";
+    if ((n == 0 || n > 1) && !admin) label = "yes";
+    String tail = "-" + (n > 0 && !admin ? "a" : "b");
+    return (<p data-go="" onClick={() -> { n++; }}>{label}{tail}</p>);
+}

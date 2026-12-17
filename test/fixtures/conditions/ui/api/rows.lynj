@@ -1,0 +1,2 @@
+@Route(value = "/api/rows", methods = {"GET"})
+public Map<String, Object> rows(String key) { return mapOf("ok", true); }

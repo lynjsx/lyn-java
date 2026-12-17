@@ -55,11 +55,13 @@ List<Map<String, Object>> visible = eq(filter, "all")
     : filter(tasks, t -> eq(get(t, "priority"), filter));
 ```
 
-Whenever `tasks` or `filter` changes in the browser, `visible` recomputes automatically.
+Whenever `tasks` or `filter` changes in the browser, `visible` recomputes automatically. A value that `if`s assign
+does too (see [Conditions: `if`](#conditions-if)).
 
-A local that references no state (`List<String> ids = loadIds();`, `String label = "Total";`) and that the island's
-markup or handlers use is computed once, on the server, and sent to the browser with the island's state. It doesn't
-change in the browser unless a handler assigns it. Its value must be data (text, numbers, booleans, lists, maps):
+A local that no state decides (`List<String> ids = loadIds();`, `String label = "Total";`, also one a loop or a
+`switch` on props fills) and that the markup or handlers of the rendered return use is computed once, on the server,
+and sent to the browser with the island's state. It doesn't change in the browser unless a handler assigns it. Its
+value must be data (text, numbers, booleans, lists, maps):
 
 ```java
 public LynNode Parity() {
@@ -72,6 +74,100 @@ public LynNode Parity() {
         </div>
     );
 }
+```
+
+## Conditions: `if`
+
+An `if` that reads state works the way it reads. Values assigned in its branches update in the browser, and so does
+the markup the component returns from them:
+
+```java
+public LynNode Inbox(String user) {
+    List<Map<String, Object>> messages = state(loadMessages(user));
+    Map<String, Object> open = state(null);
+
+    String label = "No messages";
+    if (size(messages) > 9) {
+        label = "Lots of messages";
+    } else if (size(messages) > 0) {
+        label = size(messages) + " messages";
+    }
+
+    if (open != null) {
+        return (<article><button onClick={() -> { open = null; }}>Back</button><p>{str(get(open, "body"))}</p></article>);
+    }
+    return (
+        <section>
+            <h2>{label}</h2>
+            <ul>{map(messages, m -> (<li key={get(m, "id")} onClick={() -> { open = m; }}>{str(get(m, "subject"))}</li>))}</ul>
+        </section>
+    );
+}
+```
+
+The browser turns the branches into `?:`: `label` is recomputed from them, and when `open` changes, it renders the
+markup of the return that now applies. Markup assigned in a branch (`LynNode panel = null; if (open) panel =
+(<div>...</div>);`) works too, and so do `else if`, branches without braces, `String label;` assigned in every branch,
+`return null;`, `return open ? a : b;` and `+=` or `++` outside a loop. A `return` the browser switches is rendered in
+a `<div style="display:contents">`, which adds no box to the layout.
+
+`Page.title()`, `Page.head()` and `Page.redirect()` follow the same paths: after `if (open != null) return ...;`, a title
+applies only while that return doesn't.
+
+### Branches for some visitors only
+
+The server decides a condition that reads no state. The browser gets the answer, and the page carries nothing that
+only the other branch reads:
+
+```java
+public LynNode Salaries(boolean isAdmin) {
+    boolean open = state(false);
+    if (!isAdmin) {
+        return (<p onClick={() -> { open = !open; }}>{open ? "Ask your manager for access." : "Not for you"}</p>);
+    }
+    List<Map<String, Object>> rows = loadSalaries();
+    if (open) {
+        return (<ul>{map(rows, r -> (<li key={get(r, "name")}>{str(get(r, "name"))}: {str(get(r, "salary"))}</li>))}</ul>);
+    }
+    return (<button onClick={() -> { open = true; }}>Show salaries</button>);
+}
+```
+
+A visitor who isn't an admin gets no `rows`. The same goes for values assigned in branches
+(`if (isAdmin) { label = secret; }`), for the part of a condition that reads no state (`if (open && isAdmin)`), and for
+such a condition kept in a local (`boolean show = isAdmin && open;`) or negated. A condition that reads no state can use
+anything Java can, as it never runs in the browser.
+
+Two things it doesn't cover:
+
+- The code of every branch, with the text written in it (and `static final` constants it reads), is in the page's
+  JavaScript. Data belongs in variables.
+- It is about `if`, and a `?:` that is assigned or returned. In a `?:` or `&&` inside markup or a handler, the browser
+  decides, so it gets every value they read.
+
+The server decides once, when it renders the page. A condition behind an `if` on state is decided then too, even when
+the page doesn't show that branch yet. In a component without state, that includes an `if` on `Page.path()`: write
+`{Page.path()...}` in the markup for what has to follow the path while a layout stays on the page.
+
+### What can't be followed
+
+A few things keep a value from being recomputed. When browser code needs it, each is a compile error at its line
+(`lynj check`, `lynj compile`, `lynj serve` and the editor):
+
+- A value that depends on state and is changed in a loop, a `switch` or a `try`, or by a method (`rows.add(...)`).
+  Compute it in one expression (`count`, `sum`, `filter`, `map`, `?:`) or with if/else.
+- A `return` inside a loop, a `switch` or a `try`, when the returned markup depends on state. Choose it with if/else.
+- A server function called in a branch of an `if` on state, or after a return that depends on state, when the browser
+  needs the result: it can't call it while it renders. Call it before that `if`. (After a return the server decides,
+  like `if (!isAdmin)` above, it is fine.)
+- State assigned in an `if` on state (the body runs once, so it couldn't change again later), a computed local that a
+  handler assigns, and `state()`, `context()`, `live()` or `call()` declared anywhere but at the top of the body.
+- `{children}`, a component or markup that a server function made, in a return that state chooses: only the server can
+  render those (see [below](#components-in-markup-the-browser-renders)).
+
+```
+ui/components/cart.lynj:6:1: `label` depends on state and is changed inside a loop (for), which the browser can't follow.
+Compute it in one expression (count(...), sum(...), filter(...), map(...), ?:) or assign it with = in if/else (in <Cart>)
 ```
 
 ## Children
@@ -114,7 +210,8 @@ public LynNode Card(String title, LynNode children) {
 ## Components in markup the browser renders
 
 Lyn Java renders components on the server only. A component inside markup the browser renders again when state
-changes (a condition, a `map(...)` or another `{...}` expression of a component with state) is a compile error at its
+changes (a condition, a `map(...)` or another `{...}` expression of a component with state, or a `return` that an `if`
+on state chooses) is a compile error at its
 line, for `lynj check`, `lynj compile` and `lynj serve`:
 
 ```java
