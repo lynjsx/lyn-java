@@ -62,6 +62,12 @@ public final class HardeningRound2Test {
         CASES.put("otherThreadsStayOutOfATransaction", HardeningRound2Test::otherThreadsStayOutOfATransaction);
         CASES.put("newAppKeepsExistingFiles", HardeningRound2Test::newAppKeepsExistingFiles);
         CASES.put("underscoreHeadersAreOtherHeaders", HardeningRound2Test::underscoreHeadersAreOtherHeaders);
+        CASES.put("guardsThatWouldBeIgnored", HardeningRound2Test::guardsThatWouldBeIgnored);
+        CASES.put("layoutAndChildGuards", HardeningRound2Test::layoutAndChildGuards);
+        CASES.put("consoleAppliesFunctionGuards", HardeningRound2Test::consoleAppliesFunctionGuards);
+        CASES.put("pathsThatLookAlike", HardeningRound2Test::pathsThatLookAlike);
+        CASES.put("longMultipartBoundary", HardeningRound2Test::longMultipartBoundary);
+        CASES.put("oneMailRecipient", HardeningRound2Test::oneMailRecipient);
         CASES.put("styleValuesStayInTheirProperty", HardeningRound2Test::styleValuesStayInTheirProperty);
         CASES.put("dataNeverBecomesScriptText", HardeningRound2Test::dataNeverBecomesScriptText);
         CASES.put("csvExportIsNeutralised", HardeningRound2Test::csvExportIsNeutralised);
@@ -963,6 +969,116 @@ public final class HardeningRound2Test {
             "ui/api/ip.lynj", "@Route(\"/ip\")\npublic Map<String, Object> ip(LynRequest req) { return mapOf(\"ip\", req.clientIp()); }"));
         String body = app.handle(req("GET", "/ip", "", headers("X-Forwarded-For", "198.51.100.7", "X_Forwarded_For", "1.2.3.4", "Host", "app.example"), null, "10.0.0.1")).body();
         ok(body.contains("198.51.100.7") && !body.contains("1.2.3.4"), "X_Forwarded_For doesn't stand in for X-Forwarded-For: " + body);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Guards (H-13, H-45), multipart (H-36), mail (H-38)
+
+    private static void guardsThatWouldBeIgnored() throws Exception {
+        String fn = "public String sec() { return \"s\"; }";
+        for (String src : new String[] {
+            "@Auth(\"admin\")\nprivate static final int N = 1;\n" + fn, "@Auth(\"admin\");\n" + fn, "@Permission(\"a.b\")\nprivate static int n = 1;\n" + fn,
+            "@RateLimit(max = 1);\n" + fn, "@Admin(group = \"Ops\");\n" + fn, fn + "\n@Auth(\"admin\")\n",
+            "@RateLimit(1, 60)\n" + fn, "@RateLimit(limit = 1)\n" + fn, "@auth(\"admin\")\n" + fn, "@Autth\n" + fn, "public @Auth String sec() { return \"s\"; }" }) {
+            boolean compiled = true;
+            try {
+                LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/fns.lynj", src));
+            } catch (RuntimeException expected) {
+                compiled = false;
+            }
+            ok(!compiled, "A guard that would protect nothing (or differently) is a compile error:\n" + src);
+        }
+        LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/fns.lynj", "@Auth(\"admin\")\n/** Doc. */\n@RateLimit(max = 5)\n// note\n" + fn));
+        eq(401, app.handle(req("POST", "/_lyn/rpc", "", rpcHeaders(), "{\"fn\":\"sec\",\"args\":[]}", "203.0.113.1")).status, "Comments in between are fine");
+    }
+
+    private static void layoutAndChildGuards() throws Exception {
+        String layout = "public LynNode AdminLayout(Object children) { return (<main>{children}</main>); }";
+        String page = "public LynNode Reports() { return (<p>CONFIDENTIAL</p>); }";
+        for (String guard : new String[] { "@Auth(\"admin\")\n", "@Permission(\"reports.view\")\n" }) {
+            Path dir = project("{\"dev\":false,\"studio\":false,\"login_path\":\"/login\"}", "ui/pages/index.lynj", HOME);
+            Files.createDirectories(dir.resolve("ui/pages/admin"));
+            Java8.writeString(dir.resolve("ui/pages/admin/layout.lynj"), guard + layout);
+            Java8.writeString(dir.resolve("ui/pages/admin/index.lynj"), page);
+            LynApp app = LynApp.fromDir(dir);
+            LynResponse guest = app.handle(req("GET", "/admin", "", headers(), null, "203.0.113.1"));
+            ok(!guest.body().contains("CONFIDENTIAL"), guard.trim() + " on a layout covers the pages inside it");
+            eq(302, guest.status, "Guests go to the login page");
+            LynRequest member = new LynRequest("GET", "/admin", "", headers(), null, "203.0.113.1", Java8.linkedMap("id", 1, "role", "member"));
+            eq(403, app.handle(member).status, "Others get 403");
+            LynRequest admin = new LynRequest("GET", "/admin", "", headers(), null, "203.0.113.1",
+                Java8.linkedMap("id", 2, "role", "admin", "permissions", Arrays.asList("admin", "reports.view")));
+            ok(app.handle(admin).body().contains("CONFIDENTIAL"), "Someone who passes sees the page");
+        }
+        LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj",
+            "@Auth\npublic LynNode Salary() { return (<b>CONFIDENTIAL</b>); }\npublic LynNode Home() { return (<div>hello<Salary /></div>); }"));
+        String html = app.handle(req("GET", "/", "", headers(), null, "203.0.113.1")).body();
+        ok(html.contains("hello") && !html.contains("CONFIDENTIAL"), "@Auth on a component used in a page leaves it out for guests");
+        html = app.handle(new LynRequest("GET", "/", "", headers(), null, "203.0.113.1", Java8.linkedMap("id", 1))).body();
+        ok(html.contains("CONFIDENTIAL"), "...and shows it to signed-in users");
+    }
+
+    /** Already sound: the Admin Console runs a function's own guards as well. */
+    private static void consoleAppliesFunctionGuards() throws Exception {
+        LynAuth.setSecret(SECRET32);
+        Permissions.createRole("Support", "support", "", Arrays.asList("admin.access"));
+        LynAuth.registerUsers(Arrays.asList(user(1, "sue", "support", "pw")));
+        LynApp app = LynApp.fromDir(project("{\"dev\":false,\"studio\":false}", "ui/pages/index.lynj", HOME, "ui/api/ops.lynj",
+            "@Admin(title = \"Refund\")\n@Permission(\"billing.refund\")\npublic String refundAll() { return \"refunded\"; }\n"
+            + "@Admin(title = \"Wipe\")\n@Auth(\"owner\")\npublic String wipe() { return \"wiped\"; }\n"
+            + "@Admin(title = \"Ping\")\n@RateLimit(max = 2)\npublic String ping() { return \"pong\"; }"));
+        app.admin(AdminPanel.config().ability("admin.access"));
+        String sue = cookieOf(admin(app, "POST", "login", null, "{\"email\":\"sue@acme.test\",\"password\":\"pw\"}", "203.0.113.1"));
+        String schema = admin(app, "GET", "schema", sue, null, "203.0.113.1").body();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"id\":\"([^\"]*ping[^\"]*)\"").matcher(schema);
+        ok(m.find() && !schema.contains("refundAll") && !schema.contains("wipe"), "The console lists only what Sue may run: " + schema);
+        Map<String, Integer> last = new LinkedHashMap<>();
+        for (String fn : new String[] { "refundAll", "wipe", "ping" }) for (int i = 0; i < 3; i++) {
+            last.put(fn, admin(app, "POST", "invoke", sue, "{\"id\":\"" + m.group(1).replace("ping", fn) + "\",\"args\":{}}", "203.0.113.1").status);
+        }
+        eq(Java8.<String, Integer>linkedMap("refundAll", 403, "wipe", 403, "ping", 429), last, "The console applies @Permission, @Auth and @RateLimit");
+    }
+
+    /** Already sound: only a trailing slash is ignored in paths. */
+    private static void pathsThatLookAlike() throws Exception {
+        LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/pages/admin.lynj", "public LynNode Adm() { return (<p>ADMIN</p>); }",
+            "ui/api/a.lynj", "@Route(\"/api/x\")\npublic String apiX() { return \"X\"; }"));
+        for (String tail : new String[] { "\n", " ", "\t", "\r", "\u0000", "//", ";a=b", "/." }) {
+            eq(404, app.handle(req("GET", "/admin" + tail, "", headers(), null, "203.0.113.1")).status, "'/admin' with a tail is another path");
+            eq(404, app.handle(req("GET", "/api/x" + tail, "", headers(), null, "203.0.113.1")).status, "...for endpoints too");
+        }
+        eq(200, app.handle(req("GET", "/admin/", "", headers(), null, "203.0.113.1")).status, "A trailing slash is the same page (documented)");
+    }
+
+    private static void longMultipartBoundary() throws Exception {
+        LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/up.lynj",
+            "@Route(value = \"/up\", methods = {\"POST\"})\npublic String up(String a) { return \"ok\"; }"));
+        char[] as = new char[100_000];
+        Arrays.fill(as, 'a');
+        byte[] body = new byte[8_000_000];
+        Arrays.fill(body, (byte) 'a');
+        int[] status = new int[1];
+        within(3000, "An 8 MB upload with a 100 KB boundary", () -> status[0] = app.handle(new LynRequest("POST", "/up", "",
+            headers("Content-Type", "multipart/form-data; boundary=b" + new String(as)), body, "203.0.113.1")).status);
+        eq(400, status[0], "It is refused");
+    }
+
+    private static void oneMailRecipient() throws Exception {
+        dev.lyn.mail.LynMail.ArrayDriver sent = new dev.lyn.mail.LynMail.ArrayDriver();
+        dev.lyn.mail.LynMail.use(sent);
+        try {
+            for (String to : new String[] { "me@x.test, other@y.test", "me@x.test;other@y.test", "other@y.test, Me <me@x.test>", "other@y.test; Me <me@x.test>",
+                    "\"a\" other@y.test, <me@x.test>", "me@x.test> SIZE=1 <x@y.test", "me@x.test NOTIFY=SUCCESS", "me@x.test\r\nRCPT TO:<o@y.test>" }) {
+                boolean refused = false;
+                try { dev.lyn.mail.LynMail.deliver(to, "Hi", null, "x"); } catch (IllegalArgumentException e) { refused = true; }
+                ok(refused, "One field is one recipient: " + to);
+            }
+            dev.lyn.mail.LynMail.deliver("\"Doe, Jane\" <jane@x.test>", "Hi", null, "x");
+            dev.lyn.mail.LynMail.deliver("Jane Doe <jane@x.test>", "Hi", null, "x");
+            eq(2, sent.sent().size(), "Display names still work, with a comma in quotes");
+        } finally {
+            dev.lyn.mail.LynMail.reset();
+        }
     }
 
     // ---------------------------------------------------------------------------------------------
