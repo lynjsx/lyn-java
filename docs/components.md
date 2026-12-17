@@ -111,6 +111,21 @@ public LynNode Card(String title, LynNode children) {
 - Rows placed directly in a `<table>` (`<table>{map(rows, r -> (<tr>...</tr>))}</table>`) are put in a `<tbody>`, as
   the browser's HTML parser would, so updates find them.
 
+## Components in markup the browser renders
+
+Lyn Java renders components on the server only. A component inside markup the browser renders again when state
+changes (a condition, a `map(...)` or another `{...}` expression of a component with state) is a compile error at its
+line, for `lynj check`, `lynj compile` and `lynj serve`:
+
+```java
+{open ? (<Badge label="new" />) : null}   // error: <Badge> is inside markup the browser renders
+```
+
+Write its markup inline (`{open ? (<b class="badge">new</b>) : null}`), or move the state the markup depends on into
+the component and put it outside any `{...}`: a component with state of its own is an island that updates itself.
+(A component without state, outside any `{...}`, is rendered once on the server: its props don't follow the state
+of the component around it.)
+
 ## Reactive HTTP & Uploads (`call()`)
 
 `call(url, opts)` returns a `LynCall` with these reactive members, and `.run(...)`:

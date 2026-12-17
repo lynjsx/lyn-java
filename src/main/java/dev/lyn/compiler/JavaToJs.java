@@ -1923,33 +1923,14 @@ public final class JavaToJs {
             return vnode;
         }
         if (node instanceof Component) {
+            // The browser renders this markup itself (a condition, a loop, ...), and Lyn Java doesn't compile components
+            // for the browser: a compile error at its line rather than JavaScript that can't run
             Component cp = (Component) node;
-            usedModules.add("components");
-            String permJs = null;
-            List<String> pairs = new ArrayList<>();
-            for (Attr a : cp.attrs()) {
-                if (a.name().equals("permission")) {
-                    if (a.kind().equals("string")) permJs = LynJson.quote(a.value());
-                    else if (a.kind().equals("expr")) permJs = emitExpr(a.value());
-                    continue;
-                }
-                String k = LynJson.quote(a.name());
-                String v = a.kind().equals("string") ? LynJson.quote(a.value())
-                    : a.kind().equals("bool") ? "true"
-                    : (a.name().matches("on[A-Z].*") ? emitHandler(a.value(), "e").code() : emitExpr(a.value()));
-                pairs.add(k + ": " + v);
-            }
-            if (!cp.children().isEmpty()) {
-                List<String> kids = new ArrayList<>();
-                for (JsxNode c : cp.children()) kids.add(emitJsxVnode(c));
-                pairs.add("\"children\": __pe.frag(" + String.join(", ", kids) + ")");
-            }
-            String vnode = "__pe.comp(" + LynJson.quote(cp.name()) + ", { " + String.join(", ", pairs) + " })";
-            if (permJs != null) {
-                usedJv.add("is_allowed");
-                return "(__pe.jv.is_allowed(" + permJs + ") ? " + vnode + " : null)";
-            }
-            return vnode;
+            throw new UnsupportedCode("<" + cp.name() + "> is inside markup the browser renders (a condition, a loop or "
+                + "another {...} expression of a component with state), and Lyn Java renders components on the server "
+                + "only. Write its markup inline here, or move the state this markup depends on into <" + cp.name()
+                + "> (a component with state is an island that updates itself) and put <" + cp.name() + "> outside the "
+                + "{...}. See docs/components.md, \"Components in markup the browser renders\".", "<" + cp.name());
         }
         return "null";
     }

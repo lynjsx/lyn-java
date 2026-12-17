@@ -6,8 +6,12 @@ import dev.lyn.runtime.LynCall;
 import dev.lyn.testing.LynAppTester;
 import dev.lyn.util.Java8;
 
+import java.io.File;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -34,6 +38,7 @@ public final class RuntimeSyncTest {
     public static int runAll() throws Exception {
         assertions = 0;
         callSlots();
+        componentInBrowserMarkupIsACompileError();
         fixtureOverHttp();
         fixtureInNode();
         return assertions;
@@ -48,6 +53,58 @@ public final class RuntimeSyncTest {
         LynCall c = new LynCall();
         eq(null, c.errorData, "errorData starts null");
         eq(0, c.code, "code starts 0");
+    }
+
+    /**
+     * A component in markup the browser renders (here a condition in an island) is a compile error at its line, for
+     * lynj check and for lynj serve: Lyn Java renders components on the server only, and never emits JavaScript that
+     * can't run (it emitted __pe.comp(...), which nothing defines).
+     */
+    private static void componentInBrowserMarkupIsACompileError() throws Exception {
+        Path dir = Files.createTempDirectory("lyn-rs-comp-");
+        try {
+            Files.createDirectories(dir.resolve("ui/pages"));
+            Java8.writeString(dir.resolve("ui/pages/index.lynj"), "// header line\n"
+                + "public LynNode Badge(String label) { return (<b>{label}</b>); }\n"
+                + "public LynNode Index() {\n"
+                + "    boolean show = state(true);\n"
+                + "    return (<main><button onClick={() -> { show = !show; }}>t</button>\n"
+                + "        {show ? (<Badge label=\"x\" />) : null}</main>);\n"
+                + "}\n");
+            LynProject proj = new LynProject(LynConfig.load(dir));
+            try {
+                LynProject.CheckResult res = proj.checkAll();
+                ok(!res.ok(), "lynj check refuses a component in markup the browser renders");
+                Map<String, Object> d = res.diagnostics().get(0);
+                String msg = String.valueOf(d.get("message"));
+                ok(msg.contains("<Badge>") && msg.contains("server only") && msg.contains("inline"), "the message says what to do: " + msg);
+                eq(6, ((Number) d.get("line")).intValue(), "reported at the component's line: " + msg);
+            } finally {
+                proj.close();
+            }
+            // lynj serve: the app doesn't start, with the same error at its line
+            String served;
+            try {
+                LynApp app = LynApp.fromDir(dir);
+                try {
+                    LynAppTester.Result r = new LynAppTester(app).get("/");
+                    served = r.status() + " " + r.body();
+                } finally {
+                    app.project().close();
+                }
+            } catch (LynErrors.CompileError e) {
+                served = e.getMessage();
+            }
+            ok(served.contains("index.lynj:6:") && served.contains("<Badge>"), "serve reports it at its line: " + served);
+        } finally {
+            deleteTree(dir.toFile());
+        }
+    }
+
+    private static void deleteTree(File f) {
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        f.delete();
     }
 
     private static void fixtureOverHttp() throws Exception {

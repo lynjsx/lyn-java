@@ -193,8 +193,8 @@ public final class CompilerCoverageTest {
             "        <div permission={permKey} html={rawStr} disabled />",
             "        <div html=\"<i>x</i>\" />",
             "        <ChildBox permission={permKey} flag onClick={() -> { n = n + 1; }}><span>{n}{theme}{feed}</span></ChildBox>",
-            "        {n > 0 ? <ChildBox val={n}><span>in-comp</span></ChildBox> : <><span onClick={() -> { n = 0; }}>frag-ev</span></>}",
-            "        {n == 0 ? <><span title={n}>frag-react</span></> : <ChildBox onClick={() -> { n = 2; }} />}",
+            "        {n > 0 ? <div title={n}><span>in-div</span></div> : <><span onClick={() -> { n = 0; }}>frag-ev</span></>}",
+            "        {n == 0 ? <><span title={n}>frag-react</span></> : <div onClick={() -> { n = 2; }} />}",
             "        <button onClick={() -> cb.run(\"a\")}>{cb.data}{cbSync.status}{Page.path}</button>",
             "    </>);",
             "}"
@@ -258,7 +258,7 @@ public final class CompilerCoverageTest {
             "        }}",
             "    >",
             "        <button onClick={e -> n = n + 1}>expr-lambda</button>",
-            "        {n > 0 ? <><span permission={permVar} disabled>hi</span><Widget permission={permVar} active title=\"t\" val={n} onClick={() -> n = 0}><b>k</b></Widget></> : <i>{n}</i>}",
+            "        {n > 0 ? <><span permission={permVar} disabled>hi</span><b>k</b></> : <i>{n}</i>}",
             "        {n == 1 ? <span>{1}</span> : null}",
             "    </div>);",
             "}"
@@ -277,7 +277,21 @@ public final class CompilerCoverageTest {
         ok(js.contains("__lyn.navigate(\"/go\", { replace: true, sameOrigin: true })"), "Page.redirect emitted (same-origin only)");
         ok(js.contains("__pe.jv.size(") && js.contains("__pe.jv.isEmpty(") && js.contains("__pe.jv.get(") && js.contains("__pe.jv.eq("), "collection/equals methods emitted");
         ok(js.contains("__pe.frag("), "Fragment vnode emitted");
-        ok(js.contains("__pe.comp(\"Widget\""), "Component vnode with children & attrs emitted");
+        // A component in markup the browser renders is a compile error at its line: Lyn Java renders components on the
+        // server only, and never emits JavaScript that can't run
+        try {
+            FileCompiler.compileSource(String.join("\n",
+                "public LynNode Widget(String title) { return (<b>{title}</b>); }",
+                "public LynNode InCondition() {",
+                "    int n = state(0);",
+                "    return (<div><button onClick={() -> { n = n + 1; }}>+</button>",
+                "        {n > 0 ? <Widget title=\"t\" /> : null}</div>);",
+                "}"), "InCondition.lynj", "T_InCondition");
+            ok(false, "a component in markup the browser renders compiles");
+        } catch (CompileError e) {
+            ok(e.getMessage().contains("<Widget>") && e.getMessage().contains("server only"), "the error names the component: " + e.getMessage());
+            ok(e.line == 5 && e.getMessage().startsWith("InCondition.lynj:5:"), "at its line: " + e.getMessage());
+        }
         // A function this file doesn't define is another file's server function (compiled alone, the file can't tell)
         ok(js.contains("await __lyn.callServer(\"customFn\", ["), "custom function call emitted as a server call");
 

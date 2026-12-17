@@ -228,7 +228,6 @@ public final class PermissionsRbacTest {
             "            <div class=\"del-box\" permission=\"tasks.delete\">Delete Zone</div>",
             "            <BillingWidget permission=\"billing.view\" />",
             "            {clicks >= 0 ? (<div class=\"dyn-del\" permission=\"tasks.delete\">DynDelete</div>) : null}",
-            "            {clicks >= 0 ? (<BillingWidget permission=\"billing.view\" />) : null}",
             "            <ReportsBox />",
             "            {canEdit ? (<button onClick={() -> { clicks = clicks + 1; }}>Edit Task</button>) : (<span class=\"ro\">Read Only</span>)}",
             "            {is_allowed(\"audit.view\") ? (<span class=\"aud\">AuditOK</span>) : (<span class=\"no-aud\">NoAudit</span>)}",
@@ -254,7 +253,8 @@ public final class PermissionsRbacTest {
         CompiledFile cf = FileCompiler.compileFile(tmp.resolve("ui/pages/index.lynj"), null);
         String dashJs = cf.jsComponents().get("Dashboard");
         ok(dashJs != null && dashJs.contains("__pe.jv.is_allowed(\"tasks.delete\")"), "Client JS compiles <div permission> to __pe.jv.is_allowed");
-        ok(dashJs.contains("__pe.jv.is_allowed(\"billing.view\")"), "Client JS compiles <Component permission> to __pe.jv.is_allowed");
+        // (<Component permission> is checked on the server: a component in markup the browser renders is a compile
+        // error, see RuntimeSyncTest)
         ok(dashJs.contains("__pe.jv.is_allowed(\"tasks.edit|tasks.manage\")"), "Client JS compiles isAllowed() to __pe.jv.is_allowed");
         ok(dashJs.contains("__pe.jv.is_allowed(\"audit.view\")"), "Client JS compiles is_allowed() to __pe.jv.is_allowed");
         ok(!dashJs.contains("\"permission\":"), "Client JS strips permission attribute from vnode props");

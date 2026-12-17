@@ -1,7 +1,7 @@
 // Browser E2E for the runtime files shared with Lyn PHP (call.js, components.js), against a live DevServer serving
 // test/fixtures/runtime-sync. Usage: node test/node_runtime_sync_test.mjs http://127.0.0.1:<port>
 import assert from 'node:assert/strict';
-import { loadPage, settle, Element, Node } from './dom_shim.mjs';
+import { loadPage, settle, Element, Comment, Node } from './dom_shim.mjs';
 
 const baseUrl = process.argv[2];
 if (!baseUrl) {
@@ -116,14 +116,17 @@ async function numbersPage(keepServerText) {
 }
 
 async function componentUpdates() {
-  // components.js: an update that throws is reported for that component, which keeps what it showed; the others go
-  // on. The page's block renders <Counter id="a" /> and <Counter id="b" /> as __pe.comp("Counter", props); the
-  // browser form of Counter is written here (Java doesn't compile components for markup the browser renders).
+  // components.js with Java's lyn.js and blocks.js: an update that throws is reported for that component, which keeps
+  // what it showed; the others go on. Lyn Java renders components on the server only (a component in markup the
+  // browser renders is a compile error), so this island and its Counter component are written here, in the page's
+  // own scripts (so their objects are the page's: state is made reactive only for plain objects).
   const { $, click, errors, root } = await open('/components', (r) => {
-    // (in the page's own script, so its objects are the page's: state is made reactive only for plain objects)
-    const runtime = r.querySelectorAll('script').find((sc) => (sc.getAttribute('src') || '').includes('/components.js'));
-    const counter = new Element('script');
-    counter.textContent = `
+    const scripts = r.querySelectorAll('script');
+    const blocks = scripts.find((sc) => (sc.getAttribute('src') || '').includes('/blocks.js'));
+    const components = new Element('script');
+    components.setAttribute('src', blocks.getAttribute('src').replace('/blocks.js', '/components.js'));
+    const code = new Element('script');
+    code.textContent = `
       const Counter = {
         name: 'Counter',
         init: () => ({ n: 0 }),
@@ -131,10 +134,21 @@ async function componentUpdates() {
           __pe.h('button', { id: 'inc-' + p.id, onClick: (st) => { st.n = st.n + 1; } }, '+'),
           __pe.h('span', { id: p.id }, String(s.n))),
       };
-      __pe.comp = (name, props) => __pe.c(Counter, props);`;
-    runtime.parentNode.insertBefore(counter, runtime.nextSibling);
+      __lyn.register('Pair', { blocks: { '1': (s, p) => __pe.h('div', null, __pe.c(Counter, { id: 'a' }), __pe.c(Counter, { id: 'b' })) } });`;
+    blocks.parentNode.insertBefore(code, blocks.nextSibling);
+    blocks.parentNode.insertBefore(components, blocks.nextSibling);
+    const island = new Element('div');
+    island.setAttribute('data-pe-id', 'pair-1');
+    island.setAttribute('data-pe-comp', 'Pair');
+    island.appendChild(new Comment('pe:b:1'));
+    island.appendChild(new Comment('/pe:b:1'));
+    r.querySelector('main').appendChild(island);
+    const state = new Element('script');
+    state.setAttribute('type', 'application/json');
+    state.setAttribute('data-pe-state', 'pair-1');
+    state.textContent = '{"state":{},"props":{}}';
+    r.querySelector('main').appendChild(state);
   });
-  await click('show'); // the browser renders the two counters
   await click('inc-a');
   await click('inc-b');
   assert.equal(text($('a')), '1', 'a component the browser renders updates');
@@ -148,6 +162,9 @@ async function componentUpdates() {
   assert.equal(text($('b')), '2', 'the other component still updates');
   assert.ok(errors.some((e) => e.includes('<Counter>') && e.includes('updating failed') && e.includes('update boom')), 'the failing update is reported by name: ' + errors.join('\n'));
   assert.equal(errors.length, 1, errors.join('\n'));
+  // The page's own island still works
+  await click('toggle');
+  assert.equal($('shown'), null);
 }
 
 async function run() {
