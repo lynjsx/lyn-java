@@ -97,6 +97,9 @@ public final class LynJavaTestSuite {
         test("Hot Module Replacement (HMR): meta/data-lyn-* tags, loopback/prod guards, fingerprint, hot recompile, error overlay recovery, SSE push & Node hmr.js E2E", () -> {
             assertions += HmrTest.runAll();
         });
+        test("Doc challenge 2026-12-17 (DC-01..DC-31): handler statements vs javac, compile errors at their line, JSON 400s, query lists, request in pages and RPC, app setup, island isolation (Node E2E)", () -> {
+            assertions += DocChallengeTest.runAll();
+        });
 
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }
@@ -1430,7 +1433,7 @@ public final class LynJavaTestSuite {
         eq("__pe.php.object([[\"__proto__\", 1]])", j2j.emitExpr("mapOf(\"__proto__\", 1)"), "__proto__ can't be a literal's key");
         eq("[5, 1.5, 2, 1000, 0x1F, 0o10, 1e3]", j2j.emitExpr("listOf(5L, 1.5d, 2f, 1_000, 0x1FL, 010, 1e3)"), "Number literals: suffixes and underscores go, octal is 0o");
         eq("Array.from(new Set(Array.from((xs) || [])))", j2j.emitExpr("new HashSet<>(xs)"), "Set copy de-duplicates");
-        eq("new Error(__pe.jv.str(\"bad\"))", j2j.emitExpr("new IllegalArgumentException(\"bad\")"), "Exception -> Error");
+        eq("__pe.jv.exc(\"IllegalArgumentException\", \"bad\")", j2j.emitExpr("new IllegalArgumentException(\"bad\")"), "Exception -> an Error that knows its Java type");
         eq("new Date()", j2j.emitExpr("new Date()"), "Browser constructors stay");
         String probe = "globalThis.__pe = { jv: eval(require('fs').readFileSync(" + LynJson.quote(Paths.get("runtime/java.js").toAbsolutePath().toString())
             + ", 'utf8'))({ php: {}, global: {} }) }; const xs=[1,2,2], m={a:1}; console.log(JSON.stringify([" + j2j.emitExpr("new ArrayList<>(xs)") + ", "
@@ -1728,7 +1731,7 @@ public final class LynJavaTestSuite {
                 "}"), "ui/pages/two.lynj", "F_map_two");
             ok(false, "onclick={u} must not compile");
         } catch (LynErrors.CompileError ce) {
-            eq(8, ce.line, "Analyzer error line after a multi-line JSX block");
+            eq(10, ce.line, "Analyzer error at the attribute's own line, after a multi-line JSX block");
         }
     }
 

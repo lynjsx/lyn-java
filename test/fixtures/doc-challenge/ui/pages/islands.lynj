@@ -1,0 +1,10 @@
+public LynNode Islands() {
+    return (
+        <section>
+            <Wrap><p id="child">child</p><p id="child2">second child</p></Wrap>
+            <Wrap>plain text</Wrap>
+            <First />
+            <Second />
+        </section>
+    );
+}

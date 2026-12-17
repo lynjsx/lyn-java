@@ -1,0 +1,63 @@
+// Browser E2E fixture for the doc-challenge fixes: handler statements (DC-01, DC-16, DC-17), a server function from
+// another file (DC-15), plain locals in an island (DC-04), rows in a <table> (DC-05), multi-line state (DC-07),
+// <textarea value> (DC-13) and focus kept when keyed rows move (DC-31)
+public LynNode Probe() {
+    List<String> ids = listOf("a", "b", "c");
+    int count = state(
+        0);
+    String out = state("");
+    String body = state("Initial body text");
+    List<Object> rows = state(listOf(1, 2, 3));
+    List<Object> order = state(listOf("x", "y", "z"));
+    Map<String, Object> rec = state(mapOf("tags", listOf("t1", "t2")));
+
+    return (
+        <main>
+            <button id="loops" onClick={() -> {
+                String acc = "";
+                for (int i = 0; i < size(ids); i++) {
+                    acc = acc + get(ids, i);
+                }
+                for (Object x : rows) {
+                    acc = acc + x;
+                }
+                String r;
+                switch (count) {
+                    case 0: r = "zero"; break;
+                    default: r = "more";
+                }
+                Map<String, Object> s = mapOf("k", 1);
+                final int n = (int) 3.7;
+                out = acc + ":" + r + ":" + get(s, "k") + ":" + n;
+                count = count + 1;
+            }}>loops</button>
+            <button id="remote" onClick={() -> { out = str(addOnServer(2, 3)); }}>remote</button>
+            <button id="parse" onClick={() -> {
+                try {
+                    out = str(Integer.parseInt("42") + 1) + "," + "  y ".trim() + "," + "abc".length() + "," + Integer.MAX_VALUE;
+                } catch (NumberFormatException e) {
+                    out = "nfe";
+                }
+            }}>parse</button>
+            <button id="bad" onClick={() -> {
+                try {
+                    out = str(Integer.parseInt("4x"));
+                } catch (IllegalStateException e) {
+                    out = "wrong clause";
+                } catch (NumberFormatException e) {
+                    out = "nfe";
+                }
+            }}>bad</button>
+            <button id="more" onClick={() -> { rows = concat(rows, size(rows) + 1); }}>more</button>
+            <button id="rotate" onClick={() -> { order = concat(slice(order, 1), get(order, 0)); }}>rotate</button>
+            <p id="out">{out}</p>
+            <p id="count">{count}</p>
+            <ul id="ids">{map(ids, id -> (<li>{id + count}</li>))}</ul>
+            <p id="tags">{join("|", (List<Object>) get(rec, "tags"))}</p>
+            <table id="tbl">{map(rows, r -> (<tr><td>{r}</td></tr>))}</table>
+            <textarea id="body" value={body} onInput={e -> { body = e.target.value; }}></textarea>
+            <p id="echo">{body}</p>
+            <div id="keyed">{map(order, k -> (<input key={k} id={"in-" + k} value={str(k)} />))}</div>
+        </main>
+    );
+}
