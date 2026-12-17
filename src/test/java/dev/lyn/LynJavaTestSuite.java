@@ -100,7 +100,7 @@ public final class LynJavaTestSuite {
         test("Doc challenge 2026-12-17 (DC-01..DC-31): handler statements vs javac, compile errors at their line, JSON 400s, query lists, request in pages and RPC, app setup, island isolation (Node E2E)", () -> {
             assertions += DocChallengeTest.runAll();
         });
-        test("Runtime shared with Lyn PHP: call()'s errorData and code, server text kept for numbers (whole double, long past 2^53) and lyn.keepServerText, component update isolation (Node E2E)", () -> {
+        test("Runtime shared with Lyn PHP: call()'s errorData and code, server text kept for numbers (whole double, long past 2^53) and lyn.keepServerText, component update isolation, component scripts isolated after navigation and hot reload, no <script>/<base> from data (Node E2E)", () -> {
             assertions += RuntimeSyncTest.runAll();
         });
 

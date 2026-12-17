@@ -8,7 +8,7 @@
  * so that layout and its islands keep their state, then updates the URL, title, scroll and focus. Anything
  * that can't be done in place (another site, a non-Lyn response, a new deploy) is a normal page load.
  */
-__lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, inHtml }) => {
+__lyn.extend('nav', ({ global, lyn, report, hydrateAll, rpcUrl, whenReady, inHtml }) => {
   const nav = {
     controller: null,
     seq: 0,
@@ -137,18 +137,56 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, inHtml }) => 
     return !nonces || nonces.indexOf(script.nonce || script.getAttribute('nonce') || '') >= 0;
   }
 
-  /** Runs a script from a fetched page (component registrations) with this page's CSP nonce. */
-  function runScript(code) {
+  /**
+   * The component a script's code is for, when it registers just one (__lyn.register("Name", ...), as Lyn Java
+   * writes one script per component; __lyn.guard("Name", ...) too); else null.
+   */
+  function scriptComponent(code) {
+    const re = /__lyn\.(?:register|guard)\(\s*("(?:[^"\\\n]|\\.)*")/g;
+    const first = re.exec(code);
+    if (!first || re.exec(code)) return null;
+    try {
+      return JSON.parse(first[1]);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * Runs a script from a fetched page (component registrations) with this page's CSP nonce. Like the page's own
+   * scripts on a first load, each runs on its own: one that throws is reported (where: 'navigating', 'hot reload')
+   * and the scripts after it still run, so one broken island never takes down the others.
+   */
+  function runScript(code, where) {
+    const failed = (err) => report(err, scriptComponent(code), where || 'navigating');
     if (typeof lyn.evalScript === 'function') {
-      lyn.evalScript(code);
+      try {
+        lyn.evalScript(code);
+      } catch (err) {
+        failed(err);
+      }
       return;
     }
     const el = document.createElement('script');
     const nonce = scriptNonce();
     if (nonce) el.setAttribute('nonce', nonce);
     el.textContent = code;
-    document.body.appendChild(el);
-    el.parentNode.removeChild(el);
+    // A browser doesn't throw an added script's error to the code that added it: it fires "error" on the window
+    // while the script runs. Taken there, it is reported like the others, once (not also as uncaught).
+    const onError = (event) => {
+      if (event && typeof event.preventDefault === 'function') event.preventDefault();
+      failed(event && event.error !== undefined && event.error !== null ? event.error : new Error((event && event.message) || 'the script failed'));
+    };
+    const listen = typeof global.addEventListener === 'function' && typeof global.removeEventListener === 'function';
+    if (listen) global.addEventListener('error', onError);
+    try {
+      document.body.appendChild(el);
+    } catch (err) {
+      failed(err);
+    } finally {
+      if (listen) global.removeEventListener('error', onError);
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }
   }
 
   /** Adds the new page's <head> elements this document doesn't have yet (stylesheets, meta tags). */
@@ -210,7 +248,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady, inHtml }) => 
 
     // One script, or while debugging, the runtime's part and then each component's
     for (const script of Array.from(next.querySelectorAll('script[data-lyn-components]'))) {
-      if (allowedBy(nonces, script)) runScript(script.textContent);
+      if (allowedBy(nonces, script)) runScript(script.textContent, 'navigating');
     }
     hydrateAll();
     return oldSlot;

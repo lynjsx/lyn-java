@@ -18,7 +18,8 @@ import java.util.Objects;
  * The browser runtime files shared with Lyn PHP (runtime/call.js, runtime/components.js) and what Java wires to them:
  * call()'s errorData and code, an island's text kept as the server wrote it (a whole double, a long past 2^53, and
  * lyn.keepServerText), and a component's failed update reported for it alone. test/fixtures/runtime-sync is served
- * over HTTP (LynAppTester) and to Node (test/node_runtime_sync_test.mjs).
+ * over HTTP (LynAppTester) and to Node (test/node_runtime_sync_test.mjs). Also what Java's own nav.js, hmr.js and
+ * blocks.js took from Lyn PHP: each component script run on its own, and no <script> or <base> made from data.
  */
 public final class RuntimeSyncTest {
     private static int assertions = 0;
@@ -41,6 +42,7 @@ public final class RuntimeSyncTest {
         componentInBrowserMarkupIsACompileError();
         fixtureOverHttp();
         fixtureInNode();
+        isolationInNode();
         return assertions;
     }
 
@@ -130,6 +132,20 @@ public final class RuntimeSyncTest {
         } finally {
             app.project().close();
         }
+    }
+
+    /**
+     * runtime/dist in Node, pages from a map (test/node_runtime_isolation_test.mjs): after an SPA navigation or a hot
+     * reload, one component script that throws is reported once and the islands after it still hydrate (nav.js
+     * runScript); a <script>, <base> or a name that isn't a tag, from data, renders nothing in __pe.h / __pe.t and is
+     * reported once (blocks.js).
+     */
+    private static void isolationInNode() throws Exception {
+        Process proc = new ProcessBuilder("node", Paths.get("test/node_runtime_isolation_test.mjs").toAbsolutePath().toString())
+            .redirectErrorStream(true).start();
+        String output = new String(Java8.readAllBytes(proc.getInputStream()), StandardCharsets.UTF_8);
+        int code = proc.waitFor();
+        ok(code == 0 && output.contains("NODE RUNTIME ISOLATION PASSED!"), "Node runtime isolation:\n" + output);
     }
 
     private static void fixtureInNode() throws Exception {
