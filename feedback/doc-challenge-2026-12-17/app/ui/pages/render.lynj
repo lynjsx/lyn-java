@@ -1,0 +1,46 @@
+import app.*;
+public LynNode RenderPage() {
+    Map<String, Object> tree = Data.tree(50, 39);
+    int nodes = Data.countNodes(tree);
+    List<Object> scores = new ArrayList<>(Arrays.asList(null, "abc", -0.0, 0, -5, 49.999, 50, 65, 75.5, 89.99, 90, 95, 100, 100.0001, 9007199254740993L, 0.1 + 0.2));
+    List<Object> specials = new ArrayList<>(Arrays.asList(null, 0, -0.0, 0.0, 9007199254740993L, 0.1 + 0.2, 1e21, 1e-7, 100.0, Long.MIN_VALUE, Integer.MAX_VALUE + 1, "", true, false, Double.POSITIVE_INFINITY));
+    // loops three deep with skip and early exit
+    List<LynNode> grid = new ArrayList<>();
+    outer:
+    for (int a = 0; a < 6; a++) {
+        if (a == 2) continue;
+        List<LynNode> rowsB = new ArrayList<>();
+        for (int b = 0; b < 6; b++) {
+            if ((a + b) % 4 == 3) continue;
+            List<LynNode> cells = new ArrayList<>();
+            for (int c = 0; c < 6; c++) {
+                if (c > b) break;
+                if (a == 5 && b == 4) break outer;
+                cells.add(<td>{a}{b}{c}</td>);
+            }
+            rowsB.add(<tr data-ab={a + "-" + b}>{cells}</tr>);
+        }
+        grid.add(<tbody data-a={a}>{rowsB}</tbody>);
+    }
+    List<String> empty = new ArrayList<>();
+    Page.title("Heavy render: " + nodes + " nodes");
+    return (
+        <section>
+            <h1>Heavy render</h1>
+            <h2>Nesting</h2>
+            <L1 tag="root" n={1} />
+            <Box title="boxed" children={(<div><p id="boxed-child">I am a child</p><p>and a sibling</p></div>)} />
+            <h2>Grades</h2>
+            <ul id="grades">{map(scores, s -> (<li key={str(s)}>{str(s)} =&gt; <Grade score={s} /></li>))}</ul>
+            <h2>Specials</h2>
+            <ul id="specials">{map(specials, s -> (<li>[{s}] str=[{str(s)}] truthy={truthy(s) ? "T" : "F"} {s == null ? "is-null" : s instanceof String && ((String) s).isEmpty() ? "is-empty" : null}</li>))}</ul>
+            <p id="empty-list">{size(empty) == 0 ? (<em>No items</em>) : (<ul>{map(empty, e -> (<li>{e}</li>))}</ul>)} after:{map(empty, e -> (<b>{e}</b>))}:end</p>
+            <p id="nan-inline">nan=[{Double.NaN}] inf=[{Double.POSITIVE_INFINITY}] negzero=[{-0.0}] str=[{str(-0.0)}] sum=[{0.1 + 0.2}] big=[{9007199254740993L}] intdiv=[{7 / 2}] wrap=[{Integer.MAX_VALUE + 1}]</p>
+            <p id="shortcircuit">{size(empty) > 0 && get(empty, 0) != null ? "has" : "none"} | {nodes > 1000 || 1 / 0 == 0 ? "big" : "small"}</p>
+            <h2>Grid</h2>
+            <table id="grid">{grid}</table>
+            <h2>Tree ({nodes} nodes)</h2>
+            <ul id="tree"><TreeNode node={tree} depth={1} /></ul>
+        </section>
+    );
+}

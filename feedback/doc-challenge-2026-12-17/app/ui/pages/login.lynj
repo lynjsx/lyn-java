@@ -1,0 +1,13 @@
+public LynNode Login() {
+    Map<String, Object> s = (Map<String, Object>) ComponentContext.current().user();
+    return (
+        <section>
+            <h1>Sign in</h1>
+            <p id="flash">{s == null ? "" : str(s.get("flash"))}</p>
+            <form method="post" action="/api/login">
+                <input name="user" /><input name="password" type="password" /><input type="hidden" name="next" value="/members" />
+                <button type="submit">Sign in</button>
+            </form>
+        </section>
+    );
+}

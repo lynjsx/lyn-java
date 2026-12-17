@@ -1,0 +1,15 @@
+public Map<String, Object> checkRules(String email, String role, Object age, String note) {
+    validate(mapOf("email", email, "role", role, "age", age, "note", note),
+        stringMap("email", "required|email|max:160", "role", "required|in:admin,editor,viewer", "age", "nullable|int|min:18|max:130", "note", "nullable|string|min:2|max:5"));
+    return mapOf("ok", true);
+}
+
+public Map<String, Object> badRule(String x) {
+    validate(mapOf("x", x), stringMap("x", "requird"));
+    return mapOf("ok", true);
+}
+
+@RateLimit(max = 3, per = 60)
+public Map<String, Object> limited() {
+    return mapOf("ok", true);
+}

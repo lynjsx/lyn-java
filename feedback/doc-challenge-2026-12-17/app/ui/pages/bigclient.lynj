@@ -1,0 +1,26 @@
+import app.*;
+
+public LynNode BigClient() {
+    List<Map<String, Object>> rows = state(listOf());
+    String q = state("");
+    String sortKey = state("id");
+    boolean desc = state(false);
+    int limit = state(10000);
+    List<Map<String, Object>> visible = slice(sortBy(filter(rows, r -> eq(q, "") || contains(lower(str(get(r, "name"))), lower(q))), sortKey, desc), 0, limit);
+    double total = sum(map(visible, r -> num(get(r, "amount"))));
+    return (
+        <section id="big">
+            <button id="load" onClick={() -> { rows = get(rowsRpc2(10000), "rows"); }}>load 10k</button>
+            <input id="q" value={q} onInput={e -> { q = e.target.value; }} />
+            <button id="sort" onClick={() -> { sortKey = eq(sortKey, "id") ? "amount" : "id"; desc = !desc; }}>sort</button>
+            <p id="count">{size(visible)} rows, total {str(Math.round(total * 100) / 100.0)}</p>
+            <table><tbody id="tb">
+                {map(visible, r -> (<tr key={get(r, "id")}><td>{get(r, "id")}</td><td>{get(r, "name")}</td><td>{get(r, "amount")}</td><td>{get(r, "big")}</td></tr>))}
+            </tbody></table>
+        </section>
+    );
+}
+
+public Map<String, Object> rowsRpc2(int n) {
+    return Data.query("", "id", false, 1, n);
+}

@@ -1,0 +1,4 @@
+@Auth("admin")
+public LynNode AdminArea() {
+    return (<section><h1 id="admin-area">Admin area</h1></section>);
+}

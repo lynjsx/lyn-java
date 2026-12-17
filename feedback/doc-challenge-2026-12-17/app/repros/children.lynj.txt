@@ -1,0 +1,9 @@
+// ui/components/Wrap.lynj
+public LynNode Wrap(LynNode children) {
+    return (<div class="wrap">{children}</div>);
+}
+// ui/pages/index.lynj  -> lynj check: "incompatible types: dev.lyn.runtime.LynNode cannot be converted to java.lang.String"
+public LynNode Index() {
+    return (<section><Wrap><p>child</p></Wrap></section>);
+}
+// <Wrap>plain text</Wrap> fails the same way; <Wrap children={(<p>child</p>)} /> compiles.

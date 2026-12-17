@@ -1,0 +1,13 @@
+@Route(value = "/api/upload", methods = {"POST"})
+public Map<String, Object> uploadFile(LynRequest req, String note) {
+    UploadedFile f = req.file("file");
+    if (f == null) throw new LynErrors.HttpError("No file provided", 400);
+    f.validate(200_000, "image/png", "image/jpeg", "text/csv", "text/plain");
+    String detected = f.detectedType();
+    List<List<String>> rows = null;
+    if (f.filename != null && f.filename.endsWith(".csv")) {
+        try { rows = app.Parsers.csv(new String(f.bytes, java.nio.charset.StandardCharsets.UTF_8)); }
+        catch (IllegalArgumentException e) { throw new LynErrors.HttpError("CSV: " + e.getMessage(), 422); }
+    }
+    return mapOf("ok", true, "filename", f.filename, "safe", f.safeFilename(), "safeName", f.safeName(), "claimed", f.contentType, "detected", detected, "size", f.bytes.length, "note", note, "rows", rows == null ? null : rows.size());
+}

@@ -1,0 +1,7 @@
+import app.*;
+
+@Route("/deep/:depth")
+public LynNode DeepTree(int depth) {
+    Map<String, Object> tree = Data.tree(depth, 0);
+    return (<section><p id="n">{Data.countNodes(tree)} nodes</p><ul><TreeNode node={tree} depth={1} /></ul></section>);
+}

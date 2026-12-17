@@ -1,0 +1,5 @@
+// GET /probe/routed/7?q=hi&page=3 renders id=[7] q=[] page=[0]: query values never reach a page.
+@Route("/probe/routed/:id")
+public LynNode RoutedProbe(String id, String q, int page) {
+    return (<section><p>id=[{id}]</p><p>q=[{q}]</p><p>page=[{page}]</p></section>);
+}

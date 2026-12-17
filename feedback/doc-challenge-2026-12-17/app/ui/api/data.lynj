@@ -1,0 +1,16 @@
+import app.*;
+
+@Route(value = "/api/rows", methods = {"GET"})
+public Map<String, Object> apiRows(String q, String sort, boolean desc, int page, int per) {
+    Map<String, Object> res = Data.query(q, sort, desc, page, per == 0 ? 50 : per);
+    return res;
+}
+
+@Route(value = "/api/qs", methods = {"GET"})
+public Map<String, Object> apiQs(List<Object> tag, String single, LynRequest req) {
+    return mapOf("tag", tag, "single", single, "path", req.path);
+}
+
+public Map<String, Object> rowsRpc(String q, String sort, boolean desc, int page, int per) {
+    return Data.query(q, sort, desc, page, per);
+}

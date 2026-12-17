@@ -1,0 +1,24 @@
+public LynNode WizardStep3() {
+    Map<String, Object> s = (Map<String, Object>) ComponentContext.current().user();
+    if (s == null || s.get("plan") == null || (s.get("errors") instanceof Map && !((Map<?, ?>) s.get("errors")).isEmpty())) {
+        Page.redirect("/wizard/step2", 302);
+        return rawHtml("");
+    }
+    int seats = toInt(s.get("seats"));
+    double price = eq(s.get("plan"), "free") ? 0 : (eq(s.get("plan"), "pro") ? 12.5 : 9.99 * seats);
+    return (
+        <section id="wizard">
+            <h1>Step 3 of 3: confirm</h1>
+            <dl id="summary">
+                <dt>Name</dt><dd>{s.get("name")}</dd>
+                <dt>Email</dt><dd>{s.get("email")}</dd>
+                <dt>Plan</dt><dd>{s.get("plan")} x {seats}</dd>
+                <dt>Monthly</dt><dd id="price">{String.format(java.util.Locale.ROOT, "%.2f", price)}</dd>
+            </dl>
+            <form method="post" action="/api/wizard/3">
+                <textarea name="notes"></textarea>
+                <button type="submit">Confirm</button>
+            </form>
+        </section>
+    );
+}

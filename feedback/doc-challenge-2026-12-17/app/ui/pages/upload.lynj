@@ -1,0 +1,15 @@
+public LynNode Upload() {
+    LynCall up = call("/api/upload", mapOf("method", "POST", "lazy", true));
+    return (
+        <section id="upload">
+            <input id="file" type="file" onChange={e -> {
+                Object file = e.target.files[0];
+                if (truthy(file)) { up.run(file); }
+            }} />
+            <p id="loading">{up.loading ? "uploading " + up.progress + "%" : "idle"}</p>
+            <p id="status">{str(up.status)}</p>
+            <p id="data">{truthy(up.data) ? str(up.data) : ""}</p>
+            <p id="error">{truthy(up.error) ? str(up.error) : ""}</p>
+        </section>
+    );
+}

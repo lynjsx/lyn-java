@@ -1,0 +1,4 @@
+public LynNode NotFound(String path) {
+    Page.status(404);
+    return (<section><h1 id="nf">Nothing at {path}</h1></section>);
+}
