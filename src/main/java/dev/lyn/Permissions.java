@@ -63,7 +63,16 @@ public final class Permissions {
     private static final Map<String, Map<String, Object>> DEFINED = new ConcurrentHashMap<>();
     private static volatile Function<Object, List<String>> resolver;
     private static volatile List<String> grantedOverride;
-    private static final Map<String, List<String>> CACHE = new ConcurrentHashMap<>();
+    private static final class Cached {
+        final List<String> permissions;
+        final long until;
+        Cached(List<String> permissions, long until) { this.permissions = permissions; this.until = until; }
+    }
+
+    private static final Map<String, Cached> CACHE = new ConcurrentHashMap<>();
+    /** With a database, another process can change roles: what it revokes stops working here after this long. */
+    private static final long DB_CACHE_MS = 5_000L;
+    private static final int MAX_CACHED_USERS = 10_000;
     /** LynDb.generation() the CACHE entries were read under: another database (LynDb.reset/connect) empties it. */
     private static volatile long cacheGeneration = -1;
     private static volatile boolean tablesEnsured = false;
@@ -238,7 +247,9 @@ public final class Permissions {
             return Collections.emptyList();
         }
 
-        String cacheKey = userCacheKey(target);
+        // The user object's own list counts too: the same id with other inline permissions is another cache entry
+        Object inlinePerms = extractField(target, "permissions");
+        String cacheKey = userCacheKey(target, inlinePerms);
         if (cacheKey != null) {
             // Cached rows belong to the database they were read from: LynDb.reset() or a new connection (another
             // test suite, tenant or database) must not see them. The generation in the key covers a racing put
@@ -248,13 +259,12 @@ public final class Permissions {
                 cacheGeneration = generation;
             }
             cacheKey = generation + ":" + cacheKey;
-            List<String> cached = CACHE.get(cacheKey);
-            if (cached != null) return new ArrayList<>(cached);
+            Cached cached = CACHE.get(cacheKey);
+            if (cached != null && System.currentTimeMillis() < cached.until) return new ArrayList<>(cached.permissions);
         }
 
         List<String> perms = new ArrayList<>();
         // Inline user.permissions list if provided
-        Object inlinePerms = extractField(target, "permissions");
         if (inlinePerms instanceof Collection<?>) {
             for (Object p : (Collection<?>) inlinePerms) {
                 if (p != null) {
@@ -289,7 +299,8 @@ public final class Permissions {
 
         List<String> result = normalizeList(perms);
         if (cacheKey != null) {
-            CACHE.put(cacheKey, result);
+            if (CACHE.size() >= MAX_CACHED_USERS) CACHE.clear();
+            CACHE.put(cacheKey, new Cached(result, useDb() ? System.currentTimeMillis() + DB_CACHE_MS : Long.MAX_VALUE));
         }
         return new ArrayList<>(result);
     }
@@ -1266,8 +1277,13 @@ public final class Permissions {
             }
         }
 
+        // Who it is, and nothing else from the row: a users table also holds tokens, TOTP secrets, addresses...
+        Map<String, Object> shown = new LinkedHashMap<>();
+        for (String col : new String[] { LynAuth.idColumn(), "id", "name", "email", "username", "role", "permissions" }) {
+            if (user.containsKey(col)) shown.put(col, user.get(col));
+        }
         return Java8.linkedMap(
-            "user", user,
+            "user", shown,
             "groups", groups,
             "roles", effectiveRoles,
             "permissions", effectivePermissions(user)
@@ -1363,13 +1379,29 @@ public final class Permissions {
         return null;
     }
 
-    private static String userCacheKey(Object user) {
+    private static String userCacheKey(Object user, Object inlinePerms) {
         String uid = extractUserId(user);
-        if (!uid.isEmpty()) {
-            return "u:" + uid + "|r:" + extractUserRoleSlug(user);
+        if (uid.isEmpty()) return null;
+        String role = extractUserRoleSlug(user);
+        StringBuilder key = new StringBuilder("u").append(uid.length()).append(':').append(uid)
+            .append("|r").append(role.length()).append(':').append(role);
+        if (inlinePerms instanceof Collection<?> && !((Collection<?>) inlinePerms).isEmpty()) {
+            for (Object p : (Collection<?>) inlinePerms) {
+                String k = normalizeKey(String.valueOf(p));
+                key.append("|p").append(k.length()).append(':').append(k);
+            }
         }
-        return null;
+        return key.toString();
     }
+
+    /** True when {@code user} holds everything {@code grantedKey} gives (a key or a wildcard such as "tasks.*" or "*"). */
+    public static boolean covers(Object user, String grantedKey) {
+        for (String own : effectivePermissions(user)) if (matches(own, grantedKey)) return true;
+        return false;
+    }
+
+    /** The slug a role gets from a name or an explicit slug. */
+    public static String roleSlug(String slugOrName) { return slugify(slugOrName); }
 
     public static boolean matches(String granted, String needed) {
         String g = normalizeKey(granted);
