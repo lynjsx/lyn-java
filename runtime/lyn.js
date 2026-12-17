@@ -1002,6 +1002,17 @@
     return v !== null && typeof v === 'object' && isArrayLike(v) ? valuesOf(v).map(textOf).join('') : php.strval(v);
   }
 
+  const NUMBER = /^\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*$/;
+
+  /**
+   * Whether the server's text a and the browser's b are the same, or the same number written another way: Java's 3.0
+   * for a whole double the browser writes 3, 1.0E25 for 1e+25, or a long past 2^53 the browser holds rounded (as the
+   * blocks module's sameNumber()).
+   */
+  function sameNumber(a, b) {
+    return a === b || (NUMBER.test(a) && NUMBER.test(b) && Number(a) === Number(b));
+  }
+
   function findStateScript(id) {
     const sel = 'script[type="application/json"][data-pe-state="' + escCss(id) + '"]';
     return document.querySelector(sel);
@@ -1125,6 +1136,22 @@
       }
     }
 
+    // What each text binding shows, as the browser writes it: an update writes a text only when that changes. The
+    // server's text is kept (until its value changes) when it is the same number written another way, or always with
+    // lyn.keepServerText; other text (a page cached before a change) is brought up to date by the first update.
+    const shownTexts = new Map();
+    function seedTexts() {
+      if (!def.texts) return;
+      for (const [slotId, fn] of Object.entries(def.texts)) {
+        const node = textSlots.get(slotId);
+        if (!node) continue;
+        try {
+          const str = textOf(fn(state, props));
+          if (lyn.keepServerText === true || sameNumber(node.nodeValue, str)) shownTexts.set(slotId, str);
+        } catch (_) { /* (the update that runs it again reports it) */ }
+      }
+    }
+
     function updateTexts() {
       if (!def.texts) return;
       for (const [slotId, fn] of Object.entries(def.texts)) {
@@ -1132,6 +1159,8 @@
         if (!node) continue;
         try {
           const str = textOf(fn(state, props));
+          if (shownTexts.get(slotId) === str) continue;
+          shownTexts.set(slotId, str);
           if (node.nodeValue !== str) {
             node.nodeValue = str;
           }
@@ -1223,6 +1252,7 @@
 
     rootEl.__peUpdate = update;
 
+    rendering(seedTexts);
     // Blocks are rendered by the browser on mount so their elements get event handlers
     rendering(updateBlocks);
     if (def.page) {
@@ -1350,7 +1380,11 @@
     parseHtml(html) {
       return new DOMParser().parseFromString(html, 'text/html');
     },
-    evalScript: null
+    evalScript: null,
+    // Hydration keeps all the text the server wrote until its value changes (not only numbers written another
+    // way): for a server whose formatting the browser can't always match, such as "w=" + 3.0 (Java: w=3.0, the
+    // browser: w=3); set before the components' code runs
+    keepServerText: false
   };
 
   global.__lyn = lyn;

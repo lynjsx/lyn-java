@@ -15,7 +15,7 @@ public final class JavaEmitter {
         "link", "meta", "param", "source", "track", "wbr"
     );
     private static final Pattern JSX_REF = Pattern.compile("__lyn_jsx__\\((\\d+)\\)");
-    private static final List<String> CALL_SLOT_NAMES = Java8.listOf("data", "status", "error", "loading", "progress");
+    private static final List<String> CALL_SLOT_NAMES = Java8.listOf("data", "status", "error", "loading", "progress", "errorData", "code");
 
     public static final class EventBind {
         private final int el; private final String event; private final String code;
@@ -428,6 +428,8 @@ public final class JavaEmitter {
             out.append("        __lynState.put(").append(LynJson.quote(vn + "_error")).append(", ").append(vn).append(".error);\n");
             out.append("        __lynState.put(").append(LynJson.quote(vn + "_loading")).append(", ").append(vn).append(".loading);\n");
             out.append("        __lynState.put(").append(LynJson.quote(vn + "_progress")).append(", ").append(vn).append(".progress);\n");
+            out.append("        __lynState.put(").append(LynJson.quote(vn + "_errorData")).append(", ").append(vn).append(".errorData);\n");
+            out.append("        __lynState.put(").append(LynJson.quote(vn + "_code")).append(", ").append(vn).append(".code);\n");
         }
     }
 

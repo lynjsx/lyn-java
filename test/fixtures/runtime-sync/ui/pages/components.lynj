@@ -1,0 +1,14 @@
+// Components the browser renders inside an island's markup (runtime/components.js): each one's updates are its own
+public LynNode Counter(String id) {
+    int n = state(0);
+    return (<div><button id={"inc-" + id} onClick={() -> { n = n + 1; }}>+</button><span id={id}>{n}</span></div>);
+}
+
+public LynNode Pair() {
+    boolean show = state(false);
+    return (<section><button id="show" onClick={() -> { show = true; }}>show</button>{show ? (<div class="pair"><Counter id="a" /><Counter id="b" /></div>) : null}</section>);
+}
+
+public LynNode ComponentsPage() {
+    return (<main><Pair /></main>);
+}

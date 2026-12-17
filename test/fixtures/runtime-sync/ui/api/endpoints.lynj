@@ -1,0 +1,11 @@
+// Endpoints and a server function for call()'s errorData and code (RuntimeSyncTest)
+@Route(value = "/api/signup", methods = {"POST"})
+public Map<String, Object> signup(String email, String name) {
+    validate(mapOf("email", email, "name", name), stringMap("email", "required|email", "name", "required"));
+    return mapOf("email", email);
+}
+
+public String saveEmail(String email) {
+    validate(mapOf("email", email), stringMap("email", "required|email"));
+    return "saved " + email;
+}

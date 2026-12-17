@@ -49,7 +49,7 @@ public final class JavaToJs {
         public String needle() { return needle; }
     }
 
-    private static final Set<String> CALL_SLOTS = Java8.setOf("data", "status", "error", "loading", "progress");
+    private static final Set<String> CALL_SLOTS = Java8.setOf("data", "status", "error", "loading", "progress", "errorData", "code");
     private static final List<String> PAGE_METHODS = Java8.listOf("title", "head", "redirect", "redirectExternal");
 
     /**

@@ -1,0 +1,23 @@
+// Numbers the server writes one way and the browser another: a whole double (3.0, the browser: 3) and a long beyond
+// 2^53 (the browser holds it rounded). The server's text stays until its value changes.
+public LynNode Numbers() {
+    double whole = state(3.0);
+    long big = state(9007199254740993L);
+    int n = state(0);
+    return (
+        <div>
+            <span id="whole">{whole}</span>
+            <span id="big">{big}</span>
+            <span id="whole-str">{"w=" + whole}</span>
+            <span id="n">{n}</span>
+            {n >= 0 ? (<p><b id="b-whole">{whole}</b><b id="b-big">{big}</b></p>) : null}
+            {map(listOf(1), k -> (<i key={k} id="m-big">{big}</i>))}
+            <button id="bump" onClick={() -> { n = n + 1; }}>bump</button>
+            <button id="half" onClick={() -> { whole = whole + 0.5; }}>half</button>
+        </div>
+    );
+}
+
+public LynNode NumbersPage() {
+    return (<main><Numbers /></main>);
+}
