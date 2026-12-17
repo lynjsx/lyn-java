@@ -25,6 +25,19 @@ public final class LynCache {
         long increment(String key, long by, Integer ttlSeconds);
         void forget(String key);
         void flush();
+
+        /**
+         * Whether other processes see this store's entries. If so, rate limits, admin sign-in limits and service
+         * nonces are kept here too, so they hold across all nodes and not once per process.
+         */
+        default boolean shared() { return false; }
+
+        /** Stores {@code value} only if the key is absent (or expired); true when this call stored it. Atomic in the built-in stores. */
+        default boolean add(String key, Object value, Integer ttlSeconds) {
+            if (get(key) != null) return false;
+            put(key, value, ttlSeconds);
+            return true;
+        }
     }
 
     private static volatile Store STORE = new MemoryStore();
@@ -76,6 +89,13 @@ public final class LynCache {
             return next;
         }
 
+        @Override
+        public synchronized boolean add(String key, Object value, Integer ttlSeconds) {
+            if (get(key) != null) return false;
+            put(key, value, ttlSeconds);
+            return true;
+        }
+
         @Override public void forget(String key) { map.remove(key); }
         @Override public void flush() { map.clear(); }
     }
@@ -112,19 +132,70 @@ public final class LynCache {
             rec.put("val", val);
             rec.put("exp", ttlSeconds != null ? System.currentTimeMillis() + ttlSeconds * 1000L : null);
             try {
-                Java8.writePrivate(fileFor(key), LynJson.stringify(rec));
+                Path p = fileFor(key);
+                Java8.writePrivate(p, LynJson.stringify(rec));
+                // The file's time says when it expires, so the sweep below needn't read files that have not
+                long until = rec.get("exp") instanceof Number ? ((Number) rec.get("exp")).longValue() : NEVER;
+                Files.setLastModifiedTime(p, java.nio.file.attribute.FileTime.fromMillis(until));
+            } catch (NoSuchFileException e) {
+                // another process replaced or removed it at the same moment
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
+            sweepExpired();
             return val;
         }
 
+        private static final long NEVER = 4_102_444_800_000L; // the year 2100
+        private static final long SWEEP_EVERY_MS = 60_000L;
+        private final java.util.concurrent.atomic.AtomicLong nextSweep =
+            new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis() + SWEEP_EVERY_MS);
+
+        /** Expired entries nobody reads again (a rate limit per visitor, say) would stay on disk for good. */
+        private void sweepExpired() {
+            long now = System.currentTimeMillis(), due = nextSweep.get();
+            if (now < due || !nextSweep.compareAndSet(due, now + SWEEP_EVERY_MS)) return;
+            Java8.withDirectoryLock(dir, () -> { deleteExpired(); return null; });
+        }
+
+        /** Deletes the files of expired entries; happens by itself about once a minute while entries are written. */
+        public int deleteExpired() {
+            long now = System.currentTimeMillis();
+            int deleted = 0;
+            try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir, "*.cache")) {
+                for (Path p : ds) {
+                    try {
+                        if (Files.getLastModifiedTime(p).toMillis() >= now) continue;
+                        Object exp = LynJson.parseObject(Java8.readString(p)).get("exp");
+                        if (exp instanceof Number && ((Number) exp).longValue() < now && Files.deleteIfExists(p)) deleted++;
+                    } catch (IOException | RuntimeException skip) {
+                        // gone already, or not ours
+                    }
+                }
+            } catch (IOException | DirectoryIteratorException ignored) {}
+            return deleted;
+        }
+
+        @Override public boolean shared() { return true; }
+
         @Override
-        public synchronized long increment(String key, long by, Integer ttlSeconds) {
-            Object cur = get(key);
-            long next = (cur instanceof Number ? ((Number) cur).longValue() : 0L) + by;
-            put(key, next, ttlSeconds);
-            return next;
+        public boolean add(String key, Object value, Integer ttlSeconds) {
+            return Java8.withDirectoryLock(dir, () -> {
+                if (get(key) != null) return false;
+                put(key, value, ttlSeconds);
+                return true;
+            });
+        }
+
+        @Override
+        public long increment(String key, long by, Integer ttlSeconds) {
+            // Several processes share the directory: without the lock two of them read the same value and one count is lost
+            return Java8.withDirectoryLock(dir, () -> {
+                Object cur = get(key);
+                long next = (cur instanceof Number ? ((Number) cur).longValue() : 0L) + by;
+                put(key, next, ttlSeconds);
+                return next;
+            });
         }
 
         @Override
@@ -179,6 +250,17 @@ public final class LynCache {
             return res instanceof Number ? ((Number) res).longValue() : Long.parseLong(String.valueOf(res));
         }
 
+        @Override public boolean shared() { return true; }
+
+        @Override
+        public boolean add(String key, Object value, Integer ttlSeconds) {
+            String enc = LynJson.stringify(value);
+            Object res = ttlSeconds != null && ttlSeconds > 0
+                ? command("SET", prefix + key, enc, "NX", "EX", String.valueOf(ttlSeconds))
+                : command("SET", prefix + key, enc, "NX");
+            return "OK".equals(res);
+        }
+
         @Override public void forget(String key) { command("DEL", prefix + key); }
         @Override public void flush() {}
 
@@ -190,11 +272,11 @@ public final class LynCache {
                 BufferedInputStream in = new BufferedInputStream(sock.getInputStream());
                 if (password != null && !password.isEmpty()) {
                     sendResp(out, new String[] { "AUTH", password });
-                    readResp(in);
+                    readResp(in, 0);
                 }
                 sendResp(out, parts);
-                return readResp(in);
-            } catch (IOException e) {
+                return readResp(in, 0);
+            } catch (IOException | NumberFormatException e) {
                 throw new RuntimeException("Redis command failed: " + e.getMessage(), e);
             }
         }
@@ -212,9 +294,16 @@ public final class LynCache {
             out.flush();
         }
 
-        private static Object readResp(BufferedInputStream in) throws IOException {
+        /** Redis's own limit for one value; nothing this client sends makes a reply nest deeper than a few levels. */
+        private static final int MAX_BULK = 512 * 1024 * 1024, MAX_DEPTH = 32, MAX_LINE = 64 * 1024;
+
+        private static Object readResp(BufferedInputStream in, int depth) throws IOException {
+            if (depth > MAX_DEPTH) throw new IOException("reply nested too deeply");
             String line = readLine(in);
-            if (line == null || line.isEmpty()) return null;
+            if (line.isEmpty()) {
+                if (depth > 0) throw new EOFException("connection closed inside a reply");
+                return null;
+            }
             char p = line.charAt(0);
             String body = line.substring(1);
             switch (p) {
@@ -224,15 +313,24 @@ public final class LynCache {
                 case '$': {
                     int len = Integer.parseInt(body);
                     if (len < 0) return null;
-                    byte[] data = Java8.readNBytes(in, len);
+                    if (len > MAX_BULK) throw new IOException("reply of " + len + " bytes exceeds the limit");
+                    // Read as it arrives: a length is only a claim until the bytes are there
+                    ByteArrayOutputStream data = new ByteArrayOutputStream(Math.min(len, 8192));
+                    byte[] buf = new byte[8192];
+                    for (int left = len; left > 0; ) {
+                        int n = in.read(buf, 0, Math.min(buf.length, left));
+                        if (n < 0) throw new EOFException("connection closed inside a reply");
+                        data.write(buf, 0, n);
+                        left -= n;
+                    }
                     Java8.readNBytes(in, 2);
-                    return new String(data, StandardCharsets.UTF_8);
+                    return new String(data.toByteArray(), StandardCharsets.UTF_8);
                 }
                 case '*': {
                     int cnt = Integer.parseInt(body);
                     if (cnt < 0) return null;
-                    List<Object> list = new ArrayList<>(cnt);
-                    for (int i = 0; i < cnt; i++) list.add(readResp(in));
+                    List<Object> list = new ArrayList<>(Math.min(cnt, 1024));
+                    for (int i = 0; i < cnt; i++) list.add(readResp(in, depth + 1));
                     return list;
                 }
                 default: return body;
@@ -244,6 +342,7 @@ public final class LynCache {
             int b;
             while ((b = in.read()) != -1) {
                 if (b == '\r') { in.read(); break; }
+                if (out.size() >= MAX_LINE) throw new IOException("reply line too long");
                 out.write(b);
             }
             return new String(out.toByteArray(), StandardCharsets.UTF_8);
