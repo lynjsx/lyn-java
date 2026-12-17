@@ -693,6 +693,8 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
     }
     const stay = moved ? increasing(newToOld) : null;
     let s = stay ? stay.length - 1 : -1;
+    // Moving an element takes the focus off it (and the caret): put both back once the rows are in place
+    const focused = moved ? keptFocus(parent) : null;
     for (let i = count - 1; i >= 0; i--) {
       const j = i + ns;
       const v = newCh[j];
@@ -703,7 +705,29 @@ __lyn.extend('blocks', ({ global, lyn, php, report, runHandler, applyAttr, isPla
         else parent.insertBefore(v.el, refAfter(j));
       }
     }
+    if (focused) restoreFocus(focused);
     return true;
+  }
+
+  /** The focused element inside parent, with its caret, before rows move; null when the focus is elsewhere. */
+  function keptFocus(parent) {
+    const el = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!el || el === document.body || typeof parent.contains !== 'function' || !parent.contains(el)) return null;
+    let start = null;
+    let end = null;
+    try {
+      start = el.selectionStart;
+      end = el.selectionEnd;
+    } catch (_) { /* (inputs without a caret, such as checkboxes, throw here) */ }
+    return { el, start, end };
+  }
+
+  function restoreFocus(f) {
+    if (document.activeElement === f.el || !f.el.isConnected || typeof f.el.focus !== 'function') return;
+    f.el.focus();
+    if (typeof f.start === 'number' && typeof f.el.setSelectionRange === 'function') {
+      try { f.el.setSelectionRange(f.start, f.end); } catch (_) { /* (type that has no caret) */ }
+    }
   }
 
   /** Positions of a longest increasing run of a (entries of -1 skipped): the rows that don't have to move. */

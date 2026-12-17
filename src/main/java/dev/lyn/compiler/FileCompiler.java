@@ -59,14 +59,35 @@ public final class FileCompiler {
     private FileCompiler() {}
 
     public static CompiledFile compileSource(String source, String file, String className) {
+        return compileAnalyzed(new Analyzer(source, file).analyze(), className, null);
+    }
+
+    /** The first step of a file's compilation, on its own: a project analyzes all its files before it compiles them. */
+    public static Analysis analyze(String source, String file) {
+        return new Analyzer(source, file).analyze();
+    }
+
+    /**
+     * Compiles an analyzed file. projectFns: every server function of the project by name (null when the file is
+     * compiled on its own), so browser code can call one defined in another file, and a call of an unknown function
+     * is a compile error rather than a ReferenceError.
+     */
+    public static CompiledFile compileAnalyzed(Analysis analysis, String className, Map<String, Analyzer.FnDef> projectFns) {
+        String source = analysis.rawSource();
+        String file = analysis.file();
         String hash = sha1Hex(source);
         String cls = (className != null && !Java8.isBlank(className))
             ? className
             : ("F_" + sha1Hex(file + "\0" + hash).substring(0, 12));
 
-        Analysis analysis = new Analyzer(source, file).analyze();
+        Set<String> publicFns = null;
+        if (projectFns != null) {
+            Analyzer.linkProject(analysis, projectFns);
+            publicFns = new HashSet<>();
+            for (Analyzer.FnDef fn : projectFns.values()) if (!fn.isPrivate) publicFns.add(fn.name);
+        }
         EmitResult emitted = new JavaEmitter(analysis, cls).emit();
-        JsResult js = new JsEmitter(analysis, emitted.plans()).emit();
+        JsResult js = new JsEmitter(analysis, emitted.plans(), publicFns).emit();
 
         String metaBlock = emitMetaMethods(js.meta());
         String javaCode = emitted.javaCode().replace("    // __LYN_META_SLOT__", metaBlock);

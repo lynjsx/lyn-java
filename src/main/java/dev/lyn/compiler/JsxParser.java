@@ -248,7 +248,34 @@ public final class JsxParser {
             i = parseChildren(i, end, tag, children, startLine);
         }
         nextOut[0] = i;
+        if (!isComp && tag.equalsIgnoreCase("table")) children = tableBody(children, startLine);
         return isComp ? new Component(tag, attrs, children, startLine) : new Element(tag, attrs, children, startLine);
+    }
+
+    private static final java.util.Set<String> TABLE_SECTIONS = new java.util.HashSet<>(java.util.Arrays.asList(
+        "caption", "colgroup", "col", "thead", "tbody", "tfoot"));
+
+    /**
+     * Rows written straight in a <table> ({map(rows, r -> <tr>...</tr>)}, <tr>, a <Row/> component) go in a <tbody>,
+     * on the server and in the browser alike: the HTML parser puts them in one anyway, which moved them away from the
+     * markers the browser updates them by (NotFoundError on the first update).
+     */
+    private static List<JsxNode> tableBody(List<JsxNode> children, int line) {
+        List<JsxNode> out = new ArrayList<>();
+        List<JsxNode> rows = null;
+        for (JsxNode c : children) {
+            boolean section = c instanceof Element && TABLE_SECTIONS.contains(((Element) c).tag().toLowerCase(java.util.Locale.ROOT));
+            boolean blank = c instanceof Text && ((Text) c).text().trim().isEmpty();
+            if (section || (blank && rows == null)) {
+                if (rows != null) { out.add(new Element("tbody", new ArrayList<Attr>(), rows, line)); rows = null; }
+                out.add(c);
+                continue;
+            }
+            if (rows == null) rows = new ArrayList<>();
+            rows.add(c);
+        }
+        if (rows != null) out.add(new Element("tbody", new ArrayList<Attr>(), rows, line));
+        return out;
     }
 
     private int parseChildren(int pos, int end, String expectedTag, List<JsxNode> children, int openLine) {

@@ -1253,7 +1253,12 @@
       if (inHtml(root)) return;
       const compName = root.getAttribute('data-pe-comp');
       if (compName && registry.has(compName)) {
-        hydrateIsland(root, registry.get(compName), compName);
+        // One island that fails to start must not stop the others: report it, go on
+        try {
+          hydrateIsland(root, registry.get(compName), compName);
+        } catch (err) {
+          report(err, compName, 'hydrating');
+        }
       }
     });
   }

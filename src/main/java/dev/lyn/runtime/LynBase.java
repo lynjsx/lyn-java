@@ -6,6 +6,7 @@ import dev.lyn.env.LynEnv;
 import dev.lyn.events.LynEvents;
 import dev.lyn.queue.LynQueue;
 import dev.lyn.util.Java8;
+import dev.lyn.util.LogText;
 
 import java.util.*;
 import java.util.function.*;
@@ -46,6 +47,15 @@ public abstract class LynBase {
     // --- Core JSX & Rendering Helpers ---
 
     protected static LynNode rawHtml(String html) { return new LynNode(html); }
+
+    /**
+     * The content of {@code <textarea value={x}>}: x escaped, with the newline the HTML parser drops after the start
+     * tag added when x itself starts with one (a textarea has no value attribute).
+     */
+    protected static String _textareaValue(Object v) {
+        String s = v == null ? "" : String.valueOf(v);
+        return (s.startsWith("\n") || s.startsWith("\r") ? "\n" : "") + _esc(s);
+    }
 
     protected static LynNode renderComponent(String name, Map<String, Object> props) {
         return LynProject.renderActiveComponent(name, props);
@@ -189,14 +199,26 @@ public abstract class LynBase {
 
     @SuppressWarnings("unchecked")
     protected static <T> T _prop(Map<String, Object> props, String name, T defVal, Class<?> target) {
-        if (props == null || !props.containsKey(name)) return defVal;
+        if (props == null || !props.containsKey(name)) {
+            // A LynRequest parameter gets the request being answered (a page reading a cookie, say)
+            if (target == dev.lyn.http.LynRequest.class && defVal == null) return (T) Page.request();
+            return defVal;
+        }
         Object raw = props.get(name);
+        // A prop is a Java value one component hands another while rendering: what the parameter's type holds passes
+        // as it is (NaN and Infinity in a double or an Object too); only the wire (RPC, endpoints) wants finite numbers
+        if (raw != null && ServerRegistry.boxed(target).isInstance(raw)) return (T) raw;
         try {
             return (T) ServerRegistry.coerce(raw, target, name);
         } catch (dev.lyn.LynErrors.HttpError e) {
             // Props come from the app's own templates: keep the lenient string conversion they always had
             if (target == String.class) return (T) String.valueOf(raw);
-            throw e;
+            // Text that doesn't parse (a route's :id from the URL, say) is the visitor's: a 400 as before
+            if (raw instanceof String) throw e;
+            // A bug in the page's own code, not in the request: a 500 that names the prop, not a 400 for the visitor
+            throw new IllegalArgumentException("Prop '" + name + "' got " + (raw == null ? "null" : raw.getClass().getSimpleName()
+                + " " + LogText.line(String.valueOf(raw))) + ", which a " + target.getSimpleName() + " parameter can't take: "
+                + e.getMessage());
         }
     }
 
@@ -343,11 +365,21 @@ public abstract class LynBase {
         return out;
     }
 
-    /** Sorted copy, by string value. */
+    /**
+     * Sorted copy in natural order: numbers by value (10 after 9), before everything else, which sorts as text
+     * (String.compareTo). The browser's sort(list) is the same.
+     */
     protected static <T> List<T> sort(Collection<T> list) {
         List<T> out = list != null ? new ArrayList<>(list) : new ArrayList<T>();
-        out.sort((a, b) -> str(a).compareTo(str(b)));
+        out.sort(LynBase::naturalCompare);
         return out;
+    }
+
+    static int naturalCompare(Object a, Object b) {
+        boolean an = a instanceof Number, bn = b instanceof Number;
+        if (an && bn) return Double.compare(((Number) a).doubleValue(), ((Number) b).doubleValue());
+        if (an != bn) return an ? -1 : 1;
+        return str(a).compareTo(str(b));
     }
 
     /** Sorted copy using cmp, which compiles to the same (a, b) => number function in the browser. */

@@ -120,6 +120,200 @@
     }
     return true;
   }
+  function naturalCompare(a, b) {
+    // sort(list) and a TreeSet: numbers first, in numeric order, then everything else as text (String.compareTo)
+    const an = typeof a === 'number';
+    const bn = typeof b === 'number';
+    if (an && bn) return compareDouble(a, b);
+    if (an !== bn) return an ? -1 : 1;
+    return compareStr(toStr(a), toStr(b));
+  }
+  function javaError(type, message) {
+    // An Error that knows the Java exception type it stands for: catch clauses for other types let it through
+    const err = new Error(message === undefined || message === null ? '' : toStr(message));
+    err.javaType = type;
+    err.name = type;
+    return err;
+  }
+  function excIs(type, want) {
+    // Whether the Java exception type `type` is `want` or one of its subclasses
+    const parents = {
+      Exception: 'Throwable', Error: 'Throwable', RuntimeException: 'Exception',
+      IllegalArgumentException: 'RuntimeException', IllegalStateException: 'RuntimeException',
+      NumberFormatException: 'IllegalArgumentException', NullPointerException: 'RuntimeException',
+      ArithmeticException: 'RuntimeException', ClassCastException: 'RuntimeException',
+      IndexOutOfBoundsException: 'RuntimeException', ArrayIndexOutOfBoundsException: 'IndexOutOfBoundsException',
+      StringIndexOutOfBoundsException: 'IndexOutOfBoundsException', NegativeArraySizeException: 'RuntimeException',
+      UnsupportedOperationException: 'RuntimeException', NoSuchElementException: 'RuntimeException',
+      ConcurrentModificationException: 'RuntimeException'
+    };
+    for (let t = type, n = 0; t && n < 20; n++) {
+      if (t === want) return true;
+      if (t === 'Throwable') return false;
+      t = parents[t] || (/Error$/.test(t) ? 'Error' : 'RuntimeException');
+    }
+    return false;
+  }
+  function charOf(c) {
+    // A Java char in the browser is a one-character string; an int code point also works
+    return typeof c === 'number' ? String.fromCharCode(c) : toStr(c);
+  }
+  function stringIndex(s, i, len) {
+    if (typeof i !== 'number' || i < 0 || i > len) {
+      throw javaError('StringIndexOutOfBoundsException', 'index ' + i + ', length ' + s.length);
+    }
+    return i;
+  }
+  function javaSplit(s, regex, limit) {
+    // String.split(regex[, limit]): a regex, trailing empty strings dropped (limit 0), no leading empty one for a
+    // zero-width match at the start
+    const lim = limit === undefined || limit === null ? 0 : limit;
+    if (s === '') return [''];
+    const rx = new RegExp(toStr(regex), 'g');
+    const out = [];
+    let last = 0;
+    let m;
+    while ((m = rx.exec(s)) !== null) {
+      if (m[0] === '') {
+        if (m.index >= s.length) break;
+        if (m.index === 0) { rx.lastIndex++; continue; }
+      }
+      if (lim > 0 && out.length === lim - 1) break;
+      out.push(s.slice(last, m.index));
+      last = m.index + m[0].length;
+      if (m[0] === '') rx.lastIndex++;
+    }
+    out.push(s.slice(last));
+    if (lim === 0) while (out.length && out[out.length - 1] === '') out.pop();
+    return out;
+  }
+  function replaceLiteral(s, from, to) {
+    // String.replace(CharSequence, CharSequence): every occurrence, the replacement taken literally
+    if (from === '') {
+      let out = to;
+      for (const ch of s.split('')) out += ch + to;
+      return out;
+    }
+    return s.split(from).join(to);
+  }
+  function javaReplacement(r) {
+    // Java's replacement syntax ($1, \$ for a dollar) in JavaScript's ($1, $$ for a dollar)
+    return toStr(r).replace(/\\(.)|\$(\d+)|\$/g, (m, esc, n) => (esc !== undefined ? (esc === '$' ? '$$' : esc) : (n !== undefined ? '$' + n : '$$')));
+  }
+  function stringCall(r, m, a) {
+    switch (m) {
+      case 'length': return r.length;
+      case 'isEmpty': return r.length === 0;
+      case 'contains': return r.includes(toStr(a[0]));
+      case 'indexOf': return r.indexOf(charOf(a[0]), a[1]);
+      case 'lastIndexOf': return a.length > 1 ? r.lastIndexOf(charOf(a[0]), a[1]) : r.lastIndexOf(charOf(a[0]));
+      case 'charAt': {
+        if (typeof a[0] !== 'number' || a[0] < 0 || a[0] >= r.length) {
+          throw javaError('StringIndexOutOfBoundsException', 'index ' + a[0] + ', length ' + r.length);
+        }
+        return r[a[0]];
+      }
+      case 'substring': {
+        const from = stringIndex(r, a[0], r.length);
+        const to = a.length > 1 ? stringIndex(r, a[1], r.length) : r.length;
+        if (to < from) throw javaError('StringIndexOutOfBoundsException', 'begin ' + from + ', end ' + to + ', length ' + r.length);
+        return r.substring(from, to);
+      }
+      case 'trim': return javaTrim(r);
+      case 'strip': return r.trim();
+      case 'isBlank': return r.trim() === '';
+      case 'replace': return replaceLiteral(r, charOf(a[0]), charOf(a[1]));
+      case 'replaceAll': return r.replace(new RegExp(toStr(a[0]), 'g'), javaReplacement(a[1]));
+      case 'replaceFirst': return r.replace(new RegExp(toStr(a[0])), javaReplacement(a[1]));
+      case 'matches': return new RegExp('^(?:' + toStr(a[0]) + ')$').test(r);
+      case 'split': return javaSplit(r, a[0], a[1]);
+      case 'toCharArray': return r.split('');
+      case 'equalsIgnoreCase': return a[0] !== null && a[0] !== undefined && r.toLowerCase() === toStr(a[0]).toLowerCase();
+      case 'compareTo':
+      case 'compareToIgnoreCase': {
+        // String.compareTo: the difference of the first chars that differ, else of the lengths
+        const x = m === 'compareTo' ? r : r.toLowerCase();
+        const y = m === 'compareTo' ? toStr(a[0]) : toStr(a[0]).toLowerCase();
+        const n = Math.min(x.length, y.length);
+        for (let i = 0; i < n; i++) if (x.charCodeAt(i) !== y.charCodeAt(i)) return x.charCodeAt(i) - y.charCodeAt(i);
+        return x.length - y.length;
+      }
+      case 'concat': return r + toStr(a[0]);
+      case 'toString': return r;
+      case 'hashCode': {
+        let h = 0;
+        for (let i = 0; i < r.length; i++) h = (Math.imul(31, h) + r.charCodeAt(i)) | 0;
+        return h;
+      }
+      default: return undefined;
+    }
+  }
+  function listCall(r, m, a) {
+    const at = (i, size) => {
+      if (typeof i !== 'number' || i < 0 || i >= size) throw javaError('IndexOutOfBoundsException', 'Index ' + i + ' out of bounds for length ' + r.length);
+      return i;
+    };
+    switch (m) {
+      case 'contains': return r.some((x) => javaEquals(x, a[0]));
+      case 'indexOf': return r.findIndex((x) => javaEquals(x, a[0]));
+      case 'lastIndexOf': { for (let i = r.length - 1; i >= 0; i--) if (javaEquals(r[i], a[0])) return i; return -1; }
+      case 'add':
+        if (a.length > 1) { r.splice(at(a[0], r.length + 1), 0, a[1]); return undefined; }
+        r.push(a[0]);
+        return true;
+      case 'addAll':
+        if (a.length > 1) { r.splice(at(a[0], r.length + 1), 0, ...(a[1] || [])); return true; }
+        r.push(...(a[0] || []));
+        return true;
+      case 'remove': {
+        // remove(int index) for a number, remove(Object) for anything else (as Java picks for an int and an Object)
+        if (typeof a[0] === 'number') return r.splice(at(a[0], r.length), 1)[0];
+        const i = r.findIndex((x) => javaEquals(x, a[0]));
+        if (i >= 0) r.splice(i, 1);
+        return i >= 0;
+      }
+      case 'removeIf': {
+        let removed = false;
+        for (let i = r.length - 1; i >= 0; i--) if (a[0](r[i])) { r.splice(i, 1); removed = true; }
+        return removed;
+      }
+      case 'set': { const old = r[at(a[0], r.length)]; r[a[0]] = a[1]; return old; }
+      case 'clear': r.length = 0; return undefined;
+      case 'subList': {
+        if (a[0] < 0 || a[1] > r.length || a[0] > a[1]) throw javaError('IndexOutOfBoundsException', 'fromIndex ' + a[0] + ', toIndex ' + a[1] + ', size ' + r.length);
+        return r.slice(a[0], a[1]);
+      }
+      case 'sort': r.sort(a[0] ? a[0] : naturalCompare); return undefined;
+      case 'forEach': r.forEach((x) => a[0](x)); return undefined;
+      case 'toString': return javaString(r);
+      case 'length': return undefined;
+      default: return undefined;
+    }
+  }
+  function mapCall(r, m, a) {
+    const k = a.length ? javaString(a[0]) : '';
+    const has = Object.prototype.hasOwnProperty.call(r, k);
+    switch (m) {
+      case 'containsKey': return has;
+      case 'containsValue': return mapKeys(r).some((x) => javaEquals(r[x], a[0]));
+      case 'getOrDefault': return has ? r[k] : a[1];
+      case 'put': { const old = has ? r[k] : null; putKey(r, k, a[1]); return old; }
+      case 'putIfAbsent': { if (has && r[k] !== null && r[k] !== undefined) return r[k]; putKey(r, k, a[1]); return null; }
+      case 'putAll': { if (isPlainMap(a[0])) for (const x of mapKeys(a[0])) putKey(r, x, a[0][x]); return undefined; }
+      case 'remove': {
+        const old = has ? r[k] : null;
+        if (has) { if (php.delKey) php.delKey(r, k); else delete r[k]; }
+        return old;
+      }
+      case 'clear': for (const x of mapKeys(r)) { if (php.delKey) php.delKey(r, x); else delete r[x]; } return undefined;
+      case 'keySet': return mapKeys(r).slice();
+      case 'values': return mapKeys(r).map((x) => r[x]);
+      case 'entrySet': return mapKeys(r).map((x) => ({ getKey: () => x, getValue: () => r[x], setValue: (v) => { const o = r[x]; putKey(r, x, v); return o; } }));
+      case 'forEach': for (const x of mapKeys(r)) a[0](x, r[x]); return undefined;
+      case 'toString': return javaString(r);
+      default: return undefined;
+    }
+  }
   function lynPermissions() {
     if (Array.isArray(global.__lyn_permissions)) return global.__lyn_permissions;
     if (global.document && typeof global.document.querySelector === 'function') {
@@ -229,16 +423,158 @@
       return fn ? arr.filter((v, i) => jv.truthy(fn(v, i))).length : arr.length;
     },
     sort(arr, cmp) {
+      // A sorted copy: by cmp, else numbers in numeric order before the rest as text (as LynBase.sort)
       if (!Array.isArray(arr)) return [];
       const copy = arr.slice();
-      return cmp ? copy.sort(cmp) : copy.sort((a, b) => compareStr(toStr(a), toStr(b)));
+      return cmp ? copy.sort(cmp) : copy.sort(naturalCompare);
     },
     reverse(arr) {
       return Array.isArray(arr) ? arr.slice().reverse() : Array.from(toStr(arr)).reverse().join('');
     },
     concat(arr, item) {
+      // A copy with item appended as one element, a list too (List.add, as on the server)
       const base = Array.isArray(arr) ? arr : [];
-      return Array.isArray(item) ? base.concat(item) : base.concat([item]);
+      return base.concat([item]);
+    },
+    exc(type, message) {
+      // new IllegalStateException(msg) and the other Java exceptions: an Error with the message and the Java type
+      return javaError(type, message);
+    },
+    caught(err, types) {
+      // Whether a catch clause for types takes err: by Java type for an exception browser code threw, and any clause
+      // for an error the browser raised itself (a TypeError, a failed server call), which has no Java type
+      const t = err && err.javaType;
+      if (!t) return true;
+      return types.some((want) => excIs(t, want));
+    },
+    type(name) {
+      // x instanceof T, for the Java types data has in the browser
+      const test = (v) => {
+        switch (name) {
+          case 'Object': return v !== null && v !== undefined;
+          case 'String': case 'CharSequence': return typeof v === 'string';
+          case 'Character': return typeof v === 'string' && v.length === 1;
+          case 'Number': case 'Double': case 'Float': return typeof v === 'number';
+          case 'Integer': case 'Long': case 'Short': case 'Byte': return typeof v === 'number' && Number.isInteger(v);
+          case 'Boolean': return typeof v === 'boolean';
+          case 'List': case 'ArrayList': case 'LinkedList': case 'Collection': case 'Iterable':
+          case 'Set': case 'HashSet': case 'LinkedHashSet': case 'TreeSet': return Array.isArray(v);
+          case 'Map': case 'HashMap': case 'LinkedHashMap': case 'TreeMap': return isPlainMap(v);
+          default: return v instanceof Error && (!v.javaType ? (name === 'Throwable' || name === 'Exception' || name === 'RuntimeException') : excIs(v.javaType, name));
+        }
+      };
+      return { [Symbol.hasInstance]: test };
+    },
+    cast(v, type) {
+      // (int) x, (long) x, (char) x, (double) x ...: as Java converts; a char is a one-character string here
+      if (type === 'char') {
+        if (typeof v === 'string') return v;
+        return String.fromCharCode(toIntValue(toNum(v)) & 0xffff);
+      }
+      const n = typeof v === 'string' && v.length === 1 ? v.charCodeAt(0) : (typeof v === 'number' ? v : toNum(v));
+      switch (type) {
+        case 'int': return toIntValue(n);
+        case 'long': return Number.isNaN(n) ? 0 : Math.max(-9223372036854775808, Math.min(9223372036854775807, Math.trunc(n))) || 0;
+        case 'short': return (toIntValue(n) << 16) >> 16;
+        case 'byte': return (toIntValue(n) << 24) >> 24;
+        default: return n;
+      }
+    },
+    call(r, m, ...a) {
+      // r.m(...a) for a Java method: the Java behaviour for strings, lists, maps, numbers and booleans, the object's
+      // own method for anything else (an element's classList.add, a URLSearchParams.set)
+      if (r === null || r === undefined) {
+        throw javaError('NullPointerException', 'Cannot invoke "' + m + '()" because the value is null');
+      }
+      let out;
+      if (typeof r === 'string') out = stringCall(r, m, a);
+      else if (Array.isArray(r)) out = listCall(r, m, a);
+      else if (isPlainMap(r)) out = mapCall(r, m, a);
+      else if (typeof r === 'number') {
+        if (m === 'intValue') return toIntValue(r);
+        if (m === 'longValue') return Math.trunc(r) || 0;
+        if (m === 'doubleValue' || m === 'floatValue') return r;
+        if (m === 'toString') return numStr(r);
+        if (m === 'compareTo') return compareDouble(r, toNum(a[0]));
+      } else if (typeof r === 'boolean') {
+        if (m === 'booleanValue') return r;
+        if (m === 'toString') return String(r);
+        if (m === 'compareTo') return r === a[0] ? 0 : (r ? 1 : -1);
+      }
+      if (out !== undefined || (typeof r !== 'string' && (Array.isArray(r) || isPlainMap(r)) && ['add', 'clear', 'sort', 'forEach', 'putAll'].includes(m))) {
+        return out === undefined ? null : out;
+      }
+      const f = r[m];
+      if (typeof f !== 'function') throw new TypeError(m + '() is not a method of ' + javaString(r));
+      return f.apply(r, a);
+    },
+    parseInt(v, radix, kind) {
+      // Integer.parseInt / Long.parseLong ...: digits only (an optional sign), in range, or a NumberFormatException
+      if (typeof v === 'number') return v;
+      if (v === null || v === undefined) throw javaError('NumberFormatException', 'Cannot parse null string: null');
+      const s = toStr(v);
+      const base = radix === undefined || radix === null ? 10 : radix;
+      const digits = '0123456789abcdefghijklmnopqrstuvwxyz'.slice(0, base);
+      const body = s.replace(/^[+-]/, '');
+      const fail = () => javaError('NumberFormatException', 'For input string: "' + s + '"' + (base === 10 ? '' : ' under radix ' + base));
+      if (body === '' || [...body.toLowerCase()].some((ch) => !digits.includes(ch))) throw fail();
+      const n = parseInt(s, base);
+      const range = { int: 2147483648, long: 9223372036854775808, short: 32768, byte: 128 }[kind || 'int'];
+      if (n >= range || n < -range) throw fail();
+      return n;
+    },
+    parseDouble(v) {
+      // Double.parseDouble: Java's number syntax, or a NumberFormatException
+      if (typeof v === 'number') return v;
+      if (v === null || v === undefined) throw javaError('NullPointerException', 'Cannot parse null');
+      const n = parseDouble(v);
+      if (n === null) throw javaError('NumberFormatException', toStr(v).trim() === '' ? 'empty String' : 'For input string: "' + toStr(v) + '"');
+      return n;
+    },
+    compare(a, b) {
+      // Integer.compare, Double.compare, Character.compare, Boolean.compare
+      if (typeof a === 'boolean' && typeof b === 'boolean') return a === b ? 0 : (a ? 1 : -1);
+      if (typeof a === 'string' && typeof b === 'string') return a.charCodeAt(0) - b.charCodeAt(0);
+      return compareDouble(toNum(a), toNum(b));
+    },
+    character(test, c) {
+      // Character.isDigit(c) and the other Character tests (Unicode categories, as Java has them)
+      const ch = charOf(c);
+      switch (test) {
+        case 'isDigit': return /^\p{Nd}$/u.test(ch);
+        case 'isLetter': return /^\p{L}$/u.test(ch);
+        case 'isLetterOrDigit': return /^[\p{L}\p{Nd}]$/u.test(ch);
+        case 'isAlphabetic': return /^\p{Alphabetic}$/u.test(ch);
+        case 'isWhitespace': return /^[\t\n\u000B\f\r\u001C-\u001F]$/.test(ch) || (/^[\p{Zs}\u2028\u2029]$/u.test(ch) && !/^[\u00A0\u2007\u202F]$/.test(ch));
+        case 'isSpaceChar': return /^[\p{Zs}\u2028\u2029]$/u.test(ch);
+        case 'isUpperCase': return /^\p{Lu}$/u.test(ch);
+        case 'isLowerCase': return /^\p{Ll}$/u.test(ch);
+        case 'toUpperCase':
+        case 'toLowerCase': {
+          const mapped = test === 'toUpperCase' ? ch.toUpperCase() : ch.toLowerCase();
+          const one = mapped.length === 1 ? mapped : ch; // one char maps to one char (Java keeps a sharp s as it is)
+          return typeof c === 'number' ? one.charCodeAt(0) : one;
+        }
+        default: return false;
+      }
+    },
+    round(x) {
+      // Math.round: half up, NaN is 0
+      const n = Math.round(toNum(x));
+      return Number.isNaN(n) ? 0 : (n || 0);
+    },
+    floorDiv(a, b) {
+      if (b === 0) throw javaError('ArithmeticException', '/ by zero');
+      return Math.floor(a / b);
+    },
+    floorMod(a, b) {
+      if (b === 0) throw javaError('ArithmeticException', '/ by zero');
+      return ((a % b) + b) % b;
+    },
+    newArray(n, fill) {
+      // new int[n], new String[n]: n elements, 0 / false / null
+      if (n < 0) throw javaError('NegativeArraySizeException', String(n));
+      return new Array(toIntValue(toNum(n))).fill(fill);
     },
     keys(m) {
       return isPlainMap(m) ? mapKeys(m) : [];

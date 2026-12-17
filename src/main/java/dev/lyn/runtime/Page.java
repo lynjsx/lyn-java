@@ -16,6 +16,8 @@ public final class Page {
         public String path = "/";
         public Map<String, String> query = new LinkedHashMap<>();
         public Map<String, String> params = new LinkedHashMap<>();
+        /** The HTTP request being answered (null when rendering outside one, e.g. in a test). */
+        public dev.lyn.http.LynRequest request;
     }
 
     private static final ThreadLocal<State> CURRENT = ThreadLocal.withInitial(State::new);
@@ -24,6 +26,7 @@ public final class Page {
 
     public static State reset(String title, String path, Map<String, String> query, Map<String, String> params) {
         State st = new State();
+        st.request = CURRENT.get().request; // the request outlives the page's own state
         st.title = title;
         st.path = path == null ? "/" : path;
         if (query != null) st.query.putAll(query);
@@ -116,6 +119,8 @@ public final class Page {
     }
 
     public static String path() { return CURRENT.get().path; }
+    /** The request this page answers: cookies, headers, the client address. Null outside an HTTP request. */
+    public static dev.lyn.http.LynRequest request() { return CURRENT.get().request; }
     public static String query(String key) { return CURRENT.get().query.get(key); }
     public static String param(String key) {
         State s = CURRENT.get();
