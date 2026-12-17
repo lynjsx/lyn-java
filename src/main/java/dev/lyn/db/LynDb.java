@@ -238,12 +238,15 @@ public final class LynDb {
 
         public boolean execute(String sql, List<Object> params) {
             if (jdbc != null) {
+                lockJdbc();
                 try (PreparedStatement ps = jdbc.prepareStatement(sql)) {
                     bindJdbc(ps, params);
                     ps.executeUpdate();
                     return true;
                 } catch (SQLException e) {
                     throw new RuntimeException("JDBC execute error: " + e.getMessage(), e);
+                } finally {
+                    jdbcLock.unlock();
                 }
             }
             ensureWal();
@@ -256,6 +259,7 @@ public final class LynDb {
         @SuppressWarnings("unchecked")
         public List<Map<String, Object>> query(String sql, List<Object> params) {
             if (jdbc != null) {
+                lockJdbc();
                 try (PreparedStatement ps = jdbc.prepareStatement(sql)) {
                     bindJdbc(ps, params);
                     try (ResultSet rs = ps.executeQuery()) {
@@ -271,6 +275,8 @@ public final class LynDb {
                     }
                 } catch (SQLException e) {
                     throw new RuntimeException("JDBC query error: " + e.getMessage(), e);
+                } finally {
+                    jdbcLock.unlock();
                 }
             }
             ensureWal();
@@ -349,6 +355,7 @@ public final class LynDb {
         }
 
         public Long insertJdbc(String sql, List<Object> params) {
+            lockJdbc();
             try (PreparedStatement ps = jdbc.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
                 bindJdbc(ps, params);
                 ps.executeUpdate();
@@ -361,6 +368,8 @@ public final class LynDb {
                 return null;
             } catch (SQLException e) {
                 throw new RuntimeException("JDBC insert error: " + e.getMessage(), e);
+            } finally {
+                jdbcLock.unlock();
             }
         }
 
@@ -370,6 +379,25 @@ public final class LynDb {
         }
 
         // ---- Transactions (JDBC connections) ----
+
+        /**
+         * Held for each statement on the JDBC connection, and by transaction() from BEGIN to COMMIT: every thread shares
+         * the connection, so a write another request made meanwhile would join the transaction and vanish if it rolled
+         * back.
+         */
+        private final java.util.concurrent.locks.ReentrantLock jdbcLock = new java.util.concurrent.locks.ReentrantLock();
+        private static final long LOCK_WAIT_SECONDS = 30;
+
+        private void lockJdbc() {
+            try {
+                if (jdbcLock.tryLock(LOCK_WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)) return;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException("Interrupted while waiting for the JDBC connection", e);
+            }
+            throw new RuntimeException("The JDBC connection was busy with another thread's transaction for " + LOCK_WAIT_SECONDS
+                + " s (a transaction() that waits for another thread's write can't finish)");
+        }
 
         /** Levels of transaction() open on this connection: 1 is the outermost, deeper ones are SAVEPOINTs. */
         private volatile int txDepth = 0;
@@ -393,7 +421,8 @@ public final class LynDb {
             }
             List<Runnable> committed;
             T result;
-            synchronized (this) {
+            lockJdbc();
+            try {
                 boolean outermost;
                 Savepoint savepoint = null;
                 try {
@@ -427,6 +456,8 @@ public final class LynDb {
                     afterCommitLevels.get(afterCommitLevels.size() - 1).addAll(committed);
                     return result;
                 }
+            } finally {
+                jdbcLock.unlock();
             }
             // Outside the lock; still deferred if a transaction begun on the connection itself is open
             for (Runnable r : committed) afterCommit(r);
@@ -445,7 +476,7 @@ public final class LynDb {
                 try {
                     jdbc.setAutoCommit(true);
                 } catch (SQLException e) {
-                    System.err.println("[lyn] could not restore JDBC auto-commit: " + e.getMessage());
+                    System.err.println("[lyn] could not restore JDBC auto-commit: " + dev.lyn.util.LogText.line(e.getMessage()));
                 }
             }
             return level;
@@ -481,7 +512,8 @@ public final class LynDb {
          * runs once the transaction is over, however it ended, at the next afterCommit() or {@link #flushDeferred()}.
          */
         public void afterCommit(Runnable work) {
-            synchronized (this) {
+            lockJdbc();
+            try {
                 if (txDepth > 0) {
                     afterCommitLevels.get(afterCommitLevels.size() - 1).add(work);
                     return;
@@ -490,6 +522,8 @@ public final class LynDb {
                     deferred.add(work);
                     return;
                 }
+            } finally {
+                jdbcLock.unlock();
             }
             flushDeferred();
             runAfterCommit(work);
@@ -498,10 +532,13 @@ public final class LynDb {
         /** Runs work afterCommit() held for a transaction begun on the JDBC connection, if it has ended. */
         public void flushDeferred() {
             List<Runnable> pending;
-            synchronized (this) {
+            lockJdbc();
+            try {
                 if (deferred.isEmpty() || inTransaction()) return;
                 pending = new ArrayList<>(deferred);
                 deferred.clear();
+            } finally {
+                jdbcLock.unlock();
             }
             for (Runnable r : pending) runAfterCommit(r);
         }
@@ -511,7 +548,7 @@ public final class LynDb {
                 work.run();
             } catch (RuntimeException e) {
                 // The data is committed: a failing listener mustn't look like a failed write
-                System.err.println("[lyn] afterCommit work failed: " + e);
+                System.err.println("[lyn] afterCommit work failed: " + dev.lyn.util.LogText.line(String.valueOf(e)));
             }
         }
     }
