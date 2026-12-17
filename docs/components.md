@@ -57,6 +57,52 @@ List<Map<String, Object>> visible = eq(filter, "all")
 
 Whenever `tasks` or `filter` changes in the browser, `visible` recomputes automatically.
 
+A local that references no state (`List<String> ids = loadIds();`, `String label = "Total";`) and that the island's
+markup or handlers use is computed once, on the server, and sent to the browser with the island's state. It doesn't
+change in the browser unless a handler assigns it. Its value must be data (text, numbers, booleans, lists, maps):
+
+```java
+public LynNode Parity() {
+    List<String> ids = parityIds();                     // a server call, made once while rendering
+    int round = state(0);
+    return (
+        <div>
+            <button onClick={() -> { round = round + 1; }}>Again</button>
+            <ul>{map(ids, id -> (<li>{id + " #" + round}</li>))}</ul>
+        </div>
+    );
+}
+```
+
+## Children
+
+Markup between a component's tags arrives in its `children` parameter, which is a `LynNode` (several elements and text
+included):
+
+```java
+public LynNode Card(String title, LynNode children) {
+    return (<section class="card"><h2>{title}</h2>{children}</section>);
+}
+
+<Card title="Totals"><p>3 open</p><p>2 done</p></Card>
+<Card title="Note">plain text works too</Card>
+```
+
+`children={...}` as a prop works the same way. A layout reads it as `props.get("children")` (see [Pages](pages.md)).
+
+## What JSX Renders
+
+- `{text}` and `{number}` render as text, escaped; `{null}` renders nothing.
+- `{true}` and `{false}` render nothing, so `{open && "Open"}`-style conditions don't print `false`. Write `{str(flag)}`
+  to show `true` or `false`.
+- `{list}` of nodes renders each one; `{node}` (a `LynNode`) renders as it is.
+- `key={...}` on the elements a `map(...)` returns gives each row an identity: when the list changes order, each row's
+  element moves with its data instead of being rewritten, so inputs keep what was typed, their focus and their caret.
+  The `key` attribute itself is not in the HTML. Keys must be unique within the list (text or numbers); without keys,
+  rows are matched by position.
+- Rows placed directly in a `<table>` (`<table>{map(rows, r -> (<tr>...</tr>))}</table>`) are put in a `<tbody>`, as
+  the browser's HTML parser would, so updates find them.
+
 ## Reactive HTTP & Uploads (`call()`)
 
 `call(url, opts)` returns a `LynCall` with 6 reactive members: `.data`, `.status`, `.error`, `.loading`, `.progress` (0–100% upload progress via `XMLHttpRequest`), and `.run(...)`:
@@ -75,7 +121,7 @@ You can also pass a Java lambda callback to `call(() -> fetchReport(id))` to tra
 
 ## Zero `async`/`await` Server Calls
 
-Calling any server function defined in the file from an event handler compiles automatically to an `async` handler awaiting `__lyn.callServer(fn, args)`:
+Calling a public server function from an event handler, whether it is defined in the same file or in any other `.lynj` file of the project, compiles automatically to an `async` handler awaiting `__lyn.callServer(fn, args)`:
 
 ```java
 public Map<String, Object> rename(String id, String name) {

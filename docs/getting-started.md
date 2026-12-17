@@ -44,6 +44,7 @@ my-app/
 ├── public/
 │   └── style.css             # Static files served directly at /style.css
 ├── src/                      # Optional helper .java classes compiled with .lynj
+│   ├── AppSetup.java         # Optional: sessions, middleware, auth checker (see "App Setup")
 │   └── AppStore.java
 └── ui/
     ├── api/
@@ -102,6 +103,63 @@ Set `LYN_ENV=production` (`APP_ENV=production` and the value `prod` work too), o
 Every response also gets `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin` and `Cross-Origin-Opener-Policy: same-origin` unless the app set its own (a page that relies on `window.opener` across origins, such as an OAuth popup, sets `Cross-Origin-Opener-Policy: same-origin-allow-popups`).
 | `service_only` | `false` | Service-mesh node: every RPC must carry a valid signature (same as `lynj serve --service`) |
 
+## Helper Classes in `src/`
+
+`.lynj` code compiles into the package `dev.lyn.compiled`. Give a helper class that package and `.lynj` files use it
+with no import:
+
+```java
+// src/AppStore.java
+package dev.lyn.compiled;
+
+public final class AppStore {
+    public static String hello() { return "hi"; }
+}
+```
+
+```java
+// ui/pages/index.lynj
+public LynNode Index() {
+    return (<p>{AppStore.hello()}</p>);
+}
+```
+
+A helper in a package of your own (`package app;`) needs `import app.*;` at the top of each `.lynj` file that uses it.
+A helper without a `package` line can't be used from `.lynj` code at all (Java's unnamed package is invisible to named
+packages), so `lynj check` reports it at the helper file. Helpers run on the server; browser code calls them through
+a server function.
+
+## App Setup (`src/AppSetup.java`)
+
+`lynj serve` builds the `LynApp` itself. To add sessions, middleware, an auth checker or the live allowlist, put a
+class with `public static void configure(LynApp app)` in `src/`. Every `LynApp` for the project runs it once, when it
+starts (`lynj serve`, `LynApp.fromDir(...)`, `LynAppTester`):
+
+```java
+// src/AppSetup.java
+package dev.lyn.compiled;
+
+import dev.lyn.http.LynApp;
+import dev.lyn.http.LynResponse;
+
+public final class AppSetup {
+    public static void configure(LynApp app) {
+        app.use(LynApp.sessionMiddleware("lyn_session"));
+        app.use((req, next) -> {
+            LynResponse res = next.apply(req);
+            res.headers.put("X-App", "taskboard");
+            return res;
+        });
+        app.project().liveHub().allow("tasks");
+    }
+}
+```
+
+`dev.lyn.compiled.AppSetup` is found by its name; another class can be named in `lyn.json` as
+`"bootstrap": "app.Setup"` (a named class that is missing or has no static `configure(LynApp)` stops startup). The
+setup runs once per start: after editing it, restart `lynj serve` (hot reload recompiles `.lynj` files and helpers, but
+doesn't run the setup again).
+
 ## Booting Programmatically from Java
 
 ```java
@@ -118,6 +176,10 @@ public class Main {
     }
 }
 ```
+
+`DevServer(app, host, port, quiet)`: with `quiet` false the server prints its address (and Studio's, and a warning
+when dev mode listens beyond loopback) at start; `true` (what tests use) keeps it silent. A `main()` like this is only needed when you embed Lyn in your own program: `lynj serve` with
+`src/AppSetup.java` covers sessions and middleware.
 
 ## Java 8 Through Latest Compatibility
 
