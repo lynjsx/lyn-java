@@ -64,6 +64,11 @@ public final class HardeningRound2Test {
         CASES.put("underscoreHeadersAreOtherHeaders", HardeningRound2Test::underscoreHeadersAreOtherHeaders);
         CASES.put("guardsThatWouldBeIgnored", HardeningRound2Test::guardsThatWouldBeIgnored);
         CASES.put("layoutAndChildGuards", HardeningRound2Test::layoutAndChildGuards);
+        CASES.put("guardsRunOnEveryTarget", HardeningRound2Test::guardsRunOnEveryTarget);
+        CASES.put("guardsThatCannotRun", HardeningRound2Test::guardsThatCannotRun);
+        CASES.put("grantsEndWithTheRequest", HardeningRound2Test::grantsEndWithTheRequest);
+        CASES.put("guardArgumentsAreRead", HardeningRound2Test::guardArgumentsAreRead);
+        CASES.put("startupLoginIsNotEveryones", HardeningRound2Test::startupLoginIsNotEveryones);
         CASES.put("consoleAppliesFunctionGuards", HardeningRound2Test::consoleAppliesFunctionGuards);
         CASES.put("pathsThatLookAlike", HardeningRound2Test::pathsThatLookAlike);
         CASES.put("longMultipartBoundary", HardeningRound2Test::longMultipartBoundary);
@@ -1018,6 +1023,138 @@ public final class HardeningRound2Test {
         ok(html.contains("CONFIDENTIAL"), "...and shows it to signed-in users");
     }
 
+    /** Every guard on every kind of target it can be put on: three requests by a guest never get more than the guard allows. */
+    private static void guardsRunOnEveryTarget() throws Exception {
+        String node = "public LynNode Target() { return (<b>CONFIDENTIAL</b>); }", fn = "String target() { return \"CONFIDENTIAL\"; }";
+        String island = "public LynNode Target() { String q = state(\"CONFIDENTIAL\"); return (<b onClick={() -> { q = \"\"; }}>{q}</b>); }";
+        String layout = "public LynNode Wrap(Object children) { return (<i>{children}</i>); }";
+        for (String guard : new String[] { "@Auth\n", "@Auth(\"admin\")\n", "@Permission(\"a.b\")\n", "@Permission(value = \"a.b\", fallback = \"Nope\")\n",
+                "@Admin(ability = \"a.b\")\n", "@RateLimit(max = 1)\n" }) {
+            boolean rate = guard.startsWith("@RateLimit"), admin = guard.startsWith("@Admin");
+            String[][] targets = {
+                { "page", "/t", null, "ui/pages/t.lynj", guard + node },
+                { "@Route page", "/r", null, "ui/pages/t.lynj", "@Route(\"/r\")\n" + guard + node },
+                { "not_found page", "/nowhere", null, "ui/pages/not_found.lynj", guard + node },
+                { "layout", "/a", null, "ui/pages/a/layout.lynj", guard + layout, "ui/pages/a/index.lynj", node },
+                { "layout around an island", "/a", null, "ui/pages/a/layout.lynj", guard + layout, "ui/pages/a/index.lynj", island },
+                { "component in a page", "/t", null, "ui/pages/t.lynj", "public LynNode T() { return (<p><Target /></p>); }", "ui/components/c.lynj", guard + node },
+                { "island in a page", "/t", null, "ui/pages/t.lynj", "public LynNode T() { return (<p><Target /></p>); }", "ui/components/c.lynj", guard + island },
+                { "endpoint", "/api/t", null, "ui/api/t.lynj", guard + "@Route(\"/api/t\")\npublic " + fn },
+                { "private endpoint", "/api/t", null, "ui/api/t.lynj", guard + "@Route(\"/api/t\")\nprivate " + fn },
+                { "RPC", "/_lyn/rpc", "{\"fn\":\"target\",\"args\":[]}", "ui/api/t.lynj", guard + "public " + fn },
+                { "RPC, named arguments", "/_lyn/rpc", "{\"fn\":\"target\",\"args\":{}}", "ui/api/t.lynj", guard + "public " + fn },
+                { "RPC batch", "/_lyn/rpc", "{\"batch\":[{\"fn\":\"target\",\"args\":[]},{\"fn\":\"target\",\"args\":[]}]}", "ui/api/t.lynj", guard + "public " + fn },
+                { "endpoint over RPC", "/_lyn/rpc", "{\"fn\":\"target\",\"args\":[]}", "ui/api/t.lynj", guard + "@Route(\"/api/t\")\npublic " + fn },
+            };
+            for (String[] t : targets) {
+                if (admin && t[4].contains("LynNode") || rate && t[0].endsWith("in a page")) continue; // compile errors, below
+                Path dir = project(PROD, "ui/pages/index.lynj", HOME);
+                Files.createDirectories(dir.resolve("ui/pages/a"));
+                Files.createDirectories(dir.resolve("ui/components"));
+                Java8.writeString(dir.resolve("ui/components/nope.lynj"), "public LynNode Nope() { return (<i>no</i>); }");
+                for (int i = 3; i < t.length; i += 2) Java8.writeString(dir.resolve(t[i]), t[i + 1]);
+                LynApp app = LynApp.fromDir(dir);
+                int shown = 0;
+                for (int i = 0; i < 3; i++) {
+                    String body = app.handle(req(t[2] == null ? "GET" : "POST", t[1], "", t[2] == null ? headers() : rpcHeaders(), t[2], "203.0.113.1")).body();
+                    if (body.contains("CONFIDENTIAL")) shown++;
+                }
+                ok(shown <= (rate ? 1 : 0), guard.trim() + " on " + t[0] + " runs (" + shown + " of 3 requests by a guest got through)");
+            }
+        }
+    }
+
+    /** Where a guard could never run, or which guard runs would be up to chance, the app doesn't compile. */
+    private static void guardsThatCannotRun() throws Exception {
+        String page = "public LynNode Home() { return (<p><Box /></p>); }", box = "public LynNode Box() { return (<b>x</b>); }";
+        String wrap = "public LynNode Layout(Object children) { return (<i>{children}</i>); }";
+        String[][] projects = {
+            { "a private function", "ui/api/a.lynj", "@Auth(\"admin\")\nprivate String charge() { return \"x\"; }" },
+            { "@RateLimit on a component inside a page", "ui/pages/index.lynj", page, "ui/components/b.lynj", "@RateLimit(max = 1)\n" + box },
+            { "@Admin on a page", "ui/pages/index.lynj", "@Admin(ability = \"x\")\n" + HOME },
+            { "overloads with different guards", "ui/api/a.lynj", "@Auth\npublic String f(String a) { return \"secret\"; }\npublic String f(int a) { return \"open\"; }" },
+            { "a private overload", "ui/api/a.lynj", "private String f(String a) { return \"secret\"; }\npublic String f(int a) { return \"open\"; }" },
+            { "two layouts of one name, one guarded", "ui/pages/layout.lynj", wrap, "ui/pages/a/layout.lynj", "@Auth\n" + wrap },
+        };
+        for (String[] f : projects) {
+            Path dir = project(PROD, "ui/pages/index.lynj", HOME);
+            Files.createDirectories(dir.resolve("ui/pages/a"));
+            Files.createDirectories(dir.resolve("ui/components"));
+            for (int i = 1; i < f.length; i += 2) Java8.writeString(dir.resolve(f[i]), f[i + 1]);
+            String error = null;
+            try { LynApp.fromDir(dir); } catch (RuntimeException e) { error = String.valueOf(e.getMessage()); }
+            ok(error != null && (error.contains("never runs") || error.contains("no effect") || error.contains("different guards")), f[0] + " is a compile error: " + error);
+        }
+        // Same names without guards compile as before
+        LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/a.lynj", "public String g() { return \"1\"; }\nprivate String h() { return g(); }",
+            "ui/api/b.lynj", "public String g() { return \"2\"; }"));
+    }
+
+    private static void grantsEndWithTheRequest() throws Exception {
+        LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/a.lynj", "@Permission(\"reports.view\")\npublic String rep() { return \"CONFIDENTIAL\"; }"));
+        app.use((req, next) -> {
+            if ("1".equals(req.header("x-vip"))) Permissions.grant("reports.view");
+            return next.apply(req);
+        });
+        String call = "{\"fn\":\"rep\",\"args\":[]}";
+        Map<String, String> vip = new LinkedHashMap<>(rpcHeaders());
+        vip.put("X-Vip", "1");
+        eq(200, app.handle(req("POST", "/_lyn/rpc", "", vip, call, "203.0.113.1")).status, "A permission granted in middleware counts for this request");
+        eq(401, app.handle(req("POST", "/_lyn/rpc", "", rpcHeaders(), call, "203.0.113.2")).status, "...and not for the next visitor");
+        int[] other = new int[1];
+        app.use((req, next) -> {
+            if ("1".equals(req.header("x-vip"))) {
+                Permissions.grant("reports.view");
+                Thread t = new Thread(() -> other[0] = app.handle(req("POST", "/_lyn/rpc", "", rpcHeaders(), call, "203.0.113.2")).status);
+                t.start();
+                try { t.join(); } catch (InterruptedException e) { throw new RuntimeException(e); }
+            }
+            return next.apply(req);
+        });
+        app.handle(req("POST", "/_lyn/rpc", "", vip, call, "203.0.113.1"));
+        eq(401, other[0], "...nor for someone served at the same moment");
+    }
+
+    /** A guard whose arguments the compiler doesn't understand must not become a weaker one. */
+    private static void guardArgumentsAreRead() throws Exception {
+        for (String guard : new String[] { "@Auth(ADMIN)", "@Auth(role = \"admin\")", "@Auth(\"admin\", \"owner\")", "@Auth(\"ad\" + \"min\")", "@Auth(\"\")",
+                "@Auth(\"admin\")\n@Auth", "@RateLimit(max = 1)\n@RateLimit(max = 99)", "@RateLimit(1)", "@RateLimit(max = LIMIT)", "@RateLimit(max = 1, every = 60)",
+                "@Permission(KEY)", "@Permission(\"a.b\", \"c.d\")", "@Permission(value = \"a.b\", enforced = true)", "@Permission(perm = \"a.b\")",
+                "@Admin(abilty = \"a.b\")", "@Admin(ability = KEY)", "@Admin(\"a.b\")" }) {
+            boolean compiled = true;
+            try {
+                LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/a.lynj", guard + "\npublic String f() { return \"x\"; }"));
+            } catch (RuntimeException expected) {
+                compiled = false;
+            }
+            ok(!compiled, guard + " is a compile error");
+        }
+        for (String guard : new String[] { "@Auth", "@Auth()", "@Auth(\"admin\")", "@Auth(value = \"admin\")", "@Permission(\"a.b|c.d\")\n@Permission(key = \"e.f\")", "@RateLimit(per = 10, max = 2)" }) {
+            LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/a.lynj", guard + "\npublic String f() { return \"x\"; }"));
+        }
+    }
+
+    /** Already sound: login() at startup belongs to the starting thread, not to the visitors. */
+    private static void startupLoginIsNotEveryones() throws Exception {
+        LynAuth.login(Java8.linkedMap("id", 9, "role", "admin"));
+        int port;
+        try (ServerSocket free = new ServerSocket(0)) { port = free.getLocalPort(); }
+        DevServer server = new DevServer(LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/a.lynj", "@Auth\npublic String sec() { return \"s\"; }")), "127.0.0.1", port, true);
+        server.start();
+        try {
+            for (int i = 0; i < 3; i++) {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL("http://127.0.0.1:" + port + "/_lyn/rpc").openConnection();
+                c.setDoOutput(true);
+                c.setRequestProperty("X-Lyn-Rpc", "1");
+                c.setRequestProperty("Content-Type", "application/json");
+                c.getOutputStream().write("{\"fn\":\"sec\",\"args\":[]}".getBytes(StandardCharsets.UTF_8));
+                eq(401, c.getResponseCode(), "A visitor isn't signed in by a login() made at startup");
+            }
+        } finally {
+            server.stop();
+        }
+    }
+
     /** Already sound: the Admin Console runs a function's own guards as well. */
     private static void consoleAppliesFunctionGuards() throws Exception {
         LynAuth.setSecret(SECRET32);
@@ -1026,7 +1163,8 @@ public final class HardeningRound2Test {
         LynApp app = LynApp.fromDir(project("{\"dev\":false,\"studio\":false}", "ui/pages/index.lynj", HOME, "ui/api/ops.lynj",
             "@Admin(title = \"Refund\")\n@Permission(\"billing.refund\")\npublic String refundAll() { return \"refunded\"; }\n"
             + "@Admin(title = \"Wipe\")\n@Auth(\"owner\")\npublic String wipe() { return \"wiped\"; }\n"
-            + "@Admin(title = \"Ping\")\n@RateLimit(max = 2)\npublic String ping() { return \"pong\"; }"));
+            + "@Admin(title = \"Ping\")\n@RateLimit(max = 2)\npublic String ping() { return \"pong\"; }"
+            + "\n@Admin(title = \"Notes\")\n@Auth\npublic String notes() { return \"notes\"; }"));
         app.admin(AdminPanel.config().ability("admin.access"));
         String sue = cookieOf(admin(app, "POST", "login", null, "{\"email\":\"sue@acme.test\",\"password\":\"pw\"}", "203.0.113.1"));
         String schema = admin(app, "GET", "schema", sue, null, "203.0.113.1").body();
@@ -1037,6 +1175,10 @@ public final class HardeningRound2Test {
             last.put(fn, admin(app, "POST", "invoke", sue, "{\"id\":\"" + m.group(1).replace("ping", fn) + "\",\"args\":{}}", "203.0.113.1").status);
         }
         eq(Java8.<String, Integer>linkedMap("refundAll", 403, "wipe", 403, "ping", 429), last, "The console applies @Permission, @Auth and @RateLimit");
+        String notes = "{\"id\":\"" + m.group(1).replace("ping", "notes") + "\",\"args\":{}}";
+        eq(200, admin(app, "POST", "invoke", sue, notes, "203.0.113.1").status, "A plain @Auth lets her in");
+        app.project().serverRegistry().setAuthChecker((u, ability) -> false);
+        eq(403, admin(app, "POST", "invoke", sue, notes, "203.0.113.1").status, "...until the app's own setAuthChecker() refuses");
     }
 
     /** Already sound: only a trailing slash is ignored in paths. */
