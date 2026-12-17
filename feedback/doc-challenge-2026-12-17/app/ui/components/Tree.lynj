@@ -1,0 +1,11 @@
+public LynNode TreeNode(Map<String, Object> node, int depth) {
+    List<Object> kids = (List<Object>) get(node, "children");
+    return (
+        <li class={size(kids) == 0 ? "leaf" : "branch"} data-depth={depth}>
+            {get(node, "label")}
+            {size(kids) == 0 ? null : (
+                <ul>{map(kids, k -> (<TreeNode node={(Map<String, Object>) k} depth={depth + 1} />))}</ul>
+            )}
+        </li>
+    );
+}

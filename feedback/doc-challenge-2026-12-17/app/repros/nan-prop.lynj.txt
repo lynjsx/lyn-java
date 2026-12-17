@@ -1,0 +1,4 @@
+// ui/components/Show.lynj
+public LynNode Show(Object v) { return (<b>[{str(v)}]</b>); }
+// ui/pages/d.lynj -> GET /d answers 400 {"ok":false,"error":"Invalid value for 'v': expected a Object"}
+public LynNode D() { return (<section><Show v={Double.NaN} /></section>); }

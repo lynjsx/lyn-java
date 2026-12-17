@@ -1,0 +1,26 @@
+public LynNode Index() {
+    String out = state("");
+    List<Object> xs = state(listOf(3, 1, 2));
+    String src = state("a,\"b,c\",d");
+    return (<section>
+      <p id="out">{out}</p>
+      <button id="b1" onClick={() -> { String acc = ""; for (Object x : xs) { acc = acc + x + ";"; } out = "foreach:" + acc; }}>1</button>
+      <button id="b2" onClick={() -> { int n = 0; int k = 0; while (k < 5) { k = k + 1; if (k == 2) continue; if (k == 4) break; n = n + k; } out = "while:" + n; }}>2</button>
+      <button id="b3" onClick={() -> { out = "len:" + src.length() + " char:" + src.charAt(2) + " sub:" + src.substring(1, 4) + " idx:" + src.indexOf("c"); }}>3</button>
+      <button id="b4" onClick={() -> { out = "replace:" + src.replace(",", ";") + " upper:" + src.toUpperCase() + " split:" + str(src.split(",")); }}>4</button>
+      <button id="b6" onClick={() -> { out = "parse:" + Integer.parseInt("42") + " dbl:" + Double.parseDouble("1.5"); }}>6</button>
+      <button id="b7" onClick={() -> { out = "fmt:" + String.format("%.2f", 3.14159); }}>7</button>
+      <button id="b8" onClick={() -> { out = "isDigit:" + Character.isDigit('5'); }}>8</button>
+      <button id="b9" onClick={() -> { String r; switch (toInt(get(xs, 0))) { case 3: r = "three"; break; default: r = "other"; } out = "switch:" + r; }}>9</button>
+      <button id="b10" onClick={() -> { boolean inQ = false; String cur = ""; List<Object> fields = new ArrayList<>(); for (String ch : split(src, "")) { if (eq(ch, "\"")) { inQ = !inQ; } else if (eq(ch, ",") && !inQ) { fields = concat(fields, cur); cur = ""; } else { cur = cur + ch; } } fields = concat(fields, cur); out = "csv:" + str(fields) + " n=" + size(fields); }}>10</button>
+      <button id="b11" onClick={() -> { int i = 0; do { i = i + 2; } while (i < 7); out = "do:" + i; }}>11</button>
+      <button id="b12" onClick={() -> { out = "eqs:" + src.equals("x") + " isEmpty:" + src.isEmpty() + " trim:[" + "  y ".trim() + "]" + " contains:" + src.contains("b"); }}>12</button>
+      <button id="b13" onClick={() -> { List<Object> ys = new ArrayList<>(xs); ys.add(9); ys.remove(0); out = "listmut:" + str(ys) + " orig:" + str(xs); }}>13</button>
+      <button id="b14" onClick={() -> { Map<String, Object> m = new LinkedHashMap<>(); m.put("z", 1); m.put("a", 2); out = "mapmut:" + str(m) + " has:" + m.containsKey("a"); }}>14</button>
+      <button id="b15" onClick={() -> { out = "ternary:" + (size(xs) > 2 ? (size(xs) > 5 ? "big" : "mid") : "small") + " neg:" + (-toInt(get(xs, 0))); }}>15</button>
+      <button id="b16" onClick={() -> { out = "cast:" + ((int) 3.7); }}>16</button>
+      <button id="b17" onClick={() -> { out = "valueOf:" + String.valueOf(2.5) + " intstr:" + Integer.toString(7); }}>17</button>
+      <button id="b18" onClick={() -> { try { throw new IllegalStateException("boom"); } catch (Exception e) { out = "caught:" + e.getMessage(); } }}>18</button>
+      <button id="b19" onClick={() -> { out = "list.size:" + xs.size() + " get:" + xs.get(1) + " contains:" + xs.contains(2); }}>19</button>
+    </section>);
+}

@@ -1,0 +1,9 @@
+// Session data for pages (server-side only).
+public LynNode Field(String label, String name, String value, String error) {
+    return (
+        <p class="field">
+            <label>{label} <input name={name} value={value} /></label>
+            {error == null || error.isEmpty() ? null : (<span class="err" data-field={name}>{error}</span>)}
+        </p>
+    );
+}

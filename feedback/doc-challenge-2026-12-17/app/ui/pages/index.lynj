@@ -1,0 +1,21 @@
+public Map<String, Object> greet(String name) {
+    return mapOf("message", "Hello from Java, " + name + "!");
+}
+
+public LynNode Home() {
+    int count = state(0);
+    String note = state("Ready");
+    Page.title("Home (" + count + ")");
+
+    return (
+        <section class="card">
+            <h1>Welcome to lyn-java-app</h1>
+            <p>Count: <strong>{count}</strong> &middot; {note}</p>
+            <button onClick={() -> { count = count + 1; }}>Increment</button>
+            <button onClick={() -> {
+                Object res = greet("Lyn Java");
+                note = str(get(res, "message"));
+            }}>Call Server</button>
+        </section>
+    );
+}

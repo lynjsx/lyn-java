@@ -1,0 +1,16 @@
+public LynNode L1(String tag, int n) { return (<div class="l1" data-n={n}><L2 tag={tag + "/1"} n={n + 1} /></div>); }
+public LynNode L2(String tag, int n) { return (<div class="l2"><L3 tag={tag + "/2"} n={n + 1} /></div>); }
+public LynNode L3(String tag, int n) { return (<div class="l3"><L4 tag={tag + "/3"} n={n + 1} /></div>); }
+public LynNode L4(String tag, int n) { return (<div class="l4"><L5 tag={tag + "/4"} n={n + 1} /></div>); }
+public LynNode L5(String tag, int n) { return (<div class="l5"><L6 tag={tag + "/5"} n={n + 1} /></div>); }
+public LynNode L6(String tag, int n) { return (<div class="l6"><L7 tag={tag + "/6"} n={n + 1} /></div>); }
+public LynNode L7(String tag, int n) { return (<div class="l7"><L8 tag={tag + "/7"} n={n + 1} /></div>); }
+public LynNode L8(String tag, int n) { return (<div class="l8"><L9 tag={tag + "/8"} n={n + 1} /></div>); }
+public LynNode L9(String tag, int n) { return (<div class="l9"><L10 tag={tag + "/9"} n={n + 1} /></div>); }
+public LynNode L10(String tag, int n) {
+    return (<p class="leaf" id="nest-leaf" title={tag}>depth {n}: {tag}</p>);
+}
+
+public LynNode Box(String title, LynNode children) {
+    return (<fieldset class="box"><legend>{title}</legend>{children}</fieldset>);
+}

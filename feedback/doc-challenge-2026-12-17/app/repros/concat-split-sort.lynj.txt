@@ -1,0 +1,8 @@
+public LynNode Index() {
+    int t = state(0);
+    String a = str(concat(listOf(listOf(1)), listOf(2, 3))) + t;   // SSR [[1], [2, 3]]0  browser [[1], 2, 3]1
+    String s1 = str(split(",", "a,b,c")) + t;                       // [,]  (docs: split(sep, s))
+    String s2 = str(split("a,b,c", ",")) + t;                       // [a, b, c]
+    String h = str(sort(listOf(10, 9, 1, 100))) + t;                // [1, 10, 100, 9] on both sides
+    return (<section><button id="go" onClick={() -> { t = 1; }}>go</button><p>{a}</p><p>{s1}</p><p>{s2}</p><p>{h}</p></section>);
+}

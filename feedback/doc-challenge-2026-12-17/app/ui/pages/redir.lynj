@@ -1,0 +1,10 @@
+@Route("/redir/:mode")
+public LynNode Redir(String mode) {
+    if (eq(mode, "ext")) { Page.redirect("https://evil.example/x", 302); return rawHtml(""); }
+    if (eq(mode, "proto")) { Page.redirect("//evil.example/x", 302); return rawHtml(""); }
+    if (eq(mode, "js")) { Page.redirect("javascript:alert(1)", 302); return rawHtml(""); }
+    if (eq(mode, "local")) { Page.redirectLocal("https://evil.example/x"); return rawHtml(""); }
+    if (eq(mode, "backslash")) { Page.redirect("/\\evil.example", 302); return rawHtml(""); }
+    if (eq(mode, "ok")) { Page.redirect("/wizard?x=1", 302); return rawHtml(""); }
+    return (<p>no redirect</p>);
+}

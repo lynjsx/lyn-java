@@ -1,0 +1,23 @@
+public LynNode WizardStep2() {
+    Map<String, Object> s = (Map<String, Object>) ComponentContext.current().user();
+    if (s == null || s.get("email") == null) {
+        Page.redirect("/wizard", 302);
+        return rawHtml("");
+    }
+    Map<String, Object> errs = (Map<String, Object>) s.get("errors");
+    String plan = str(s.get("plan"));
+    return (
+        <section id="wizard">
+            <h1>Step 2 of 3 for {s.get("name")}</h1>
+            <p id="flash">{str(s.get("flash"))}</p>
+            <form method="post" action="/api/wizard/2">
+                <p>{map(listOf("free", "pro", "team"), p -> (
+                    <label><input type="radio" name="plan" value={p} checked={eq(p, plan)} /> {p}</label>
+                ))}</p>
+                {errs != null && errs.get("plan") != null ? (<span class="err" data-field="plan">{errs.get("plan")}</span>) : null}
+                <Field label="Seats" name="seats" value={str(s.get("seats"))} error={errs == null ? null : str(errs.get("seats"))} />
+                <button type="submit">Next</button>
+            </form>
+        </section>
+    );
+}

@@ -1,0 +1,58 @@
+import app.*;
+
+public Map<String, Object> counterState() {
+    return mapOf("value", Counter.VALUE.get(), "log", String.join(" | ", new ArrayList<>(Counter.LOG.subList(Math.max(0, Counter.LOG.size() - 5), Counter.LOG.size()))));
+}
+
+public Map<String, Object> bump(int by, String who) {
+    int v = Counter.VALUE.addAndGet(by);
+    Counter.LOG.add(who + "+" + by + "=" + v);
+    liveNotify("counter", mapOf("value", v));
+    return mapOf("value", v);
+}
+
+public Map<String, Object> reserve(int n) {
+    if (n <= 0) throw new LynErrors.HttpError("n must be positive", 422);
+    String token = "t" + System.nanoTime();
+    Counter.TOKENS.put(token, n);
+    return mapOf("token", token, "n", n);
+}
+
+public Map<String, Object> confirm(String token) {
+    Integer n = Counter.TOKENS.remove(token);
+    if (n == null) throw new LynErrors.HttpError("unknown or used token", 409);
+    return bump(n, "confirm");
+}
+
+public LynNode Live() {
+    Map<String, Object> c = live("counter", counterState());
+    String who = state("anon");
+    String chain = state("");
+    String err = state("");
+    int clicks = state(0);
+    return (
+        <section id="live">
+            <p id="value">{get(c, "value")}</p>
+            <p id="clicks">{clicks}</p>
+            <p id="log">{get(c, "log")}</p>
+            <input id="who" value={who} onInput={e -> { who = e.target.value; }} />
+            <button id="bump" onClick={() -> { clicks = clicks + 1; bump(1, who); }}>+1</button>
+            <button id="chain" onClick={() -> {
+                err = "";
+                try {
+                    Map<String, Object> r1 = reserve(5);
+                    chain = "reserved " + get(r1, "n");
+                    Map<String, Object> r2 = confirm(str(get(r1, "token")));
+                    chain = chain + ", confirmed -> " + get(r2, "value");
+                    Map<String, Object> r3 = confirm(str(get(r1, "token")));
+                    chain = chain + ", replay accepted?! " + get(r3, "value");
+                } catch (Exception ex) {
+                    err = ex.getMessage();
+                }
+            }}>chain</button>
+            <button id="bad" onClick={() -> { try { reserve(0); } catch (Exception ex) { err = "caught: " + ex.getMessage(); } }}>bad</button>
+            <p id="chain-out">{chain}</p>
+            <p id="err">{err}</p>
+        </section>
+    );
+}

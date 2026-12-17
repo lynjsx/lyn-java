@@ -1,0 +1,34 @@
+public Map<String, Object> register(String email, String role, String age) {
+    validate(mapOf("email", email, "role", role, "age", age), stringMap("email", "required|email", "role", "required|in:admin,editor,viewer", "age", "nullable|int|min:18"));
+    return mapOf("ok", true, "email", email);
+}
+
+public LynNode RulesForm() {
+    String email = state("bad");
+    String role = state("root");
+    String age = state("12");
+    String msg = state("");
+    Map<String, Object> problems = state(new HashMap<String, Object>());
+    return (
+        <section>
+            <input id="email" value={email} onInput={e -> { email = e.target.value; }} />
+            <input id="role" value={role} onInput={e -> { role = e.target.value; }} />
+            <input id="age" value={age} onInput={e -> { age = e.target.value; }} />
+            <button id="send" onClick={() -> {
+                try {
+                    Map<String, Object> r = register(email, role, age);
+                    msg = "saved " + get(r, "email");
+                    problems = new HashMap<String, Object>();
+                } catch (Exception err) {
+                    msg = err.getMessage();
+                    problems = fieldErrors(err);
+                }
+            }}>send</button>
+            <p id="msg">{msg}</p>
+            <p id="p-email">{str(get(problems, "email"))}</p>
+            <p id="p-role">{str(get(problems, "role"))}</p>
+            <p id="p-age">{str(get(problems, "age"))}</p>
+            <p id="p-all">{str(problems)}</p>
+        </section>
+    );
+}

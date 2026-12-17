@@ -1,0 +1,5 @@
+// src/AppStore.java (no package, as the docs' layout suggests)
+public class AppStore { public static String hello() { return "hi"; } }
+// ui/pages/index.lynj -> "cannot find symbol  symbol: variable AppStore"
+public LynNode Index() { return (<p>{AppStore.hello()}</p>); }
+// Works with `package app;` in the class and `import app.*;` at the top of the .lynj file (both undocumented).

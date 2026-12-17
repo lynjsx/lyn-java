@@ -1,0 +1,5 @@
+@Auth
+public LynNode Members() {
+    Map<String, Object> s = (Map<String, Object>) ComponentContext.current().user();
+    return (<section><h1 id="members">Members area: role {s.get("role")}</h1></section>);
+}

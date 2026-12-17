@@ -1,0 +1,72 @@
+import app.*;
+
+// ---------- CSV ----------
+@Route(value = "/api/csv", methods = {"POST"})
+public Map<String, Object> csvEndpoint(String text) {
+    List<List<String>> rows = Parsers.csv(text);   // IllegalArgumentException escapes on purpose
+    return mapOf("rows", rows, "count", rows.size());
+}
+
+public Map<String, Object> csvRpc(String text) {
+    try {
+        List<List<String>> rows = Parsers.csv(text);
+        return mapOf("rows", rows, "count", rows.size());
+    } catch (IllegalArgumentException e) {
+        throw new LynErrors.HttpError("CSV: " + e.getMessage(), 422);
+    }
+}
+
+// ---------- expressions ----------
+@Route(value = "/api/expr", methods = {"POST", "GET"})
+public Map<String, Object> exprEndpoint(String src) {
+    return exprRpc(src);
+}
+
+public Map<String, Object> exprRpc(String src) {
+    validate(mapOf("src", src), stringMap("src", "required|string|max:100000"));
+    try {
+        double v = Parsers.expr(src);
+        return mapOf("src", src, "value", v, "text", String.valueOf(v));
+    } catch (IllegalArgumentException e) {
+        throw new LynErrors.HttpError("Expression error: " + e.getMessage(), 400);
+    }
+}
+
+// ---------- markdown ----------
+public List<Map<String, Object>> mdRpc(String src) {
+    return Parsers.markdown(src == null ? "" : src);
+}
+
+// ---------- JSON ----------
+@Route(value = "/api/json", methods = {"POST"})
+public Map<String, Object> jsonEndpoint(LynRequest req) {
+    Map<String, Object> body = req.jsonMap();
+    Object doc = body.get("doc");
+    return mapOf("depth", Parsers.depth(doc), "type", doc == null ? "null" : doc.getClass().getSimpleName(), "keys", new ArrayList<>(body.keySet()), "echo", body.get("echo"));
+}
+
+public Map<String, Object> jsonDepth(Object doc) {
+    return mapOf("depth", Parsers.depth(doc), "type", doc == null ? "null" : doc.getClass().getSimpleName());
+}
+
+public Map<String, Object> describeArgs(Object a, Object b, Object c) {
+    return mapOf("a", Parsers.describe(a), "b", Parsers.describe(b), "c", Parsers.describe(c));
+}
+
+public Map<String, Object> typed(int i, long l, double d, boolean b, char c, String s) {
+    return mapOf("i", i, "l", l, "d", d, "b", b, "c", String.valueOf(c), "s", s);
+}
+
+// ---------- unicode ----------
+public Map<String, Object> textInfo(String s) {
+    if (s == null) return mapOf("null", true);
+    StringBuilder rev = new StringBuilder(s).reverse();
+    return mapOf(
+        "length", s.length(),
+        "codePoints", s.codePointCount(0, s.length()),
+        "upper", s.toUpperCase(),
+        "lower", s.toLowerCase(),
+        "trim", "[" + s.trim() + "]",
+        "reversed", rev.toString(),
+        "echo", s);
+}

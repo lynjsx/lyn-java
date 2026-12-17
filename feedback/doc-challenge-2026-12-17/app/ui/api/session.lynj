@@ -1,0 +1,87 @@
+import dev.lyn.auth.LynAuth;
+
+// ---- helpers (server only) ----
+private Map<String, Object> current(LynRequest req) {
+    Object u = req.user;
+    Map<String, Object> m = new LinkedHashMap<>();
+    if (u instanceof Map) m.putAll((Map<String, Object>) u);
+    m.remove("_exp");
+    return m;
+}
+
+private LynResponse save(Map<String, Object> session, String location) {
+    String token = LynAuth.encodeSession(session, 3600);
+    LynResponse res = LynResponse.redirect(location, 303);
+    res.headers.put("Set-Cookie", LynAuth.sessionCookie("lyn_session", token, 3600, false));
+    return res;
+}
+
+// ---- wizard: each step posts a classic HTML form here ----
+@Route(value = "/api/wizard/:step", methods = {"POST"})
+public LynResponse wizardStep(LynRequest req, int step, String name, String email, String plan, String seats, String notes) {
+    Map<String, Object> s = current(req);
+    Map<String, Object> errs = new LinkedHashMap<>();
+    String next;
+    if (step == 1) {
+        if (name == null || name.trim().length() < 2) errs.put("name", "name must be at least 2 characters");
+        if (email == null || !email.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) errs.put("email", "email must be a valid email");
+        s.put("name", name); s.put("email", email);
+        next = errs.isEmpty() ? "/wizard/step2" : "/wizard";
+    } else if (step == 2) {
+        if (s.get("email") == null) { s.put("flash", "start at step 1"); return save(s, "/wizard"); }
+        if (!Arrays.asList("free", "pro", "team").contains(plan)) errs.put("plan", "plan must be one of free, pro, team");
+        int n = 0;
+        try { n = Integer.parseInt(seats == null ? "" : seats.trim()); } catch (NumberFormatException e) { errs.put("seats", "seats must be a whole number"); }
+        if (errs.get("seats") == null && "team".equals(plan) && (n < 2 || n > 500)) errs.put("seats", "team plans need 2-500 seats");
+        else if (errs.get("seats") == null && !"team".equals(plan) && n != 1) errs.put("seats", "only team plans can have more than 1 seat");
+        s.put("plan", plan); s.put("seats", n);
+        next = errs.isEmpty() ? "/wizard/step3" : "/wizard/step2";
+    } else if (step == 3) {
+        if (s.get("plan") == null) { s.put("flash", "finish step 2 first"); return save(s, "/wizard/step2"); }
+        s.put("notes", notes == null ? "" : notes);
+        s.put("done", true);
+        next = "/wizard/done";
+    } else if (step == 0) {
+        Map<String, Object> keep = new LinkedHashMap<>();
+        if (s.get("role") != null) { keep.put("id", s.get("id")); keep.put("role", s.get("role")); }
+        return save(keep, "/wizard");
+    } else {
+        throw new LynErrors.HttpError("Unknown step", 404);
+    }
+    s.put("errors", errs);
+    s.put("flash", errs.isEmpty() ? "" : "please fix " + errs.size() + " problem(s)");
+    return save(s, next);
+}
+
+// ---- auth ----
+@Route(value = "/api/login", methods = {"POST"})
+public LynResponse login(LynRequest req, String user, String password, String next) {
+    Map<String, Object> s = current(req);
+    if ("admin".equals(user) && "s3cret".equals(password)) {
+        s.put("id", 1); s.put("role", "admin");
+    } else if ("bob".equals(user) && "pw".equals(password)) {
+        s.put("id", 2); s.put("role", "member");
+    } else {
+        s.put("flash", "bad credentials");
+        return save(s, "/login");
+    }
+    s.put("flash", "");
+    return save(s, next == null || next.isEmpty() ? "/members" : next);
+}
+
+@Route(value = "/api/logout", methods = {"POST"})
+public LynResponse logout(LynRequest req) {
+    LynResponse res = LynResponse.redirect("/login", 303);
+    res.headers.put("Set-Cookie", LynAuth.clearSessionCookie("lyn_session", false));
+    return res;
+}
+
+public Map<String, Object> whoami() {
+    Object u = ComponentContext.current().user();
+    return mapOf("user", u == null ? null : str(get(u, "role")));
+}
+
+@Auth("admin")
+public Map<String, Object> adminOnly() {
+    return mapOf("secret", 42);
+}

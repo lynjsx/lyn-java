@@ -1,0 +1,7 @@
+// lynj check: "cannot find symbol  symbol: method state(int)"
+public LynNode Index() {
+    int n = state(
+        5);
+    return (<p>{n}</p>);
+}
+// Same error when a state() string literal contains a raw U+2028 character on one line.

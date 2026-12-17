@@ -1,0 +1,14 @@
+public LynNode HostileSsr(String payload) {
+    return (
+        <section id="hostile-ssr">
+            <p id="t">{payload}</p>
+            <a id="a-href" href={payload} title={payload} class={payload} data-x={payload}>link</a>
+            <span id="st-map" style={mapOf("color", payload)}>styled</span>
+            <span id="st-str" style={"color:" + payload}>styled2</span>
+            <input id="in" value={payload} />
+            <textarea id="ta" value={payload}></textarea>
+            <iframe id="ifr" src={payload}></iframe>
+            <form id="frm" action={payload}><button formaction={payload}>go</button></form>
+        </section>
+    );
+}

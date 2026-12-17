@@ -1,0 +1,28 @@
+public LynNode Grade(Object score) {
+    String label;
+    if (score == null) {
+        label = "missing";
+    } else if (!(score instanceof Number)) {
+        label = "not a number: " + score;
+    } else {
+        double s = ((Number) score).doubleValue();
+        if (Double.isNaN(s)) label = "NaN";
+        else if (s == 0 && 1 / s < 0) label = "negative zero";
+        else if (s < 0) label = "negative";
+        else if (s == 0) label = "zero";
+        else if (s < 50) label = "F";
+        else if (s < 60) label = "E";
+        else if (s < 70) label = "D";
+        else if (s < 80) label = "C";
+        else if (s < 90) label = "B";
+        else if (s <= 100) label = s == 100 ? "A+" : "A";
+        else label = "overflow";
+    }
+    return (
+        <span class={"grade g-" + label.replace(' ', '-')}>
+            {label}
+            {score instanceof Number && ((Number) score).doubleValue() > 90 && ((Number) score).doubleValue() <= 100 ? (<b> (honours)</b>) : null}
+            {score != null && str(score).length() > 10 ? (<i> long</i>) : null}
+        </span>
+    );
+}

@@ -1,0 +1,16 @@
+public LynNode WizardStep1() {
+    Map<String, Object> s = (Map<String, Object>) ComponentContext.current().user();
+    Map<String, Object> errs = s == null ? null : (Map<String, Object>) s.get("errors");
+    return (
+        <section id="wizard">
+            <h1>Step 1 of 3</h1>
+            <p id="flash">{s == null ? "" : str(s.get("flash"))}</p>
+            <form method="post" action="/api/wizard/1">
+                <Field label="Name" name="name" value={s == null ? "" : str(s.get("name"))} error={errs == null ? null : str(errs.get("name"))} />
+                <Field label="Email" name="email" value={s == null ? "" : str(s.get("email"))} error={errs == null ? null : str(errs.get("email"))} />
+                <button type="submit">Next</button>
+            </form>
+            <form method="post" action="/api/wizard/0"><button id="reset" type="submit">Start over</button></form>
+        </section>
+    );
+}

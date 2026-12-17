@@ -1,0 +1,8 @@
+public LynNode WizardDone() {
+    Map<String, Object> s = (Map<String, Object>) ComponentContext.current().user();
+    if (s == null || !eq(s.get("done"), true)) {
+        Page.redirect("/wizard", 302);
+        return rawHtml("");
+    }
+    return (<section id="wizard"><h1>Done</h1><p id="done">{s.get("name")} / {s.get("plan")} / notes: {s.get("notes")}</p></section>);
+}

@@ -1,0 +1,50 @@
+import app.*;
+
+// /table/q/<text>/sort/<key>/<asc|desc>/page/<n>/per/<n>  (segments in any order)
+public LynNode TablePage(String slug) {
+    String q = "";
+    String sortKey = "id";
+    boolean desc = false;
+    int page = 1;
+    int per = 50;
+    String[] parts = slug == null ? new String[0] : slug.split("/");
+    for (int i = 0; i + 1 < parts.length; i += 2) {
+        String k = parts[i];
+        String v = parts[i + 1];
+        if (k.equals("q")) q = v;
+        else if (k.equals("sort")) { sortKey = v; if (i + 2 < parts.length && (parts[i + 2].equals("desc") || parts[i + 2].equals("asc"))) { desc = parts[i + 2].equals("desc"); i++; } }
+        else if (k.equals("page")) page = toInt(v);
+        else if (k.equals("per")) per = toInt(v);
+    }
+    long t0 = System.nanoTime();
+    Map<String, Object> res = Data.query(q, sortKey, desc, page, per);
+    List<Map<String, Object>> rows = (List<Map<String, Object>>) res.get("rows");
+    int pages = toInt(res.get("pages"));
+    int cur = toInt(res.get("page"));
+    Page.title("Rows " + res.get("total"));
+    final String fq = q; final String fs = sortKey; final boolean fd = desc; final int fp = per;
+    return (
+        <section>
+            <p id="meta">q=[{q}] sort={sortKey} {desc ? "desc" : "asc"} page {cur}/{pages} total={res.get("total")} query-ms={(System.nanoTime() - t0) / 1000000}</p>
+            <nav id="pager">
+                {cur > 1 ? (<a href={"/table/q/" + fq + "/sort/" + fs + "/" + (fd ? "desc" : "asc") + "/page/" + (cur - 1) + "/per/" + fp}>Prev</a>) : (<span>Prev</span>)}
+                {map(range(Math.max(1, cur - 2), Math.min(pages, cur + 2)), p -> (
+                    eq(p, cur) ? (<b>{p}</b>) : (<a href={"/table/q/" + fq + "/sort/" + fs + "/page/" + p}>{p}</a>)
+                ))}
+                {cur < pages ? (<a href={"/table/q/" + fq + "/sort/" + fs + "/page/" + (cur + 1) + "/per/" + fp}>Next</a>) : (<span>Next</span>)}
+            </nav>
+            <table id="rows">
+                <thead><tr><th>id</th><th>name</th><th>city</th><th>amount</th><th>qty</th><th>big</th></tr></thead>
+                <tbody>
+                    {size(rows) == 0 ? (<tr><td colspan="6">No rows match</td></tr>) : null}
+                    {map(rows, r -> (
+                        <tr key={get(r, "id")} class={toInt(get(r, "qty")) == 0 ? "zero" : (((Number) get(r, "amount")).doubleValue() < 0 ? "neg" : "pos")}>
+                            <td>{get(r, "id")}</td><td>{get(r, "name")}</td><td>{get(r, "city")}</td>
+                            <td>{String.format("%.2f", ((Number) get(r, "amount")).doubleValue())}</td><td>{get(r, "qty")}</td><td>{get(r, "big")}</td>
+                        </tr>
+                    ))}
+                </tbody>
+            </table>
+        </section>
+    );
+}
