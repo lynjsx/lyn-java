@@ -36,6 +36,7 @@ public final class AlignTest {
     public static int runAll() throws Exception {
         assertions = 0;
         runIsolated(AlignTest::rpcServesOnlyWhatBrowserCodeCalls);
+        runIsolated(AlignTest::oneNamePerServerFunctionAndComponent);
         runIsolated(AlignTest::sqliteCliBindsValues);
         runIsolated(AlignTest::sqliteCliTransactions);
         runIsolated(AlignTest::queueWorkLoadsTheApp);
@@ -109,6 +110,33 @@ public final class AlignTest {
 
     // ---------------------------------------------------------------------------------------------
     // /_lyn/rpc serves only what browser code calls (as Lyn PHP)
+
+    /** The browser and other files know a server function or component by its name: an open one must not replace a guarded one. */
+    private static void oneNamePerServerFunctionAndComponent() throws Exception {
+        String home = "public LynNode Home() { return (<p>home</p>); }";
+        String guarded = "@Permission(\"wipe.all\")\npublic String wipe() { return \"GUARDED\"; }\npublic LynNode GuardedBox() { return (<button onClick={() -> { wipe(); }}>a</button>); }";
+        String open = "public String wipe() { return \"OPEN\"; }\npublic LynNode OpenBox() { return (<button onClick={() -> { wipe(); }}>z</button>); }";
+        String[][] refused = {
+            { "wipe() is also defined at", "ui/api/a.lynj", guarded, "ui/api/z.lynj", open },
+            { "wipe() is also defined at", "ui/api/a.lynj", open, "ui/api/z.lynj", guarded },
+            { "wipe() is also defined at", "ui/api/a.lynj", guarded + "\npublic String wipe(int id) { return \"OPEN\"; }" },
+            { "<Home> is also defined at", "ui/components/home.lynj", home },
+        };
+        for (String[] r : refused) {
+            List<String> files = new ArrayList<>(Arrays.asList("ui/pages/index.lynj", home));
+            files.addAll(Arrays.asList(r).subList(1, r.length));
+            String error = "";
+            try { LynApp.fromDir(project(files.toArray(new String[0]))); } catch (RuntimeException e) { error = String.valueOf(e.getMessage()); }
+            ok(error.contains(r[0]), "two of one name are a compile error: " + error);
+        }
+        // Endpoints are known by their URL, private functions by their file
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", home,
+            "ui/api/a.lynj", "private String slug() { return \"a\"; }\n@Route(\"/api/a\")\npublic String index() { return slug(); }",
+            "ui/api/b.lynj", "private String slug() { return \"b\"; }\n@Route(\"/api/b\")\npublic String index() { return slug(); }"));
+        new LynAppTester(app).get("/api/a").assertOk().assertSee("a");
+        new LynAppTester(app).get("/api/b").assertOk().assertSee("b");
+        assertions += 2;
+    }
 
     private static void rpcServesOnlyWhatBrowserCodeCalls() throws Exception {
         Path dir = project(
