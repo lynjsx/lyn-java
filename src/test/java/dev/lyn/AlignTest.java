@@ -46,6 +46,7 @@ public final class AlignTest {
         runIsolated(AlignTest::signInTokensAndOAuth);
         runIsolated(AlignTest::storageLinksAndDiskOperations);
         runIsolated(AlignTest::serverContextAndPolicies);
+        runIsolated(AlignTest::typedPageQueryValues);
         return assertions;
     }
 
@@ -679,6 +680,26 @@ public final class AlignTest {
         disk.delete("reports/q 4.html");
         t.get(url).assertStatus(404);
         assertions++;
+    }
+
+    private static void typedPageQueryValues() throws Exception {
+        Path dir = project(
+            "ui/pages/products.lynj", "public LynNode Products() {\n"
+                + "    String q = Page.query(\"q\", \"all\");\n"
+                + "    int page = Page.queryInt(\"page\", 1);\n"
+                + "    double min = Page.queryDouble(\"min\", 0.5);\n"
+                + "    boolean stock = Page.queryBool(\"stock\", false);\n"
+                + "    return (<p id=\"r\">{q}|{page + 1}|{min * 2}|{stock ? \"yes\" : \"no\"}</p>);\n"
+                + "}");
+        LynAppTester t = new LynAppTester(LynApp.fromDir(dir));
+        String a = t.get("/products?q=desk&page=4&min=1.5&stock=on").assertOk().body();
+        ok(a.contains("desk|5|3.0|yes"), "Typed query values: " + a);
+        String b = t.get("/products").assertOk().body();
+        ok(b.contains("all|2|1.0|no"), "Defaults when missing: " + b);
+        String c = t.get("/products?q=&page=x&min=NaN&stock=maybe").assertOk().body();
+        ok(c.contains("all|2|1.0|no"), "Defaults when empty or malformed: " + c);
+        String d = t.get("/products?page=99999999999").assertOk().body();
+        ok(d.contains("all|2|"), "An int out of range gives the default: " + d);
     }
 
     private static void serverContextAndPolicies() throws Exception {
