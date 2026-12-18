@@ -1,0 +1,398 @@
+package dev.lyn;
+
+import dev.lyn.cli.LynCli;
+import dev.lyn.db.LynDb;
+import dev.lyn.env.LynEnv;
+import dev.lyn.http.*;
+import dev.lyn.json.LynJson;
+import dev.lyn.queue.LynQueue;
+import dev.lyn.runtime.LiveHub;
+import dev.lyn.schedule.LynSchedule;
+import dev.lyn.service.LynService;
+import dev.lyn.testing.LynAppTester;
+import dev.lyn.util.Java8;
+
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+
+/**
+ * Feature alignment with the other Lyn ports (2026-12-18): what /_lyn/rpc exposes, values bound (never spliced) on the
+ * sqlite3 CLI driver and its transactions, and workers that load the app (lynj queue:work, lynj serve).
+ */
+public final class AlignTest {
+    private static int assertions = 0;
+    /** The ports this suite may listen on (4720-4739). */
+    static final int SERVE_PORT = 4721;
+
+    public static void main(String[] args) throws Exception {
+        int n = runAll();
+        System.out.println("AlignTest PASSED (" + n + " assertions)!");
+    }
+
+    public static int runAll() throws Exception {
+        assertions = 0;
+        runIsolated(AlignTest::rpcServesOnlyWhatBrowserCodeCalls);
+        runIsolated(AlignTest::sqliteCliBindsValues);
+        runIsolated(AlignTest::sqliteCliTransactions);
+        runIsolated(AlignTest::queueWorkLoadsTheApp);
+        runIsolated(AlignTest::serveRunsAQueueWorker);
+        return assertions;
+    }
+
+    private interface Case { void run() throws Exception; }
+
+    private static void runIsolated(Case c) throws Exception {
+        resetAll();
+        try {
+            c.run();
+        } finally {
+            resetAll();
+        }
+    }
+
+    private static void resetAll() {
+        LynDb.reset();
+        LynEnv.clear();
+        LynService.reset();
+        LynQueue.reset();
+        LynSchedule.reset();
+        LiveHub.resetGlobal();
+    }
+
+    static void ok(boolean cond, String msg) {
+        assertions++;
+        if (!cond) throw new AssertionError("AlignTest assertion failed: " + msg);
+    }
+
+    static void eq(Object expected, Object actual, String msg) {
+        assertions++;
+        if (!Objects.equals(expected, actual)) {
+            throw new AssertionError("AlignTest: " + msg + " — expected <" + expected + "> but got <" + actual + ">");
+        }
+    }
+
+    private static Path project(String... files) throws IOException {
+        Path tmp = Files.createTempDirectory("lynj-align-");
+        Java8.writeString(tmp.resolve("lyn.json"), "{\"navigation\":\"mpa\",\"dev\":false,\"studio\":false}");
+        for (int i = 0; i + 1 < files.length; i += 2) {
+            Path p = tmp.resolve(files[i]);
+            Files.createDirectories(p.getParent());
+            Java8.writeString(p, files[i + 1]);
+        }
+        return tmp;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // /_lyn/rpc serves only what browser code calls (as Lyn PHP)
+
+    private static void rpcServesOnlyWhatBrowserCodeCalls() throws Exception {
+        Path dir = project(
+            "ui/pages/index.lynj", String.join("\n",
+                "public String latestNews() { return \"news\"; }",
+                "public LynNode Home() {",
+                "    String out = state(\"\");",
+                "    String news = live(\"news\", latestNews());",
+                "    return (<div><button onClick={() -> { out = called(); }}>go</button> {out} {news}</div>);",
+                "}"),
+            "ui/api/fns.lynj", String.join("\n",
+                "public String called() { return \"called\"; }",
+                "public String uncalled() { return \"SECRET-uncalled\"; }",
+                "@Route(\"/api/routed\")",
+                "public String routed() { return \"SECRET-routed\"; }",
+                "@Admin(group = \"Ops\")",
+                "public String adminOnly() { return \"SECRET-admin\"; }"));
+        LynApp app = LynApp.fromDir(dir);
+        LynAppTester visitor = new LynAppTester(app);
+
+        visitor.rpc("called").assertOk().assertJsonPath("result", "called");
+        visitor.rpc("latestNews").assertOk().assertJsonPath("result", "news");
+        for (String fn : new String[] { "uncalled", "routed", "adminOnly" }) {
+            LynAppTester.Result r = visitor.rpc(fn).assertStatus(404);
+            ok(!r.body().contains("SECRET"), fn + "() is not run for a visitor: " + r.body());
+            Map<String, String> h = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1");
+            r = visitor.request("POST", "/_lyn/rpc", h, ("{\"fn\":\"" + fn + "\",\"args\":{}}").getBytes(StandardCharsets.UTF_8)).assertStatus(404);
+            ok(!r.body().contains("SECRET"), fn + "() with named arguments is refused too");
+        }
+        LynAppTester.Result batch = visitor.rpcBatch(Java8.listOf(
+            Java8.<String, Object>mapOf("fn", "uncalled", "args", Java8.listOf()),
+            Java8.<String, Object>mapOf("fn", "routed", "args", Java8.listOf()),
+            Java8.<String, Object>mapOf("fn", "adminOnly", "args", Java8.listOf())));
+        ok(!batch.body().contains("SECRET"), "A batch reaches none of them: " + batch.body());
+        batch.assertJsonPath("results.0.status", 404).assertJsonPath("results.1.status", 404).assertJsonPath("results.2.status", 404);
+        visitor.get("/api/routed").assertOk().assertSee("SECRET-routed"); // its route still answers
+        assertions += 9;
+
+        // Mesh: a signed call reaches a public function browsers don't call, never an @Route or @Admin one
+        Path env = Files.createTempFile("lynj-align-env-", ".env");
+        Java8.writeString(env, "LYN_SERVICE_SECRET=align-mesh-secret-0123456789abcdef\n");
+        LynEnv.load(env, true);
+        for (String[] c : new String[][] { { "uncalled", "200" }, { "routed", "404" }, { "adminOnly", "404" } }) {
+            String body = "{\"fn\":\"" + c[0] + "\",\"args\":[]}";
+            String ts = String.valueOf(System.currentTimeMillis() / 1000L);
+            Map<String, String> signed = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1", "X-Lyn-Service-Ts", ts,
+                "X-Lyn-Service-Sig-V3", LynService.signV3(ts, "POST", "/_lyn/rpc", body, "align-mesh-secret-0123456789abcdef"));
+            int status = app.handle(new LynRequest("POST", "/_lyn/rpc", "", signed, body.getBytes(StandardCharsets.UTF_8), "10.0.0.2")).status;
+            eq(Integer.parseInt(c[1]), status, "Signed mesh call of " + c[0] + "()");
+        }
+        LynEnv.clear();
+
+        // The admin console has the @Admin function; the lists show only real RPCs
+        boolean adminListed = false;
+        for (LynProject.AdminFnEntry af : app.project().adminOnlyFunctions()) adminListed |= af.name().equals("adminOnly");
+        ok(adminListed, "@Admin function stays on the admin console");
+        List<String> rpcs = new ArrayList<>();
+        for (dev.lyn.runtime.ServerRegistry.Entry e : app.project().serverRegistry().browserCalled()) rpcs.add(e.name());
+        eq(Java8.listOf("called", "latestNews"), rpcs, "RPCs: the functions browser code calls");
+
+        // Browser code calling an @Route function is a compile error (it would need /_lyn/rpc too)
+        Path bad = project("ui/pages/index.lynj",
+            "@Route(\"/api/x\")\npublic String x() { return \"x\"; }\n"
+                + "public LynNode Home() { String o = state(\"\"); return (<button onClick={() -> { o = x(); }}>{o}</button>); }");
+        String error = null;
+        try { LynApp.fromDir(bad); } catch (RuntimeException e) { error = e.getMessage(); }
+        ok(error != null && error.contains("@Route") && error.contains("x()"), "Calling an @Route function from a handler: " + error);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // sqlite3 CLI driver: values bound by SQLite, never spliced into the SQL
+
+    private static LynDb.Conn freshDb(String name) throws IOException {
+        Path f = Files.createTempDirectory("lynj-align-db-").resolve(name + ".sqlite");
+        LynDb.Conn c = LynDb.connect(f.toString());
+        c.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT)");
+        return c;
+    }
+
+    private static int count(LynDb.Conn c) {
+        return ((Number) c.queryOne("SELECT COUNT(*) AS n FROM notes", Collections.emptyList()).get("n")).intValue();
+    }
+
+    private static void sqliteCliBindsValues() throws Exception {
+        LynDb.Conn db = freshDb("bind");
+        String[] values = {
+            "O'Brien", "it''s", "'", "''", "back\\slash\\", "\\'", "\\", "x'); DROP TABLE notes; --",
+            "' OR 1=1 --", "?", "a?b'?", "?1", ":name", "$x", "line1\nline2\r\n.tables", "tab\there", "\u2028sep\u2029",
+            "ü 💥 日本", "", "  spaced  ", "NULL", "X'00'", "CAST(1 AS TEXT)", ".shell echo pwned"
+        };
+        for (String v : values) {
+            Long id = db.table("notes").insert(Java8.<String, Object>mapOf("body", v));
+            Map<String, Object> row = db.queryOne("SELECT body FROM notes WHERE id = ?", Java8.<Object>listOf(id));
+            eq(v, row == null ? null : row.get("body"), "Round trip of " + LynJson.quote(v));
+            eq(1, db.table("notes").where("body", v).count(), "WHERE body = ? finds " + LynJson.quote(v));
+        }
+        eq(values.length, count(db), "Every value is one row, and the table is still there");
+
+        // A ? inside a string literal of the SQL is text, not a placeholder: no way out of the literal
+        Map<String, Object> lit = db.queryOne("SELECT '?' AS q, ? AS v", Java8.<Object>listOf("x'y"));
+        eq("?", lit.get("q"), "A '?' literal stays a literal");
+        eq("x'y", lit.get("v"), "...and the real placeholder gets the value");
+        Map<String, Object> esc = db.queryOne("SELECT COUNT(*) AS n FROM notes WHERE (body = 'a?')", Java8.<Object>listOf(") OR 1=1 --"));
+        eq(0L, ((Number) esc.get("n")).longValue(), "A value can't close a literal the SQL opened and add OR 1=1");
+
+        // NUL: refused rather than silently cut (the CLI reads text up to a NUL); as bytes it round-trips
+        try {
+            db.table("notes").insert(Java8.<String, Object>mapOf("body", "a\u0000b"));
+            ok(false, "Text with NUL must be refused on the CLI driver");
+        } catch (IllegalArgumentException e) {
+            ok(e.getMessage().contains("NUL"), "The error names NUL: " + e.getMessage());
+        }
+        eq(values.length, count(db), "Nothing was written for the NUL value");
+        Long bid = db.table("notes").insert(Java8.<String, Object>mapOf("body", "a\u0000b'\\".getBytes(StandardCharsets.UTF_8)));
+        eq("a\u0000b'\\", db.queryOne("SELECT body FROM notes WHERE id = ?", Java8.<Object>listOf(bid)).get("body"), "Bytes with NUL, quote and backslash");
+
+        // Numbers and other types
+        Map<String, Object> types = db.queryOne("SELECT ? AS i, ? AS d, ? AS b, ? AS n, typeof(?) AS t",
+            Java8.<Object>listOf(9007199254740993L, 1.5, true, null, "12"));
+        eq(9007199254740993L, ((Number) types.get("i")).longValue(), "long");
+        eq(1.5, ((Number) types.get("d")).doubleValue(), "double");
+        eq(1L, ((Number) types.get("b")).longValue(), "boolean");
+        ok(types.get("n") == null, "null");
+        eq("text", types.get("t"), "a numeric-looking String stays text");
+    }
+
+    private static void sqliteCliTransactions() throws Exception {
+        LynDb.Conn db = freshDb("tx");
+
+        // COMMIT
+        Long id = db.transaction(() -> {
+            db.table("notes").insert(Java8.<String, Object>mapOf("body", "one"));
+            return db.table("notes").insert(Java8.<String, Object>mapOf("body", "two"));
+        });
+        eq(2L, id, "Work returns its value; last insert id inside the transaction");
+        eq(2, count(db), "Committed rows are there");
+
+        // ROLLBACK on an exception, rethrown
+        try {
+            db.transaction(() -> {
+                db.table("notes").insert(Java8.<String, Object>mapOf("body", "three"));
+                eq(3, count(db), "Inside, the transaction sees its own write");
+                throw new IllegalStateException("abort");
+            });
+            ok(false, "The exception is rethrown");
+        } catch (IllegalStateException e) {
+            eq("abort", e.getMessage(), "Same exception");
+        }
+        eq(2, count(db), "Rolled back");
+        ok(!db.inTransaction(), "No transaction left open");
+
+        // A SQL error inside: rolled back, the connection still works
+        try {
+            db.transaction(() -> {
+                db.table("notes").insert(Java8.<String, Object>mapOf("body", "four"));
+                db.execute("INSERT INTO no_such_table VALUES (1)");
+            });
+            ok(false, "A SQL error fails the transaction");
+        } catch (RuntimeException e) {
+            ok(e.getMessage().contains("no_such_table"), "The error is SQLite's: " + e.getMessage());
+        }
+        eq(2, count(db), "...and nothing of it stays");
+
+        // Nested: a SAVEPOINT that rolls back leaves the outer work
+        db.transaction(() -> {
+            db.table("notes").insert(Java8.<String, Object>mapOf("body", "outer"));
+            try {
+                db.transaction(() -> {
+                    db.table("notes").insert(Java8.<String, Object>mapOf("body", "inner"));
+                    throw new IllegalStateException("inner fails");
+                });
+            } catch (IllegalStateException expected) { /* the outer goes on */ }
+        });
+        eq(1, db.table("notes").where("body", "outer").count(), "Outer write committed");
+        eq(0, db.table("notes").where("body", "inner").count(), "Inner write rolled back to its savepoint");
+
+        // afterCommit waits for COMMIT, and is dropped on ROLLBACK
+        List<String> after = new ArrayList<>();
+        db.transaction(() -> {
+            db.afterCommit(() -> after.add("committed"));
+            eq(0, after.size(), "afterCommit work waits");
+        });
+        try {
+            db.transaction(() -> {
+                db.afterCommit(() -> after.add("rolled back"));
+                throw new IllegalStateException("x");
+            });
+        } catch (IllegalStateException expected) { /* dropped */ }
+        eq(Java8.listOf("committed"), after, "afterCommit ran once, for the committed transaction");
+
+        // Another thread waits for the transaction, then sees its rows (no "database is locked")
+        int before = count(db);
+        int[] seen = { -1 };
+        Thread[] other = new Thread[1];
+        db.transaction(() -> {
+            db.table("notes").insert(Java8.<String, Object>mapOf("body", "concurrent"));
+            other[0] = new Thread(() -> seen[0] = count(db));
+            other[0].start();
+            try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+            eq(-1, seen[0], "The other thread is still waiting while the transaction is open");
+        });
+        other[0].join(10000);
+        eq(before + 1, seen[0], "...and reads the committed row afterwards");
+
+        // Values with quotes, backslashes and newlines bind inside a transaction too
+        String tricky = "x'); DELETE FROM notes; --\\\n";
+        db.transaction(() -> { db.table("notes").insert(Java8.<String, Object>mapOf("body", tricky)); });
+        eq(1, db.table("notes").where("body", tricky).count(), "Bound in the transaction's process");
+        eq(before + 2, count(db), "Nothing deleted");
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Workers load the app: lynj queue:work and lynj serve run its jobs
+
+    private static Path queueApp(Path queueDir) throws IOException {
+        String setup = String.join("\n",
+            "package dev.lyn.compiled;",
+            "import dev.lyn.http.LynApp;",
+            "import dev.lyn.queue.LynQueue;",
+            "import java.nio.file.Paths;",
+            "public final class AppSetup {",
+            "    public static void configure(LynApp app) {",
+            "        LynQueue.define(\"send_report\", (payload, job) -> {",
+            "            job.progress(50, \"half\");",
+            "            return \"report for \" + payload.get(\"org\");",
+            "        });",
+            // useDirectory after define: the handler is kept
+            "        LynQueue.useDirectory(Paths.get(" + LynJson.quote(queueDir.toString()) + "));",
+            "    }",
+            "}");
+        return project(
+            "src/AppSetup.java", setup,
+            "ui/pages/index.lynj", String.join("\n",
+                "public LynNode Home() {",
+                "    String id = state(\"\");",
+                "    return (<button onClick={() -> { id = startReport(7); }}>Report {id}</button>);",
+                "}"),
+            "ui/api/jobs.lynj", "import dev.lyn.queue.LynQueue;\n"
+                + "public String startReport(int org) { return LynQueue.dispatch(\"send_report\", mapOf(\"org\", org)); }");
+    }
+
+    private static void queueWorkLoadsTheApp() throws Exception {
+        Path queueDir = Files.createTempDirectory("lynj-align-q-");
+        Path dir = queueApp(queueDir);
+
+        // The app dispatches (an RPC from its page), and has no worker of its own here
+        LynApp app = LynApp.fromDir(dir);
+        String jobId = String.valueOf(new LynAppTester(app).rpc("startReport", 7).assertOk().jsonMap().get("result"));
+        ok(jobId.startsWith("job_"), "Dispatched: " + jobId);
+        LynQueue.reset(); // another process: no handlers, no directory
+
+        ByteArrayOutputStream outBuf = new ByteArrayOutputStream(), errBuf = new ByteArrayOutputStream();
+        int code = LynCli.run(new String[] { "queue:work", dir.toString(), "--once" },
+            new PrintStream(outBuf, true, "UTF-8"), new PrintStream(errBuf, true, "UTF-8"));
+        String out = outBuf.toString("UTF-8");
+        eq(0, code, "queue:work exits 0: " + errBuf.toString("UTF-8"));
+        ok(out.contains("Processed 1 job(s)") && out.contains("send_report"), "queue:work ran the app's job: " + out);
+
+        LynQueue.reset();
+        LynQueue.useDirectory(queueDir);
+        Map<String, Object> p = LynQueue.progress(jobId);
+        eq("completed", p.get("status"), "The job record says completed: " + p);
+        eq("report for 7", p.get("result"), "...with the handler's result");
+        ok(p.get("error") == null, "...and no 'No job handler defined' error");
+    }
+
+    private static void serveRunsAQueueWorker() throws Exception {
+        Path queueDir = Files.createTempDirectory("lynj-align-q-");
+        Path dir = queueApp(queueDir);
+        ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+        PrintStream out = new PrintStream(outBuf, true, "UTF-8");
+        Thread serve = new Thread(() -> LynCli.run(new String[] { "serve", dir.toString(), "--port", String.valueOf(SERVE_PORT) }, out, out));
+        serve.setDaemon(true);
+        serve.start();
+        try {
+            long deadline = System.currentTimeMillis() + 15000;
+            while (System.currentTimeMillis() < deadline && !outBuf.toString("UTF-8").contains("Queue:")) Thread.sleep(25);
+            ok(outBuf.toString("UTF-8").contains("worker running"), "serve says it runs a worker: " + outBuf.toString("UTF-8"));
+
+            // A visitor's click dispatches the job over HTTP; serve's worker completes it
+            HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + SERVE_PORT + "/_lyn/rpc").openConnection();
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("X-Lyn-Rpc", "1");
+            try (OutputStream os = c.getOutputStream()) { os.write("{\"fn\":\"startReport\",\"args\":[3]}".getBytes(StandardCharsets.UTF_8)); }
+            eq(200, c.getResponseCode(), "RPC dispatched the job");
+            String jobId = String.valueOf(LynJson.parseObject(new String(Java8.readAllBytes(c.getInputStream()), StandardCharsets.UTF_8)).get("result"));
+            Map<String, Object> p = null;
+            deadline = System.currentTimeMillis() + 10000;
+            while (System.currentTimeMillis() < deadline) {
+                p = LynQueue.progress(jobId);
+                if (p != null && "completed".equals(p.get("status"))) break;
+                Thread.sleep(50);
+            }
+            eq("completed", p == null ? null : p.get("status"), "serve's worker completed the job: " + p);
+            eq("report for 3", p.get("result"), "...with the handler's result");
+        } finally {
+            serve.interrupt();
+            serve.join(5000);
+        }
+        ok(!serve.isAlive(), "Interrupting serve stops it");
+        Thread.sleep(600);
+        boolean workerAlive = false;
+        for (Thread t : Thread.getAllStackTraces().keySet()) workerAlive |= t.getName().equals("lyn-queue-worker") && t.isAlive();
+        ok(!workerAlive, "...and its worker");
+    }
+}

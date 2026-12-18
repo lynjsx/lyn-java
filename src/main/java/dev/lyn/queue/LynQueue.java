@@ -63,6 +63,12 @@ public final class LynQueue {
             }
         }
 
+        /** The directory jobs are kept in (null: in memory, this process only). */
+        public Path storageDir() { return storageDir; }
+
+        /** Names of the jobs this manager has a handler for. */
+        public synchronized Set<String> handlerNames() { return new TreeSet<>(handlers.keySet()); }
+
         public synchronized void define(String name, int maxAttempts, BiFunction<Map<String, Object>, JobContext, Object> handler) {
             handlers.put(name, new HandlerSpec(handler, maxAttempts));
         }
@@ -326,7 +332,15 @@ public final class LynQueue {
     private LynQueue() {}
 
     public static Manager manager() { return MANAGER; }
-    public static void useDirectory(Path dir) { MANAGER = new Manager(dir); }
+    /** Keeps jobs on disk in dir, shared with workers in other processes. Handlers already defined are kept. */
+    public static void useDirectory(Path dir) {
+        Manager next = new Manager(dir);
+        Manager prev = MANAGER;
+        synchronized (prev) {
+            next.handlers.putAll(prev.handlers);
+        }
+        MANAGER = next;
+    }
     public static void useDir(Path dir) { useDirectory(dir); }
     public static void reset() { MANAGER = new Manager(null); }
 

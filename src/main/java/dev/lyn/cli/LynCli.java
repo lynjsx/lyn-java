@@ -158,6 +158,7 @@ public final class LynCli {
         int port = 8084;
         boolean forceProd = false;
         boolean serviceOnly = false;
+        boolean noWorker = false;
         String splitSpec = null;
 
         for (int i = 0; i < args.length; i++) {
@@ -168,6 +169,7 @@ public final class LynCli {
             else if (a.startsWith("--host=")) host = a.substring(7);
             else if (a.equals("--prod")) forceProd = true;
             else if (a.equals("--service")) serviceOnly = true;
+            else if (a.equals("--no-worker")) noWorker = true;
             else if (a.equals("--split") && i + 1 < args.length) splitSpec = args[++i];
             else if (a.startsWith("--split=")) splitSpec = a.substring(8);
             else if (!a.startsWith("-")) dir = Paths.get(a);
@@ -217,9 +219,26 @@ public final class LynCli {
             err.println("WARNING: dev mode (hot reload, Studio, detailed errors) on non-loopback host " + host + "; use --prod to deploy.");
         }
         out.println("  Health: " + server.baseUrl() + "/_lyn/health");
+        Thread worker = null;
+        if (cfg.queueWorker && !noWorker) {
+            worker = startQueueWorker(500, err);
+            out.println("  Queue:  worker running in this process (" + (LynQueue.manager().storageDir() != null
+                ? LynQueue.manager().storageDir() : "in memory") + "; --no-worker to leave it to lynj queue:work)");
+        }
 
-        Runtime.getRuntime().addShutdownHook(new Thread(server::stop));
-        Thread.currentThread().join();
+        final Thread workerThread = worker;
+        Thread hook = new Thread(() -> {
+            if (workerThread != null) workerThread.interrupt();
+            server.stop();
+        });
+        Runtime.getRuntime().addShutdownHook(hook);
+        try {
+            Thread.currentThread().join();
+        } catch (InterruptedException stop) {
+            // Embedded use (tests, tools): interrupting the thread that runs serve stops the server and its worker
+            hook.run();
+            try { Runtime.getRuntime().removeShutdownHook(hook); } catch (IllegalStateException ignored) {}
+        }
         return 0;
     }
 
@@ -344,20 +363,60 @@ public final class LynCli {
         return 0;
     }
 
+    /**
+     * Loads the project in dir the way `serve` does, so its bootstrap (src/AppSetup.configure) runs: that is where
+     * LynQueue.define(...), LynQueue.useDirectory(...) and LynSchedule tasks live. Null when dir holds no project.
+     */
+    static LynApp loadApp(Path dir, PrintStream err) {
+        LynConfig cfg = LynConfig.load(dir);
+        if (!Files.isRegularFile(cfg.root.resolve("lyn.json")) && !Files.isDirectory(cfg.uiDir)) {
+            err.println("No Lyn project in " + cfg.root.toAbsolutePath().normalize() + " (no lyn.json or ui/): only jobs and tasks "
+                + "defined in this process run. Pass the project folder: lynj queue:work <dir>");
+            return null;
+        }
+        return new LynApp(cfg);
+    }
+
+    /** A daemon thread working the queue every pollMs, as `lynj serve` runs it; interrupt it to stop. */
+    public static Thread startQueueWorker(long pollMs, PrintStream err) {
+        Thread t = new Thread(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    LynQueue.workOnce();
+                } catch (Throwable e) {
+                    err.println("[lyn] queue worker: " + dev.lyn.util.LogText.line(String.valueOf(e)));
+                }
+                try { Thread.sleep(pollMs); } catch (InterruptedException ie) { break; }
+            }
+        }, "lyn-queue-worker");
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+
     private static int cmdQueueWork(String[] args, PrintStream out, PrintStream err) {
-        String queueDir = ".lyn-queue";
+        String queueDir = null;
+        Path dir = Paths.get(".");
         boolean once = false;
+        long sleepMs = 500;
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
             if (a.equals("--dir") && i + 1 < args.length) queueDir = args[++i];
+            else if (a.startsWith("--dir=")) queueDir = a.substring(6);
             else if (a.equals("--once")) once = true;
+            else if (a.startsWith("--sleep=")) sleepMs = Math.max(10, Long.parseLong(a.substring(8)));
+            else if (!a.startsWith("-")) dir = Paths.get(a);
         }
-        LynQueue.useDirectory(Paths.get(queueDir));
+        loadApp(dir, err);
+        if (queueDir != null) LynQueue.useDirectory(Paths.get(queueDir));
+        else if (LynQueue.manager().storageDir() == null) LynQueue.useDirectory(Paths.get(".lyn-queue"));
+        Path where = LynQueue.manager().storageDir();
+        out.println("Working jobs in " + where + " (handlers: " + String.join(", ", LynQueue.manager().handlerNames()) + ")");
         int processed = LynQueue.workOnce();
-        out.println("Processed " + processed + " job(s) from " + queueDir);
+        out.println("Processed " + processed + " job(s) from " + where);
         if (!once) {
             while (!Thread.currentThread().isInterrupted()) {
-                try { Thread.sleep(500); } catch (InterruptedException ie) { break; }
+                try { Thread.sleep(sleepMs); } catch (InterruptedException ie) { break; }
                 int n = LynQueue.workOnce();
                 if (n > 0) out.println("Processed " + n + " job(s)");
             }
@@ -366,6 +425,9 @@ public final class LynCli {
     }
 
     private static int cmdScheduleRun(String[] args, PrintStream out, PrintStream err) {
+        Path dir = Paths.get(".");
+        for (String a : args) if (!a.startsWith("-")) dir = Paths.get(a);
+        loadApp(dir, err);
         List<String> ran = LynSchedule.runDue();
         out.println("Ran " + ran.size() + " due scheduled task(s)");
         return 0;
@@ -472,14 +534,14 @@ public final class LynCli {
             "",
             "Usage:",
             "  lynj new <name>                       Scaffold a new .lynj project",
-            "  lynj serve [dir] [--port 8084] [--host 127.0.0.1] [--prod] [--service] [--split=svc=url,...]",
+            "  lynj serve [dir] [--port 8084] [--host 127.0.0.1] [--prod] [--service] [--no-worker] [--split=svc=url,...]",
             "  lynj check [dir] [--format text|json|github]",
             "  lynj list [dir] [--json]              List pages, endpoints & server RPCs",
             "  lynj compile <file.lynj> [--js]       Print compiled Java SSR or JS island code",
             "  lynj cache [dir]                      Pre-emit compiled Java sources to cacheDir",
             "  lynj clear [dir]                      Remove compiled cache",
-            "  lynj queue:work [--dir .lyn-queue] [--once]",
-            "  lynj schedule:run                     Execute due LynSchedule cron jobs",
+            "  lynj queue:work [dir] [--dir .lyn-queue] [--once]   Run the app's queued jobs (loads src/AppSetup)",
+            "  lynj schedule:run [dir]               Run the app's due LynSchedule tasks once (loads src/AppSetup)",
             "  lynj ui:list                          List the pre-built UI components",
             "  lynj ui:add <Component>|--all [dir] [--force]   Copy one into ui/components/",
             "  lynj ui:export <file.lynj> [--out=..]  Package a component as a .lyn-ui.json bundle",

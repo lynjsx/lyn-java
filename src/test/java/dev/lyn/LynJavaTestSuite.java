@@ -107,6 +107,10 @@ public final class LynJavaTestSuite {
             assertions += ConditionsTest.runAll();
         });
 
+        test("Feature alignment 2026-12-18: /_lyn/rpc serves only what browser code calls, sqlite3 CLI binds values and runs transactions, queue:work and serve run the app's jobs", () -> {
+            assertions += AlignTest.runAll();
+        });
+
         if (!FAILED.isEmpty()) {
             System.out.println(FAILED.size() + " TEST GROUP(S) FAILED, " + passed + " passed (" + assertions + " assertions):");
             for (String f : FAILED) System.out.println("  [FAIL] " + f);
