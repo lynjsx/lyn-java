@@ -188,6 +188,9 @@ public final class LynQueue {
                 rec = storageDir == null ? reserve(nowMs) : Java8.withDirectoryLock(storageDir, () -> reserve(nowMs));
                 if (rec == null) return null;
                 spec = handlers.get(String.valueOf(rec.get("name")));
+                if (spec == null && dev.lyn.mail.LynMail.QUEUE_JOB.equals(rec.get("name"))) {
+                    spec = new HandlerSpec((payload, job) -> dev.lyn.mail.LynMail.deliverQueued(payload), 3);
+                }
             }
             publish(rec);
             if (spec == null) return fail(rec, "No job handler defined for '" + rec.get("name") + "'");

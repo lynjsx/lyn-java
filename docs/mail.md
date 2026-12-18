@@ -59,7 +59,24 @@ LynMail.use(new LynMail.SmtpDriver(
 - Certificates are checked against the JDK trust store, including the host name. For a private CA, pass `sslSocketFactory(...)`.
 - `auth(user, password)` sends `AUTH PLAIN` only over TLS, or to a loopback relay (`127.0.0.1`, `localhost`) such as a local Postfix or Mailpit.
 
-Combine with `LynQueue` to send emails asynchronously without blocking HTTP responses.
+### 4. HTTP mail APIs (`HttpApiDriver`)
+
+```java
+LynMail.use(LynMail.HttpApiDriver.resend(LynEnv.require("RESEND_API_KEY")));
+LynMail.use(LynMail.HttpApiDriver.postmark(LynEnv.require("POSTMARK_SERVER_TOKEN")));
+LynMail.use(LynMail.HttpApiDriver.mailgun(LynEnv.require("MAILGUN_KEY"), "mg.example.com")
+    .baseUrl("https://api.eu.mailgun.net"));                 // EU region; a local fake in tests
+```
+
+A refusal (HTTP status other than 2xx) throws `IllegalStateException` with the status.
+
+## Queued Mail
+
+```java
+String jobId = LynMail.queue("ada@example.com", "Welcome!", html, "Welcome!");
+```
+
+The message goes out from a queue worker (`lynj serve` or `lynj queue:work`), with the driver set in `src/AppSetup`, and is retried like any job. Addresses and subject are checked when you queue.
 
 ## Header Safety
 

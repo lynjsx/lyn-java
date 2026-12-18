@@ -41,6 +41,7 @@ public final class AlignTest {
         runIsolated(AlignTest::queueWorkLoadsTheApp);
         runIsolated(AlignTest::serveRunsAQueueWorker);
         runIsolated(AlignTest::queueUniqueKeysAndLeases);
+        runIsolated(AlignTest::mailApisAndQueuedMail);
         return assertions;
     }
 
@@ -402,6 +403,78 @@ public final class AlignTest {
         ok(!stillMine[0], "extendLease() is false once another worker has the job");
         Map<String, Object> lrec = LynJson.parseObject(Java8.readString(q.resolve(lid + ".json")));
         eq("fast", lrec.get("result"), "The worker holding the lease decides the result: " + lrec);
+    }
+
+    static final int FAKE_PORT = 4722;
+
+    private static void mailApisAndQueuedMail() throws Exception {
+        List<String[]> seen = Collections.synchronizedList(new ArrayList<String[]>());
+        int[] answer = { 200 };
+        com.sun.net.httpserver.HttpServer fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", FAKE_PORT), 0);
+        fake.createContext("/", ex -> {
+            String auth = ex.getRequestHeaders().getFirst("Authorization");
+            String pm = ex.getRequestHeaders().getFirst("X-Postmark-Server-Token");
+            seen.add(new String[] { ex.getRequestURI().getPath(), String.valueOf(auth), String.valueOf(pm),
+                new String(Java8.readAllBytes(ex.getRequestBody()), StandardCharsets.UTF_8) });
+            byte[] resp = "{\"id\":\"m1\"}".getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(answer[0], resp.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(resp); }
+        });
+        fake.start();
+        try {
+            String base = "http://127.0.0.1:" + FAKE_PORT;
+            dev.lyn.mail.LynMail.use(dev.lyn.mail.LynMail.HttpApiDriver.resend("re_key").baseUrl(base));
+            dev.lyn.mail.LynMail.deliver("ada@example.com", "app@example.com", "Hi \"Ada\"", "<p>x</p>", "x");
+            String[] r = seen.get(0);
+            eq("/emails", r[0], "Resend path");
+            eq("Bearer re_key", r[1], "Resend auth");
+            Map<String, Object> j = LynJson.parseObject(r[3]);
+            eq(Java8.listOf("ada@example.com"), j.get("to"), "Resend to");
+            eq("Hi \"Ada\"", j.get("subject"), "Resend subject (JSON-escaped)");
+
+            dev.lyn.mail.LynMail.use(dev.lyn.mail.LynMail.HttpApiDriver.postmark("pm_token").baseUrl(base));
+            dev.lyn.mail.LynMail.deliver("bo@example.com", "app@example.com", "S", null, "text only");
+            r = seen.get(1);
+            eq("/email", r[0], "Postmark path");
+            eq("pm_token", r[2], "Postmark token header");
+            eq("text only", LynJson.parseObject(r[3]).get("TextBody"), "Postmark TextBody");
+
+            dev.lyn.mail.LynMail.use(dev.lyn.mail.LynMail.HttpApiDriver.mailgun("mg_key", "mg.example.com").baseUrl(base));
+            dev.lyn.mail.LynMail.deliver("cy@example.com", "app@example.com", "a&b=c", "<b>h</b>", null);
+            r = seen.get(2);
+            eq("/v3/mg.example.com/messages", r[0], "Mailgun path");
+            eq("Basic " + Base64.getEncoder().encodeToString("api:mg_key".getBytes(StandardCharsets.UTF_8)), r[1], "Mailgun basic auth");
+            ok(r[3].contains("subject=a%26b%3Dc") && r[3].contains("to=cy%40example.com"), "Mailgun form fields encoded: " + r[3]);
+
+            answer[0] = 422;
+            try {
+                dev.lyn.mail.LynMail.deliver("dee@example.com", "app@example.com", "S", "h", "t");
+                ok(false, "An API refusal is an error");
+            } catch (IllegalStateException e) {
+                ok(e.getMessage().contains("422"), "...with the status: " + e.getMessage());
+            }
+        } finally {
+            fake.stop(0);
+            dev.lyn.mail.LynMail.reset();
+        }
+
+        // Queued mail: sent by a worker that never defined the job
+        Path q = Files.createTempDirectory("lynj-align-mailq-");
+        LynQueue.useDirectory(q);
+        String id = dev.lyn.mail.LynMail.queue("ada@example.com", "Welcome", "<h1>Hi</h1>", "Hi");
+        try {
+            dev.lyn.mail.LynMail.queue("ada@example.com\r\nBcc: x@evil.example", "Welcome", "h", "t");
+            ok(false, "A bad address is refused when queued");
+        } catch (IllegalArgumentException expected) { /* ok */ }
+        dev.lyn.mail.LynMail.ArrayDriver sent = new dev.lyn.mail.LynMail.ArrayDriver();
+        dev.lyn.mail.LynMail.use(sent);
+        LynQueue.reset();
+        LynQueue.useDirectory(q);
+        eq(1, LynQueue.workOnce(), "The worker ran the mail job");
+        eq(1, sent.sent().size(), "...and the message went out through the worker's driver");
+        eq("Welcome", sent.sent().get(0).subject(), "Subject");
+        eq("completed", LynQueue.progress(id).get("status"), "Job completed");
+        dev.lyn.mail.LynMail.reset();
     }
 
     private static void serveRunsAQueueWorker() throws Exception {
