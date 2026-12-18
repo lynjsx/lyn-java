@@ -1,3 +1,5 @@
+package coop.ui.pages;
+
 public List<Map<String, Object>> coopApplyLoan(String loanType, double principal, int termMonths, String coMakerId, String purpose) {
     List<Map<String, Object>> loans = CoopStore.applyForLoan(loanType, principal, termMonths, coMakerId, purpose);
     liveNotify("coop_state", mapOf("action", "loan_apply", "type", loanType));
@@ -180,6 +182,7 @@ public LynNode LoansPage() {
                     )}
                 </section>
             </div>
+            <CoMakerCheck />
         </div>
     );
 }

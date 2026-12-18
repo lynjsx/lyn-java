@@ -1,3 +1,5 @@
+package coop.ui.pages;
+
 public LynNode Layout(Object children) {
     Page.head("<link rel=\"stylesheet\" href=\"/style.css\">");
 

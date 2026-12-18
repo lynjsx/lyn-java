@@ -1,3 +1,5 @@
+package roster.ui.pages;
+
 public List<Map<String, Object>> rosterListSwaps() {
     return RosterStore.swaps();
 }

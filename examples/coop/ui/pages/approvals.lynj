@@ -1,3 +1,5 @@
+package coop.ui.pages;
+
 public List<Map<String, Object>> coopReviewLoan(String loanId, String decision, String remarks) {
     List<Map<String, Object>> remaining = CoopStore.reviewLoan(loanId, decision, remarks);
     liveNotify("coop_state", mapOf("action", "review_loan", "id", loanId, "decision", decision));

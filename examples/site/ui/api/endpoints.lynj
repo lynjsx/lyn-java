@@ -1,3 +1,5 @@
+package site.ui.api;
+
 @Route("/api/products")
 public List<Map<String, Object>> apiProducts() {
     return SiteStore.products();

@@ -377,3 +377,28 @@ On the server, `{rawHtml(post)}` between tags does the same without an element o
 ## Attributes that are true or false
 
 `aria-*`, `draggable`, `spellcheck` and `contenteditable` are written as `"true"` or `"false"`. `disabled`, `checked`, `hidden` and the like are there or not. Any other attribute is `"true"`, or left out when false.
+
+## A namespace for each file
+
+Optional: `package`, above the imports. One per file.
+
+```java
+// ui/components/card.lynj
+package shop.ui.components;
+
+public LynNode Card(String title) {
+    return (<b class="card">{title}</b>);
+}
+```
+
+```java
+// ui/pages/index.lynj
+package shop.ui.pages;
+
+public LynNode Index() {
+    return (<main><Card title="Tea" /></main>);
+}
+```
+
+Components and server functions are still found by name in the whole project, with nothing to import, so two files can't
+both have a `Card`. The generated class stays in `dev.lyn.compiled`.

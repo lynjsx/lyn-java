@@ -1,3 +1,5 @@
+package site.ui.pages;
+
 public LynNode About() {
     Page.title("About Us — Koto Tea & Craft (0 B JS)");
     Page.meta("description", "Pure static server-rendered .lynj page shipping zero bytes of component JavaScript.");
