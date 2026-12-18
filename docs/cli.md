@@ -9,12 +9,12 @@ Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or 
 | `lynj new <name>` | Scaffold a new `.lynj` project (`lyn.json`, `ui/pages/`, `public/`) |
 | `lynj serve [dir]` | Start standalone JDK `HttpServer` + HMR + Lyn Studio (`/_lyn/studio`) |
 | `lynj check [dir]` | Compile and validate all `.lynj` files: Java errors, `<Component>` tags no file defines, and Java in event handlers the browser cannot run (`text`, `json`, or `github` format) |
-| `lynj list [dir]` | List discovered pages, HTTP endpoints, and RPC server functions |
+| `lynj list [dir]` | List discovered pages, HTTP endpoints, RPCs (functions browser code calls) and mesh-only functions |
 | `lynj compile <file.lynj>` | Inspect emitted Java SSR class (add `--js` for browser JS bundle) |
 | `lynj cache [dir]` | Pre-emit compiled Java sources into `cacheDir` |
 | `lynj clear [dir]` | Delete compiled cache directory |
-| `lynj queue:work` | Run durable `LynQueue` background jobs (`--dir`, `--once`) |
-| `lynj schedule:run` | Execute all due `LynSchedule` 5-field cron tasks |
+| `lynj queue:work [dir]` | Load the app (its `src/AppSetup`) and run its `LynQueue` jobs (`--dir`, `--once`) |
+| `lynj schedule:run [dir]` | Load the app and run its due `LynSchedule` tasks once |
 | `lynj ui:list` | List the pre-built UI components ([UI Components](ui-components.md)) |
 | `lynj ui:add <Component>` | Copy a component into `ui/components/` (`--all` for every one, `--force` to overwrite) |
 | `lynj ui:export <file.lynj>` | Package a component as a shareable `.lyn-ui.json` bundle (`--out`, `--version`, `--author`, `--tags`) |

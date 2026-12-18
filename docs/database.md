@@ -102,7 +102,25 @@ db.afterCommit(() -> mailer.sendReceipt(order)); // your own work, also run afte
 
 All threads share the JDBC connection. While a `transaction(...)` runs, statements from other threads wait for it (up to 30 seconds, then they throw), so they can't become part of it. Keep transactions short, and don't wait inside one for another thread that uses the same connection.
 
-A transaction you begin on the JDBC connection yourself (`setAutoCommit(false)`) is seen too: the events wait until it is over and go out at the next write or `db.flushDeferred()`. Lyn can't tell its COMMIT from a ROLLBACK, so prefer `transaction(...)`. The default sqlite3 CLI driver runs every statement in its own process, so no transaction can span two statements: `transaction(...)` throws `UnsupportedOperationException` there.
+A transaction you begin on the JDBC connection yourself (`setAutoCommit(false)`) is seen too: the events wait until it is over and go out at the next write or `db.flushDeferred()`. Lyn can't tell its COMMIT from a ROLLBACK, so prefer `transaction(...)`.
+
+```java
+LynDb.Conn db = LynDb.connect("data/app.sqlite");   // the sqlite3 CLI driver, no JDBC jar
+db.transaction(() -> {
+    db.table("accounts").where("id", from).update(mapOf("balance", fromBalance - 100));
+    db.table("accounts").where("id", to).update(mapOf("balance", toBalance + 100));
+}); // one sqlite3 process from BEGIN IMMEDIATE to COMMIT; ROLLBACK if the work throws
+```
+
+On the sqlite3 CLI driver the same rules hold (SAVEPOINTs, `afterCommit`, other threads wait). Another process writing meanwhile waits up to 5 s for the lock.
+
+### Bound values
+
+```java
+db.query("SELECT * FROM notes WHERE body = ? AND note <> '?'", listOf(userText)); // '?' in quotes stays text
+```
+
+Values are always bound, never written into the SQL: on the sqlite3 CLI driver they go through the CLI's parameter table, so quotes, backslashes and newlines in a value are data. Text containing a NUL character is refused there (pass `byte[]`, or use JDBC).
 
 ### Mass assignment
 

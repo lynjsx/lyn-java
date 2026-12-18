@@ -50,15 +50,21 @@ public LynNode ReportProgress(String jobId) {
 
 ## Running Workers & Inspecting Failed Jobs
 
-```bash
-# Process all currently available jobs once and exit (ideal for CI/cron)
-./bin/lynj queue:work --dir .lyn-queue --once
-
-# Run continuous polling worker
-./bin/lynj queue:work --dir .lyn-queue
+```java
+// src/AppSetup.java: serve and queue:work both run it
+public static void configure(LynApp app) {
+    LynQueue.useDirectory(Paths.get(".lyn-queue"));
+    LynQueue.define("generate_report", 3, (payload, job) -> { /* ... */ return null; });
+}
 ```
 
-Several workers, and the web process, can share one directory: each job is taken by one worker, and the web process sees jobs finish that a worker ran. A worker picks up newly dispatched jobs without a restart. A job whose worker is killed stays `running`.
+```bash
+./bin/lynj serve .                       # also works jobs in the background (--no-worker: leave them to workers)
+./bin/lynj queue:work . --once           # load the app, run the due jobs, exit (CI/cron)
+./bin/lynj queue:work .                  # keep polling; --dir overrides the app's directory
+```
+
+Several workers, and the web process, can share one directory: each job is taken by one worker. Set `"queue_worker": false` in `lyn.json` to keep `serve` from working jobs. A job whose worker is killed stays `running`.
 
 In production `LynQueue.progress(id)` and the `job:<id>` channel don't include the exception text of a failed job (it can name tables, hosts and paths, and progress goes to browsers): `error` is `"The job failed"`. `LynQueue.failedJobs()` has the full text. For a message meant for the user, report it as progress from the handler.
 
@@ -85,5 +91,7 @@ Times are wall-clock times in the zone of the `ZonedDateTime` passed to `runDue`
 Trigger due jobs from system cron every minute:
 
 ```bash
-* * * * * /path/to/bin/lynj schedule:run
+* * * * * cd /path/to/app && /path/to/bin/lynj schedule:run .
 ```
+
+`schedule:run` loads the app first, so the tasks `src/AppSetup` defines are the ones it runs.

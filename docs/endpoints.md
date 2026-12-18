@@ -1,6 +1,6 @@
 # HTTP Endpoints, Validation & Server RPCs
 
-Any lowercase method in a `.lynj` file is callable as a server RPC (`POST /_lyn/rpc`). Adding `@Route(...)` exposes it directly as an HTTP REST / JSON / multipart endpoint.
+A public lowercase method that browser code calls is a server RPC (`POST /_lyn/rpc`). Adding `@Route(...)` exposes it as an HTTP REST / JSON / multipart endpoint instead.
 
 ## JSON & REST Endpoints (`@Route`)
 
@@ -114,14 +114,32 @@ public Map<String, Object> createProject(String name) {
 
 ## What Is Callable from the Browser
 
-Every **public** lowercase top-level method in a `.lynj` file is a server function that browsers can call through `/_lyn/rpc`. Declare helpers `private` (or `protected`) to keep them server-only: they can still be called from your other server code, but never over RPC. Calling a private function from browser event-handler code is a compile error.
-
 ```java
-private Map<String, Object> chargeCard(String userId, int cents) { /* server-only */ }
-
 @Auth
-public Map<String, Object> checkout(String cartId) { return chargeCard(currentUserId(), total(cartId)); }
+public Map<String, Object> checkout(String cartId) { return chargeCard(currentUserId(), total(cartId)); } // RPC: a button calls it
+public Map<String, Object> rebuildIndex() { /* ... */ }        // no browser code calls it: not on /_lyn/rpc
+private Map<String, Object> chargeCard(String userId, int cents) { /* server-only helper */ }
+
+@Route("/api/stats")
+public Map<String, Object> stats() { /* ... */ }               // GET /api/stats only, never /_lyn/rpc
+
+@Admin(group = "Ops")
+public String purgeCache() { /* ... */ }                       // admin console only
+
+public LynNode Cart(String cartId) {
+    return (<button onClick={() -> { checkout(cartId); }}>Pay</button>);
+}
 ```
+
+| Function | Reached at |
+| --- | --- |
+| public, called by a handler, `call(() -> ...)` or `live(..., fn())` | `/_lyn/rpc` |
+| public, called by no browser code | signed mesh calls (`LynService.call`), your server code, tests |
+| `@Route(...)` | its route (a handler calling it by name is a compile error) |
+| `@Admin` with no browser caller | `/_lyn/admin` |
+| `private` / `protected` | your server code (a handler calling it is a compile error) |
+
+`lynj list` shows the RPCs, and the mesh-only functions apart.
 
 ## Redirects
 
