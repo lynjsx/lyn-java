@@ -94,7 +94,35 @@ public final class LynDb {
         GENERATION.incrementAndGet();
     }
 
+    /** The SQL a connection speaks: identifier quotes, id columns, upserts and LIMIT. OTHER is standard SQL (H2...). */
+    public enum Dialect { SQLITE, POSTGRES, MYSQL, OTHER }
+
     public static final class Conn {
+        private volatile Dialect dialect;
+
+        /** Found from the JDBC connection's product name (MariaDB counts as MYSQL); SQLITE without JDBC. */
+        public Dialect dialect() {
+            Dialect d = dialect;
+            if (d != null) return d;
+            if (jdbc == null) return dialect = Dialect.SQLITE;
+            String product = null;
+            try {
+                DatabaseMetaData md = jdbc.getMetaData();
+                if (md != null) product = md.getDatabaseProductName();
+            } catch (SQLException e) {
+                return Dialect.OTHER; // not remembered: the next statement asks again
+            }
+            String n = product == null ? "" : product.toLowerCase(Locale.ROOT);
+            if (n.contains("postgres")) d = Dialect.POSTGRES;
+            else if (n.contains("mysql") || n.contains("mariadb")) d = Dialect.MYSQL;
+            else if (n.contains("sqlite")) d = Dialect.SQLITE;
+            else d = Dialect.OTHER;
+            return dialect = d;
+        }
+
+        /** Names the dialect when the driver's product name doesn't tell it (a PostgreSQL-compatible database...). */
+        public Conn dialect(Dialect d) { this.dialect = d; return this; }
+
         private final String path;
         private final boolean wal;
         private final java.sql.Connection jdbc;
@@ -149,7 +177,16 @@ public final class LynDb {
             if (name == null || !IDENT.matcher(name).matches()) {
                 throw new IllegalArgumentException("Invalid SQL identifier: " + (name == null ? "null" : LynDb.preview(name)));
             }
-            return "\"" + name + "\"";
+            return dialect() == Dialect.MYSQL ? "`" + name + "`" : "\"" + name + "\"";
+        }
+
+        /** A column as the query builder takes it: {@code title}, {@code notes.title}, {@code notes.*} or {@code *}. */
+        String quoteColumn(String col) {
+            if ("*".equals(col)) return "*";
+            int dot = col == null ? -1 : col.indexOf('.');
+            if (dot < 0) return quoteIdent(col);
+            String rest = col.substring(dot + 1);
+            return quoteIdent(col.substring(0, dot)) + "." + ("*".equals(rest) ? "*" : quoteIdent(rest));
         }
 
         /**
@@ -348,7 +385,7 @@ public final class LynDb {
             if (jdbc != null) {
                 try {
                     DatabaseMetaData md = jdbc.getMetaData();
-                    try (ResultSet rs = md.getTables(null, null, null, new String[] { "TABLE" })) {
+                    try (ResultSet rs = md.getTables(catalog(), null, null, new String[] { "TABLE" })) {
                         while (rs.next()) {
                             String name = rs.getString("TABLE_NAME");
                             if (tableName.equalsIgnoreCase(name)) return true;
@@ -381,7 +418,7 @@ public final class LynDb {
             if (jdbc != null) {
                 try {
                     DatabaseMetaData md = jdbc.getMetaData();
-                    try (ResultSet rs = md.getColumns(null, null, tableName, null)) {
+                    try (ResultSet rs = md.getColumns(catalog(), null, tableName, null)) {
                         while (rs.next()) {
                             out.add(rs.getString("COLUMN_NAME"));
                         }
@@ -400,6 +437,11 @@ public final class LynDb {
             return out;
         }
 
+        /** MySQL's metadata calls cover every database on the server: ask about the connection's own. */
+        private String catalog() throws SQLException {
+            return dialect() == Dialect.MYSQL ? jdbc.getCatalog() : null;
+        }
+
         public Long insertJdbc(String sql, List<Object> params) {
             lockJdbc();
             try (PreparedStatement ps = jdbc.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
@@ -407,7 +449,8 @@ public final class LynDb {
                 ps.executeUpdate();
                 try (ResultSet keys = ps.getGeneratedKeys()) {
                     if (keys.next()) {
-                        Object v = keys.getObject(1);
+                        // PostgreSQL answers the whole row: its id column may not be the first
+                        Object v = dialect() == Dialect.POSTGRES ? generatedId(keys) : keys.getObject(1);
                         if (v instanceof Number) return ((Number) v).longValue();
                     }
                 }
@@ -417,6 +460,14 @@ public final class LynDb {
             } finally {
                 jdbcLock.unlock();
             }
+        }
+
+        private static Object generatedId(ResultSet keys) throws SQLException {
+            ResultSetMetaData md = keys.getMetaData();
+            for (int i = 1; md != null && i <= md.getColumnCount(); i++) {
+                if ("id".equalsIgnoreCase(md.getColumnLabel(i))) return keys.getObject(i);
+            }
+            return keys.getObject(1);
         }
 
         private void bindJdbc(PreparedStatement ps, List<Object> params) throws SQLException {
@@ -732,79 +783,244 @@ public final class LynDb {
     }
 
     public static final class Query {
-        private static final Set<String> ALLOWED_OPS = Java8.setOf("=", "!=", "<>", "<", "<=", ">", ">=", "LIKE", "IN");
+        private static final Set<String> ALLOWED_OPS = Java8.setOf("=", "!=", "<>", "<", "<=", ">", ">=", "LIKE", "NOT LIKE", "IN", "NOT IN");
+        private static final java.util.regex.Pattern EXPR = java.util.regex.Pattern.compile(
+            "(?i)\\s*(?:(count|sum|avg|min|max)\\(\\s*([A-Za-z0-9_.*]+)\\s*\\)|([A-Za-z0-9_.*]+))(?:\\s+as\\s+([A-Za-z0-9_]+))?\\s*");
         private final Conn conn;
         private final String table;
         private List<String> cols = Java8.listOf("*");
+        private final List<String> joins = new ArrayList<>();
         private final List<String> wheres = new ArrayList<>();
         private final List<Object> params = new ArrayList<>();
+        private final List<String> groups = new ArrayList<>();
+        private final List<String> havings = new ArrayList<>();
+        private final List<Object> havingParams = new ArrayList<>();
         private final List<String> orders = new ArrayList<>();
         private Integer limitVal, offsetVal;
+        private boolean forUpdate;
 
         public Query(Conn conn, String table) { this.conn = conn; this.table = table; }
 
+        /** Columns, each with an optional alias: {@code "title"}, {@code "users.name as author"}, {@code "count(*) as total"}. */
         public Query select(String... c) { this.cols = Arrays.asList(c); return this; }
 
-        public Query where(String col, Object val) {
-            wheres.add(conn.quoteIdent(col) + " = ?");
-            params.add(val);
+        /** A column or count/sum/avg/min/max of one, quoted; aliases only where they mean something (select). */
+        private String expr(String text, boolean alias) {
+            java.util.regex.Matcher m = EXPR.matcher(text == null ? "" : text);
+            if (!m.matches() || (m.group(4) != null && !alias)) {
+                throw new IllegalArgumentException("Invalid SQL identifier: " + LynDb.preview(String.valueOf(text)));
+            }
+            String fn = m.group(1);
+            String sql = fn != null ? fn.toUpperCase(Locale.ROOT) + "(" + conn.quoteColumn(m.group(2)) + ")" : conn.quoteColumn(m.group(3));
+            return m.group(4) == null ? sql : sql + " AS " + conn.quoteIdent(m.group(4));
+        }
+
+        // ---- Joins ----
+
+        /** {@code table("notes").join("users", "users.id", "=", "notes.user_id")} */
+        public Query join(String other, String left, String op, String right) { return addJoin("INNER JOIN", other, left, op, right); }
+        public Query join(String other, String left, String right) { return join(other, left, "=", right); }
+        public Query leftJoin(String other, String left, String op, String right) { return addJoin("LEFT JOIN", other, left, op, right); }
+        public Query leftJoin(String other, String left, String right) { return leftJoin(other, left, "=", right); }
+
+        private Query addJoin(String kind, String other, String left, String op, String right) {
+            if (!Java8.setOf("=", "!=", "<>", "<", "<=", ">", ">=").contains(op)) {
+                throw new IllegalArgumentException("Invalid join operator: " + LynDb.preview(String.valueOf(op)));
+            }
+            joins.add(" " + kind + " " + conn.quoteIdent(other) + " ON " + conn.quoteColumn(left) + " " + op + " " + conn.quoteColumn(right));
             return this;
         }
 
-        public Query where(String col, String op, Object val) {
+        // ---- Conditions ----
+
+        /** Adds a condition; the first of a query or group has no AND/OR before it. */
+        private Query cond(String glue, String sql, Collection<?> values) {
+            wheres.add(wheres.isEmpty() ? sql : glue + " " + sql);
+            params.addAll(values);
+            return this;
+        }
+
+        public Query where(String col, Object val) { return where(col, "=", val); }
+        public Query where(String col, String op, Object val) { return compare("AND", col, op, val); }
+
+        /** OR applies to everything before it, as in SQL: use {@link #whereGroup} for parentheses. */
+        public Query orWhere(String col, Object val) { return orWhere(col, "=", val); }
+        public Query orWhere(String col, String op, Object val) { return compare("OR", col, op, val); }
+
+        private Query compare(String glue, String col, String op, Object val) {
             String u = op.toUpperCase(Locale.ROOT);
             if (!ALLOWED_OPS.contains(u)) u = "=";
-            if (u.equals("IN") && val instanceof Collection<?>) {
-                Collection<?> list = (Collection<?>) val;
-                if (list.isEmpty()) {
-                    wheres.add("1 = 0");
-                } else {
-                    String qs = String.join(", ", Collections.nCopies(list.size(), "?"));
-                    wheres.add(conn.quoteIdent(col) + " IN (" + qs + ")");
-                    params.addAll(list);
-                }
-            } else {
-                wheres.add(conn.quoteIdent(col) + " " + u + " ?");
-                params.add(val);
+            String c = conn.quoteColumn(col);
+            if (u.endsWith("IN")) {
+                Collection<?> list = val instanceof Collection<?> ? (Collection<?>) val : Collections.singletonList(val);
+                if (list.isEmpty()) return cond(glue, u.equals("IN") ? "1 = 0" : "1 = 1", list);
+                return cond(glue, c + " " + u + " (" + String.join(", ", Collections.nCopies(list.size(), "?")) + ")", list);
             }
+            return cond(glue, c + " " + u + " ?", Collections.singletonList(val));
+        }
+
+        public Query whereIn(String col, Collection<?> values) { return where(col, "IN", values); }
+        public Query whereNotIn(String col, Collection<?> values) { return where(col, "NOT IN", values); }
+        public Query whereNull(String col) { return cond("AND", conn.quoteColumn(col) + " IS NULL", Collections.emptyList()); }
+        public Query whereNotNull(String col) { return cond("AND", conn.quoteColumn(col) + " IS NOT NULL", Collections.emptyList()); }
+
+        /** Conditions in parentheses: {@code .where("done", false).whereGroup(q -> q.where("a", 1).orWhere("b", 2))}. */
+        public Query whereGroup(java.util.function.Consumer<Query> conditions) {
+            Query g = new Query(conn, table);
+            conditions.accept(g);
+            return g.wheres.isEmpty() ? this : cond("AND", "(" + String.join(" ", g.wheres) + ")", g.params);
+        }
+
+        private String whereSql() { return wheres.isEmpty() ? "" : " WHERE " + String.join(" ", wheres); }
+
+        // ---- Grouping, order, paging ----
+
+        public Query groupBy(String... columns) {
+            for (String c : columns) groups.add(conn.quoteColumn(c));
+            return this;
+        }
+
+        /** {@code having("count(*)", ">", 5)} */
+        public Query having(String expr, String op, Object val) {
+            if (!Java8.setOf("=", "!=", "<>", "<", "<=", ">", ">=").contains(op)) {
+                throw new IllegalArgumentException("Invalid having operator: " + LynDb.preview(String.valueOf(op)));
+            }
+            havings.add(expr(expr, false) + " " + op + " ?");
+            havingParams.add(val);
             return this;
         }
 
         public Query orderBy(String col, String dir) {
             String d = "DESC".equalsIgnoreCase(dir) ? "DESC" : "ASC";
-            orders.add(conn.quoteIdent(col) + " " + d);
+            orders.add(conn.quoteColumn(col) + " " + d);
             return this;
         }
 
         public Query limit(int n) { this.limitVal = n; return this; }
         public Query offset(int n) { this.offsetVal = n; return this; }
 
+        /**
+         * Locks the rows until the transaction ends (PostgreSQL, MySQL). SQLite has no row locks: transaction() on its
+         * CLI driver already holds the one write lock.
+         */
+        public Query lockForUpdate() { this.forUpdate = true; return this; }
+
+        private String fromSql() { return " FROM " + conn.quoteIdent(table) + String.join("", joins); }
+
+        private String groupSql() {
+            return (groups.isEmpty() ? "" : " GROUP BY " + String.join(", ", groups))
+                + (havings.isEmpty() ? "" : " HAVING " + String.join(" AND ", havings));
+        }
+
+        private List<Object> selectParams() {
+            List<Object> all = new ArrayList<>(params);
+            all.addAll(havingParams);
+            return all;
+        }
+
         private String buildSelectSql() {
             List<String> qCols = new ArrayList<>();
-            for (String c : cols) qCols.add("*".equals(c) ? "*" : conn.quoteIdent(c));
+            for (String c : cols) qCols.add(expr(c, true));
             StringBuilder sb = new StringBuilder("SELECT ").append(String.join(", ", qCols))
-                .append(" FROM ").append(conn.quoteIdent(table));
-            if (!wheres.isEmpty()) sb.append(" WHERE ").append(String.join(" AND ", wheres));
+                .append(fromSql()).append(whereSql()).append(groupSql());
             if (!orders.isEmpty()) sb.append(" ORDER BY ").append(String.join(", ", orders));
             if (limitVal != null) sb.append(" LIMIT ").append(limitVal);
+            else if (offsetVal != null && conn.dialect() == Dialect.SQLITE) sb.append(" LIMIT -1"); // OFFSET needs a LIMIT there
+            else if (offsetVal != null && conn.dialect() == Dialect.MYSQL) sb.append(" LIMIT 18446744073709551615");
             if (offsetVal != null) sb.append(" OFFSET ").append(offsetVal);
+            if (forUpdate && conn.dialect() != Dialect.SQLITE) sb.append(" FOR UPDATE");
             return sb.toString();
         }
 
-        public List<Map<String, Object>> get() { return conn.query(buildSelectSql(), params); }
+        public List<Map<String, Object>> get() { return conn.query(buildSelectSql(), selectParams()); }
         public Map<String, Object> first() {
             List<Map<String, Object>> rows = limit(1).get();
             return rows.isEmpty() ? null : rows.get(0);
         }
 
+        /** One column's values, in row order: {@code table("notes").where("done", true).pluck("title")}. */
+        public List<Object> pluck(String col) {
+            cols = Java8.listOf(col);
+            List<Object> out = new ArrayList<>();
+            for (Map<String, Object> row : get()) out.add(row.isEmpty() ? null : row.values().iterator().next());
+            return out;
+        }
+
+        /** Rows that match (groups, after groupBy). */
         public int count() {
-            StringBuilder sb = new StringBuilder("SELECT COUNT(*) AS cnt FROM ").append(conn.quoteIdent(table));
-            if (!wheres.isEmpty()) sb.append(" WHERE ").append(String.join(" AND ", wheres));
-            Map<String, Object> row = conn.queryOne(sb.toString(), params);
+            String sql = groups.isEmpty()
+                ? "SELECT COUNT(*) AS " + conn.quoteIdent("cnt") + fromSql() + whereSql()
+                : "SELECT COUNT(*) AS " + conn.quoteIdent("cnt") + " FROM (SELECT 1 AS one" + fromSql() + whereSql() + groupSql() + ") lyn_groups";
+            Map<String, Object> row = conn.queryOne(sql, groups.isEmpty() ? params : selectParams());
             return (row != null && row.get("cnt") instanceof Number) ? ((Number) row.get("cnt")).intValue() : 0;
         }
 
+        /** sum/avg of no rows is null, as in SQL. */
+        public Number sum(String col) { return (Number) aggregate("sum", col); }
+        public Number avg(String col) { return (Number) aggregate("avg", col); }
+        public Object min(String col) { return aggregate("min", col); }
+        public Object max(String col) { return aggregate("max", col); }
+
+        private Object aggregate(String fn, String col) {
+            Map<String, Object> row = conn.queryOne("SELECT " + expr(fn + "(" + col + ")", false) + " AS " + conn.quoteIdent("agg") + fromSql() + whereSql(), params);
+            return row == null ? null : row.get("agg");
+        }
+
         public boolean exists() { return count() > 0; }
+
+        /**
+         * Inserts each row, or updates the row that has the same {@code uniqueBy} values (they need a unique index):
+         * {@code upsert(rows, listOf("email"), listOf("name"))}. ON CONFLICT on SQLite and PostgreSQL, ON DUPLICATE KEY
+         * UPDATE on MySQL (which looks at every unique index of the table).
+         */
+        public void upsert(Collection<? extends Map<String, Object>> rows, Collection<String> uniqueBy, Collection<String> update) {
+            if (rows.isEmpty()) return;
+            if (uniqueBy.isEmpty()) throw new IllegalArgumentException("upsert needs the columns of a unique index");
+            Dialect d = conn.dialect();
+            if (d == Dialect.OTHER) {
+                throw new UnsupportedOperationException("upsert is for SQLite, PostgreSQL and MySQL: use your database's MERGE through execute()");
+            }
+            List<String> keys = new ArrayList<>(rows.iterator().next().keySet());
+            List<Object> vals = new ArrayList<>();
+            for (Map<String, Object> r : rows) {
+                if (!r.keySet().equals(new HashSet<>(keys))) throw new IllegalArgumentException("Every upserted row needs the same columns");
+                for (String k : keys) vals.add(r.get(k));
+            }
+            String one = "(" + String.join(", ", Collections.nCopies(keys.size(), "?")) + ")";
+            StringBuilder sb = new StringBuilder("INSERT INTO ").append(conn.quoteIdent(table)).append(" (")
+                .append(quoted(keys)).append(") VALUES ").append(String.join(", ", Collections.nCopies(rows.size(), one)));
+            String unique = quoted(uniqueBy);
+            if (d == Dialect.MYSQL) {
+                String first = conn.quoteIdent(uniqueBy.iterator().next());
+                sb.append(" ON DUPLICATE KEY UPDATE ").append(update.isEmpty() ? first + " = " + first
+                    : update.stream().map(c -> conn.quoteIdent(c) + " = VALUES(" + conn.quoteIdent(c) + ")").collect(Collectors.joining(", ")));
+            } else {
+                sb.append(" ON CONFLICT (").append(unique).append(") ").append(update.isEmpty() ? "DO NOTHING"
+                    : "DO UPDATE SET " + update.stream().map(c -> conn.quoteIdent(c) + " = excluded." + conn.quoteIdent(c)).collect(Collectors.joining(", ")));
+            }
+            conn.execute(sb.append(';').toString(), vals);
+        }
+
+        /** Updates every column that isn't in {@code uniqueBy}. */
+        public void upsert(Collection<? extends Map<String, Object>> rows, Collection<String> uniqueBy) {
+            if (rows.isEmpty()) return;
+            List<String> update = new ArrayList<>(rows.iterator().next().keySet());
+            update.removeAll(uniqueBy);
+            upsert(rows, uniqueBy, update);
+        }
+
+        public void upsert(Map<String, Object> row, String... uniqueBy) {
+            upsert(Collections.singletonList(row), Arrays.asList(uniqueBy));
+        }
+
+        private String quoted(Collection<String> names) {
+            return names.stream().map(conn::quoteIdent).collect(Collectors.joining(", "));
+        }
+
+        /** update() and delete() would leave these out of the SQL, and change rows the query doesn't mean. */
+        private void plainOnly(String what) {
+            if (!joins.isEmpty() || !groups.isEmpty()) throw new IllegalStateException(what + " works on one table: drop join()/groupBy(), or select the ids first and use whereIn()");
+        }
 
         public Long insert(Map<String, Object> attrs) {
             List<String> keys = new ArrayList<>(attrs.keySet());
@@ -820,20 +1036,19 @@ public final class LynDb {
         }
 
         public boolean update(Map<String, Object> attrs) {
+            plainOnly("update()");
             List<String> keys = new ArrayList<>(attrs.keySet());
             List<String> sets = keys.stream().map(k -> conn.quoteIdent(k) + " = ?").collect(Collectors.toList());
             List<Object> vals = new ArrayList<>(keys.stream().map(attrs::get).collect(Collectors.toList()));
             vals.addAll(params);
             StringBuilder sb = new StringBuilder("UPDATE ").append(conn.quoteIdent(table))
-                .append(" SET ").append(String.join(", ", sets));
-            if (!wheres.isEmpty()) sb.append(" WHERE ").append(String.join(" AND ", wheres));
+                .append(" SET ").append(String.join(", ", sets)).append(whereSql());
             return conn.execute(sb.toString(), vals);
         }
 
         public boolean delete() {
-            StringBuilder sb = new StringBuilder("DELETE FROM ").append(conn.quoteIdent(table));
-            if (!wheres.isEmpty()) sb.append(" WHERE ").append(String.join(" AND ", wheres));
-            return conn.execute(sb.toString(), params);
+            plainOnly("delete()");
+            return conn.execute("DELETE FROM " + conn.quoteIdent(table) + whereSql(), params);
         }
     }
 
@@ -865,19 +1080,110 @@ public final class LynDb {
             return this;
         }
 
-        public Query query() { return LynDb.table(tableName); }
-        public List<Map<String, Object>> all() { return query().get(); }
-        public Map<String, Object> find(Object id) { return query().where("id", id).first(); }
+        private final Set<String> hidden = new LinkedHashSet<>();
+        private final Map<String, Relation> relations = new LinkedHashMap<>();
+        private boolean softDeletes;
+        private boolean timestamps;
+
+        /** Columns the model's rows never hold (password hashes, tokens), so they can't reach a page or JSON. */
+        public Model hidden(String... columns) { hidden.addAll(Arrays.asList(columns)); return this; }
+
+        /** destroy() sets deleted_at; query(), all() and find() leave those rows out. restore(id) brings one back. */
+        public Model softDeletes() { this.softDeletes = true; return this; }
+
+        /** create() and updateById() set created_at / updated_at (ISO-8601 UTC). */
+        public Model timestamps() { this.timestamps = true; return this; }
+
+        private static final class Relation {
+            final Model model; final String localKey, otherKey; final boolean many;
+            Relation(Model model, String localKey, String otherKey, boolean many) {
+                this.model = model; this.localKey = localKey; this.otherKey = otherKey; this.many = many;
+            }
+        }
+
+        /** {@code notes.belongsTo("user", users, "user_id")}: each note's "user" is the users row its user_id names. */
+        public Model belongsTo(String name, Model other, String foreignKey) { return relate(name, new Relation(other, foreignKey, "id", false)); }
+        /** {@code users.hasMany("notes", notes, "user_id")}: each user's "notes" is the list of rows pointing at it. */
+        public Model hasMany(String name, Model other, String foreignKey) { return relate(name, new Relation(other, "id", foreignKey, true)); }
+        public Model hasOne(String name, Model other, String foreignKey) { return relate(name, new Relation(other, "id", foreignKey, false)); }
+        private Model relate(String name, Relation r) { relations.put(name, r); return this; }
+
+        /** Rows of the table (without soft-deleted ones). Its get() answers plain rows: {@link #load} hides and relates. */
+        public Query query() {
+            Query q = LynDb.table(tableName);
+            return softDeletes ? q.whereNull("deleted_at") : q;
+        }
+        /** With soft-deleted rows. */
+        public Query withTrashed() { return LynDb.table(tableName); }
+
+        /** {@code notes.all("user", "comments.author")}: one query per relation, not one per row. */
+        public List<Map<String, Object>> all(String... with) { return load(query().get(), with); }
+
+        public Map<String, Object> find(Object id, String... with) {
+            List<Map<String, Object>> rows = load(query().where("id", id).limit(1).get(), with);
+            return rows.isEmpty() ? null : rows.get(0);
+        }
+
+        /** Loads relations into rows read with query(), then drops hidden columns: {@code notes.load(notes.query().limit(10).get(), "user")}. */
+        public List<Map<String, Object>> load(List<Map<String, Object>> rows, String... with) {
+            Map<String, List<String>> nested = new LinkedHashMap<>();
+            for (String w : with) {
+                int dot = w.indexOf('.');
+                List<String> deeper = nested.computeIfAbsent(dot < 0 ? w : w.substring(0, dot), k -> new ArrayList<>());
+                if (dot >= 0) deeper.add(w.substring(dot + 1));
+            }
+            for (Map.Entry<String, List<String>> e : nested.entrySet()) {
+                Relation r = relations.get(e.getKey());
+                if (r == null) throw new IllegalArgumentException("Model '" + tableName + "' has no relation '" + preview(e.getKey()) + "'");
+                Map<String, Object> keys = new LinkedHashMap<>();
+                for (Map<String, Object> row : rows) {
+                    Object k = row.get(r.localKey);
+                    if (k != null) keys.put(String.valueOf(k), k);
+                }
+                List<Map<String, Object>> found = new ArrayList<>();
+                List<Object> all = new ArrayList<>(keys.values());
+                for (int i = 0; i < all.size(); i += 500) {
+                    found.addAll(r.model.query().whereIn(r.otherKey, all.subList(i, Math.min(all.size(), i + 500))).get());
+                }
+                // The key a related row is found by, read before load() drops its hidden columns
+                Map<String, List<Map<String, Object>>> byKey = new HashMap<>();
+                for (Map<String, Object> f : found) byKey.computeIfAbsent(String.valueOf(f.get(r.otherKey)), k -> new ArrayList<>()).add(f);
+                r.model.load(found, e.getValue().toArray(new String[0]));
+                for (Map<String, Object> row : rows) {
+                    List<Map<String, Object>> mine = byKey.get(String.valueOf(row.get(r.localKey)));
+                    if (r.many) row.put(e.getKey(), mine == null ? new ArrayList<Map<String, Object>>() : new ArrayList<>(mine));
+                    else row.put(e.getKey(), mine == null ? null : mine.get(0));
+                }
+            }
+            for (Map<String, Object> row : rows) row.keySet().removeIf(c -> containsIgnoreCase(hidden, c));
+            return rows;
+        }
 
         public Map<String, Object> create(Map<String, Object> attrs) {
-            Long id = query().insert(assignable(attrs));
+            Map<String, Object> values = assignable(attrs);
+            if (timestamps) {
+                String now = Instant.now().toString();
+                values.put("created_at", now);
+                values.put("updated_at", now);
+            }
+            Long id = query().insert(values);
             notifyChange("create", id);
-            return id != null ? find(id) : attrs;
+            return id != null ? find(id) : load(new ArrayList<>(Collections.singletonList(values))).get(0);
         }
 
         public Map<String, Object> updateById(Object id, Map<String, Object> attrs) {
-            query().where("id", id).update(assignable(attrs));
+            Map<String, Object> values = assignable(attrs);
+            if (timestamps) values.put("updated_at", Instant.now().toString());
+            query().where("id", id).update(values);
             notifyChange("update", id);
+            return find(id);
+        }
+
+        /** Brings back a soft-deleted row. */
+        public Map<String, Object> restore(Object id) {
+            if (!softDeletes) throw new IllegalStateException("Model '" + tableName + "' has no softDeletes()");
+            withTrashed().where("id", id).update(Collections.<String, Object>singletonMap("deleted_at", null));
+            notifyChange("restore", id);
             return find(id);
         }
 
@@ -915,7 +1221,8 @@ public final class LynDb {
         }
 
         public boolean destroy(Object id) {
-            query().where("id", id).delete();
+            if (softDeletes) query().where("id", id).update(Java8.<String, Object>mapOf("deleted_at", Instant.now().toString()));
+            else query().where("id", id).delete();
             notifyChange("delete", id);
             return true;
         }
@@ -936,27 +1243,259 @@ public final class LynDb {
         return t.length() > 64 ? t.substring(0, 64) + "…" : t;
     }
 
+    /**
+     * A migration in the app's src/ ({@code lynj make:migration} writes one): {@code lynj migrate} runs every class that
+     * implements it and hasn't run yet, in the order of their names (M20261218120000_create_notes).
+     */
+    public interface Migration {
+        void up(Conn db);
+        default void down(Conn db) { throw new UnsupportedOperationException(getClass().getSimpleName() + " has no down()"); }
+    }
+
     public static final class Migrator {
         private final Conn conn;
 
         public Migrator() { this(LynDb.connection()); }
         public Migrator(Conn conn) { this.conn = conn; }
 
+        private String table() { return conn.quoteIdent("_lyn_migrations"); }
+
+        private void ensureTable() {
+            // MySQL can't index TEXT without a length, nor H2 a CLOB; names are quoted because H2 folds bare ones to upper case
+            String type = conn.dialect() == Dialect.MYSQL || conn.dialect() == Dialect.OTHER ? "VARCHAR(190)" : "TEXT";
+            conn.execute("CREATE TABLE IF NOT EXISTS " + table() + " (" + conn.quoteIdent("name") + " " + type + " PRIMARY KEY, "
+                + conn.quoteIdent("applied_at") + " " + type + " NOT NULL);");
+        }
+
+        private void record(String name) {
+            conn.execute("INSERT INTO " + table() + " (" + conn.quoteIdent("name") + ", " + conn.quoteIdent("applied_at") + ") VALUES (?, ?);", Java8.<Object>listOf(name, Instant.now().toString()));
+        }
+
+        /** Names already applied with the time, oldest first. Creates nothing. */
+        public Map<String, String> applied() {
+            Map<String, String> out = new LinkedHashMap<>();
+            if (!conn.hasTable("_lyn_migrations")) return out;
+            List<Map<String, Object>> rows = conn.table("_lyn_migrations").select("name", "applied_at").get();
+            rows.sort(Comparator.comparing((Map<String, Object> r) -> instant(r.get("applied_at"))).thenComparing(r -> String.valueOf(r.get("name"))));
+            for (Map<String, Object> r : rows) out.put(String.valueOf(r.get("name")), String.valueOf(r.get("applied_at")));
+            return out;
+        }
+
+        private static Instant instant(Object v) {
+            try { return Instant.parse(String.valueOf(v)); } catch (java.time.format.DateTimeParseException e) { return Instant.EPOCH; }
+        }
+
+        /** Raw SQL per name, in the map's order; each runs once. */
         public List<String> run(Map<String, String> migrations) {
-            conn.execute("CREATE TABLE IF NOT EXISTS _lyn_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);");
-            Set<String> applied = new HashSet<>();
-            for (Map<String, Object> r : conn.query("SELECT name FROM _lyn_migrations;")) {
-                applied.add(String.valueOf(r.get("name")));
-            }
+            ensureTable();
+            Set<String> applied = applied().keySet();
             List<String> ran = new ArrayList<>();
             for (Map.Entry<String, String> e : migrations.entrySet()) {
                 if (applied.contains(e.getKey())) continue;
                 conn.execute(e.getValue());
-                conn.execute("INSERT INTO _lyn_migrations (name, applied_at) VALUES (?, ?);",
-                    Java8.<Object>listOf(e.getKey(), Instant.now().toString()));
+                record(e.getKey());
                 ran.add(e.getKey());
             }
             return ran;
+        }
+
+        /**
+         * Runs the up() of each migration that hasn't run, by name, each in a transaction with its own record: one that
+         * throws leaves nothing behind (except on MySQL, which commits at every CREATE or ALTER) and stops the rest.
+         */
+        public List<String> migrate(Map<String, ? extends Migration> migrations) {
+            ensureTable();
+            Set<String> applied = applied().keySet();
+            List<String> ran = new ArrayList<>();
+            for (Map.Entry<String, ? extends Migration> e : new TreeMap<>(migrations).entrySet()) {
+                if (applied.contains(e.getKey())) continue;
+                conn.transaction(() -> {
+                    e.getValue().up(conn);
+                    record(e.getKey());
+                });
+                ran.add(e.getKey());
+            }
+            return ran;
+        }
+
+        /** Runs down() of the last {@code steps} migrations applied, newest first. */
+        public List<String> rollback(Map<String, ? extends Migration> migrations, int steps) {
+            List<String> names = new ArrayList<>(applied().keySet());
+            Collections.reverse(names);
+            List<String> back = new ArrayList<>();
+            for (String name : names) {
+                if (back.size() >= steps) break;
+                Migration m = migrations.get(name);
+                if (m == null) throw new IllegalStateException("Can't roll back " + name + ": no class in src/ has this name");
+                conn.transaction(() -> {
+                    m.down(conn);
+                    conn.table("_lyn_migrations").where("name", name).delete();
+                });
+                back.add(name);
+            }
+            return back;
+        }
+    }
+
+    /**
+     * Tables written once for every database: {@code LynDb.Schema.create("notes", t -> { t.id(); t.string("title"); })}.
+     * Columns are NOT NULL unless nullable().
+     */
+    public static final class Schema {
+        private Schema() {}
+
+        public static void create(String table, java.util.function.Consumer<Table> define) { create(connection(), table, define); }
+
+        public static void create(Conn db, String table, java.util.function.Consumer<Table> define) {
+            Table t = new Table(db, table, false);
+            define.accept(t);
+            List<String> parts = new ArrayList<>();
+            for (Column c : t.columns) parts.add(c.sql());
+            for (Column c : t.columns) if (c.refTable != null) parts.add("FOREIGN KEY (" + db.quoteIdent(c.name) + ")" + c.referencesSql());
+            if (parts.isEmpty()) throw new IllegalArgumentException("Table " + table + " has no columns");
+            db.execute("CREATE TABLE " + db.quoteIdent(table) + " (" + String.join(", ", parts) + ");");
+            t.finish();
+        }
+
+        /** Adds (and drops) columns and indexes of a table that exists. A column added to a table with rows needs nullable() or defaultTo(). */
+        public static void table(String table, java.util.function.Consumer<Table> define) { table(connection(), table, define); }
+
+        public static void table(Conn db, String table, java.util.function.Consumer<Table> define) {
+            Table t = new Table(db, table, true);
+            define.accept(t);
+            String alter = "ALTER TABLE " + db.quoteIdent(table) + " ";
+            for (Column c : t.columns) {
+                boolean inline = c.refTable != null && db.dialect() == Dialect.SQLITE; // SQLite has no ADD FOREIGN KEY
+                db.execute(alter + "ADD COLUMN " + c.sql() + (inline ? c.referencesSql() : "") + ";");
+                if (c.refTable != null && !inline) db.execute(alter + "ADD FOREIGN KEY (" + db.quoteIdent(c.name) + ")" + c.referencesSql() + ";");
+            }
+            t.finish();
+            for (String c : t.dropped) db.execute(alter + "DROP COLUMN " + db.quoteIdent(c) + ";");
+        }
+
+        public static void drop(String table) { drop(connection(), table); }
+        public static void drop(Conn db, String table) { db.execute("DROP TABLE IF EXISTS " + db.quoteIdent(table) + ";"); }
+
+        public static final class Table {
+            private final Conn db;
+            private final String name;
+            private final boolean alter;
+            private final List<Column> columns = new ArrayList<>();
+            private final List<String> dropped = new ArrayList<>();
+            private final List<String[]> indexes = new ArrayList<>();
+
+            private Table(Conn db, String name, boolean alter) { this.db = db; this.name = name; this.alter = alter; }
+
+            private Column add(String col, String type) {
+                Column c = new Column(this, col, type);
+                columns.add(c);
+                return c;
+            }
+
+            private String per(String sqlite, String postgres, String mysql, String other) {
+                switch (db.dialect()) {
+                    case SQLITE: return sqlite;
+                    case POSTGRES: return postgres;
+                    case MYSQL: return mysql;
+                    default: return other;
+                }
+            }
+
+            /** An auto-increment primary key called id. */
+            public void id() { id("id"); }
+            public void id(String col) {
+                if (alter) throw new IllegalStateException("id() is for Schema.create");
+                add(col, per("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY", "BIGINT AUTO_INCREMENT PRIMARY KEY",
+                    "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY")).key = true;
+            }
+            public Column string(String col) { return string(col, 255); }
+            public Column string(String col, int length) { return add(col, "VARCHAR(" + length + ")"); }
+            public Column text(String col) { return add(col, per("TEXT", "TEXT", "TEXT", "CLOB")); }
+            public Column integer(String col) { return add(col, "INTEGER"); }
+            public Column bigInteger(String col) { return add(col, "BIGINT"); }
+            public Column number(String col) { return add(col, per("REAL", "DOUBLE PRECISION", "DOUBLE", "DOUBLE PRECISION")); }
+            public Column decimal(String col, int digits, int decimals) { return add(col, "DECIMAL(" + digits + ", " + decimals + ")"); }
+            public Column bool(String col) { return add(col, per("INTEGER", "BOOLEAN", "TINYINT(1)", "BOOLEAN")); }
+            /** ISO-8601 text (Instant.now().toString()), which sorts and compares the same on every database. */
+            public Column timestamp(String col) { return add(col, "VARCHAR(40)"); }
+            /** created_at and updated_at, as Model.timestamps() fills them. */
+            public void timestamps() { timestamp("created_at").nullable(); timestamp("updated_at").nullable(); }
+            /** deleted_at, for Model.softDeletes(). */
+            public void softDeletes() { timestamp("deleted_at").nullable(); }
+            /** A BIGINT that points at another table's id: {@code foreignId("user_id").references("users").onDelete("cascade")}. */
+            public Column foreignId(String col) { return bigInteger(col); }
+
+            public void index(String... cols) { addIndex("INDEX", cols); }
+            public void unique(String... cols) { addIndex("UNIQUE INDEX", cols); }
+            private void addIndex(String kind, String... cols) {
+                if (cols.length == 0) throw new IllegalArgumentException("An index needs a column");
+                String[] def = new String[cols.length + 1];
+                def[0] = kind;
+                System.arraycopy(cols, 0, def, 1, cols.length);
+                indexes.add(def);
+            }
+
+            public void dropColumn(String col) {
+                if (!alter) throw new IllegalStateException("dropColumn() is for Schema.table");
+                dropped.add(col);
+            }
+
+            private void finish() {
+                for (Column c : columns) if (c.unique) unique(c.name);
+                for (String[] def : indexes) {
+                    List<String> cols = Arrays.asList(def).subList(1, def.length);
+                    String index = (def[0].startsWith("UNIQUE") ? "uq_" : "idx_") + name + "_" + String.join("_", cols);
+                    if (index.length() > 60) index = index.substring(0, 47) + "_" + dev.lyn.compiler.FileCompiler.sha1Hex(index).substring(0, 12);
+                    db.execute("CREATE " + def[0] + " " + db.quoteIdent(index) + " ON " + db.quoteIdent(name) + " ("
+                        + cols.stream().map(db::quoteIdent).collect(Collectors.joining(", ")) + ");");
+                }
+            }
+        }
+
+        public static final class Column {
+            private final Table table;
+            private final String name, type;
+            private boolean nullable, unique, key;
+            private String defaultSql, refTable, refColumn, onDelete;
+
+            private Column(Table table, String name, String type) { this.table = table; this.name = name; this.type = type; }
+
+            public Column nullable() { this.nullable = true; return this; }
+            public Column unique() { this.unique = true; return this; }
+            public Column defaultTo(Object value) { this.defaultSql = literal(value); return this; }
+            public Column references(String other) { return references(other, "id"); }
+            public Column references(String other, String column) { this.refTable = other; this.refColumn = column; return this; }
+            /** cascade, set null, restrict or no action. */
+            public Column onDelete(String action) {
+                String a = action.trim().toUpperCase(Locale.ROOT);
+                if (!Java8.setOf("CASCADE", "SET NULL", "RESTRICT", "NO ACTION").contains(a)) throw new IllegalArgumentException("Unknown onDelete action: " + preview(action));
+                this.onDelete = a;
+                return this;
+            }
+
+            private String literal(Object v) {
+                if (v == null) return "NULL";
+                if (v instanceof Boolean) {
+                    boolean words = table.db.dialect() == Dialect.POSTGRES || table.db.dialect() == Dialect.OTHER;
+                    return words ? v.toString().toUpperCase(Locale.ROOT) : ((Boolean) v ? "1" : "0");
+                }
+                if (v instanceof java.math.BigDecimal) return ((java.math.BigDecimal) v).toPlainString();
+                if (v instanceof Number) return v.toString();
+                String s = String.valueOf(v);
+                if (s.indexOf('\0') >= 0) throw new IllegalArgumentException("A default can't hold a NUL character");
+                if (table.db.dialect() == Dialect.MYSQL) s = s.replace("\\", "\\\\"); // a backslash escapes there
+                return "'" + s.replace("'", "''") + "'";
+            }
+
+            private String sql() {
+                return table.db.quoteIdent(name) + " " + type + (defaultSql != null ? " DEFAULT " + defaultSql : "")
+                    + (key || nullable ? "" : " NOT NULL");
+            }
+
+            private String referencesSql() {
+                return " REFERENCES " + table.db.quoteIdent(refTable) + " (" + table.db.quoteIdent(refColumn) + ")"
+                    + (onDelete != null ? " ON DELETE " + onDelete : "");
+            }
         }
     }
 }
