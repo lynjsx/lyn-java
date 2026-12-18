@@ -246,7 +246,8 @@ public final class PermissionsRbacTest {
             "@Permission(value = \"tasks.archive\", label = \"Archive Tasks\", group = \"Tasks\")",
             "public Map<String, Object> archiveRpc() {",
             "    return mapOf(\"archived\", true);",
-            "}"
+            "}",
+            "public LynNode ArchiveButton() { return (<button onClick={() -> { archiveRpc(); }}>Archive</button>); }"
         ));
 
         // Check compiled JS emits __pe.jv.is_allowed and never leaks permission attribute

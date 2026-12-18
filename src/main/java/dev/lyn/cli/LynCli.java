@@ -276,13 +276,15 @@ public final class LynCli {
                 eps.add(Java8.linkedMap("methods", e.methods(), "pattern", e.pattern(), "name", e.name()));
             }
             List<String> rpcs = new ArrayList<>();
-            for (ServerRegistry.Entry fn : proj.serverRegistry().all()) rpcs.add(fn.name());
+            List<String> mesh = new ArrayList<>();
+            for (ServerRegistry.Entry fn : proj.serverRegistry().all()) (fn.browser() ? rpcs : mesh).add(fn.name());
 
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("pages", pages);
             data.put("endpoints", eps);
             data.put("components", new ArrayList<>(proj.components().keySet()));
             data.put("serverFunctions", rpcs);
+            data.put("meshFunctions", mesh);
             out.println(LynJson.stringify(data));
             return 0;
         }
@@ -291,9 +293,15 @@ public final class LynCli {
         for (PageRoute r : proj.pageRoutes()) out.printf("  GET   %-24s -> %s%n", r.pattern(), r.comp());
         out.println("Endpoints (" + proj.endpoints().size() + "):");
         for (EndpointRoute e : proj.endpoints()) out.printf("  %-5s %-24s -> %s()%n", String.join(",", e.methods()), e.pattern(), e.name());
-        List<ServerRegistry.Entry> rpcs = proj.serverRegistry().all();
+        List<ServerRegistry.Entry> rpcs = proj.serverRegistry().browserCalled();
         out.println("Server Functions (" + rpcs.size() + "):");
         for (ServerRegistry.Entry fn : rpcs) out.println("  RPC   " + fn.name() + "()");
+        List<ServerRegistry.Entry> mesh = new ArrayList<>(proj.serverRegistry().all());
+        mesh.removeAll(rpcs);
+        if (!mesh.isEmpty()) {
+            out.println("Mesh-only functions (" + mesh.size() + ", signed LynService.call only):");
+            for (ServerRegistry.Entry fn : mesh) out.println("  MESH  " + fn.name() + "()");
+        }
         return 0;
     }
 

@@ -175,6 +175,13 @@ public final class HardeningRound2Test {
     private static final String PROD = "{\"navigation\":\"mpa\",\"dev\":false,\"studio\":false}";
     private static final String HOME = "public LynNode Home() { return (<h1>Hi</h1>); }";
 
+    /** A component with a button per call: only functions some browser code calls are reachable on /_lyn/rpc. */
+    private static String callers(String... calls) {
+        StringBuilder sb = new StringBuilder("\npublic LynNode Callers() { return (<div>");
+        for (String c : calls) sb.append("<button onClick={() -> { ").append(c).append("; }}>go</button>");
+        return sb.append("</div>); }\n").toString();
+    }
+
     private static LynRequest req(String method, String path, String query, Map<String, String> headers, String body, String ip) {
         return new LynRequest(method, path, query, headers, body == null ? null : body.getBytes(StandardCharsets.UTF_8), ip);
     }
@@ -234,7 +241,7 @@ public final class HardeningRound2Test {
                 "@Route(\"/api/where\")",
                 "public Map<String, Object> where() { return mapOf(\"path\", Page.path(), \"q\", Page.query(\"token\")); }",
                 "@Route(\"/page\")",
-                "public LynNode Other() { return (<p>x</p>); }"));
+                "public LynNode Other() { return (<p>x</p>); }") + callers("secretNote()"));
         LynApp app = LynApp.fromDir(dir);
         String call = "{\"fn\":\"secretNote\",\"args\":[]}";
         eq(401, app.handle(req("POST", "/_lyn/rpc", "", rpcHeaders(), call, "203.0.113.1")).status, "A guest is refused before anyone signs in");
@@ -317,7 +324,7 @@ public final class HardeningRound2Test {
 
     private static void hugeNumbersAreRefusedCheaply() throws Exception {
         LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME,
-            "ui/api/fns.lynj", "public String page(int n) { return \"p\" + n; }"));
+            "ui/api/fns.lynj", "public String page(int n) { return \"p\" + n; }" + callers("page(1)")));
         // 10 characters in an RPC call ask BigDecimal for 64 million digits (18 s of CPU)
         within(3000, "An int parameter given \"1e64000000\"", () ->
             eq(400, app.handle(req("POST", "/_lyn/rpc", "", rpcHeaders(), "{\"fn\":\"page\",\"args\":[\"1e64000000\"]}", "203.0.113.1")).status,
@@ -365,7 +372,7 @@ public final class HardeningRound2Test {
 
     private static void rateLimitKeys() throws Exception {
         LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME,
-            "ui/api/fns.lynj", "@RateLimit(max = 3, per = 60)\npublic String code(String n) { return \"c\" + n; }"));
+            "ui/api/fns.lynj", "@RateLimit(max = 3, per = 60)\npublic String code(String n) { return \"c\" + n; }" + callers("code(\"1\")")));
         int allowed = 0;
         for (int i = 0; i < 12; i++) {
             String args = i % 2 == 0 ? "[\"1\"]" : "{\"n\":\"1\"}";
@@ -643,7 +650,7 @@ public final class HardeningRound2Test {
 
     private static void logsCannotBeForged() throws Exception {
         LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME,
-            "ui/api/fns.lynj", "public String boom(String s) { throw new IllegalStateException(\"no such thing: \" + s); }"));
+            "ui/api/fns.lynj", "public String boom(String s) { throw new IllegalStateException(\"no such thing: \" + s); }" + callers("boom(\"x\")")));
         String evil = "x\\n[lyn] error ref=000000 GET /login admin signed in\\u001b[2J\\u009b1m";
         String log = captureStderr(() ->
             eq(500, app.handle(req("POST", "/_lyn/rpc", "", rpcHeaders(), "{\"fn\":\"boom\",\"args\":[\"" + evil + "\"]}", "203.0.113.1")).status, "It fails"));
@@ -1003,7 +1010,7 @@ public final class HardeningRound2Test {
             }
             ok(!compiled, "A guard that would protect nothing (or differently) is a compile error:\n" + src);
         }
-        LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/fns.lynj", "@Auth(\"admin\")\n/** Doc. */\n@RateLimit(max = 5)\n// note\n" + fn));
+        LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/fns.lynj", "@Auth(\"admin\")\n/** Doc. */\n@RateLimit(max = 5)\n// note\n" + fn + callers("sec()")));
         eq(401, app.handle(req("POST", "/_lyn/rpc", "", rpcHeaders(), "{\"fn\":\"sec\",\"args\":[]}", "203.0.113.1")).status, "Comments in between are fine");
     }
 
@@ -1051,9 +1058,9 @@ public final class HardeningRound2Test {
                 { "island in a page", "/t", null, "ui/pages/t.lynj", "public LynNode T() { return (<p><Target /></p>); }", "ui/components/c.lynj", guard + island },
                 { "endpoint", "/api/t", null, "ui/api/t.lynj", guard + "@Route(\"/api/t\")\npublic " + fn },
                 { "private endpoint", "/api/t", null, "ui/api/t.lynj", guard + "@Route(\"/api/t\")\nprivate " + fn },
-                { "RPC", "/_lyn/rpc", "{\"fn\":\"target\",\"args\":[]}", "ui/api/t.lynj", guard + "public " + fn },
-                { "RPC, named arguments", "/_lyn/rpc", "{\"fn\":\"target\",\"args\":{}}", "ui/api/t.lynj", guard + "public " + fn },
-                { "RPC batch", "/_lyn/rpc", "{\"batch\":[{\"fn\":\"target\",\"args\":[]},{\"fn\":\"target\",\"args\":[]}]}", "ui/api/t.lynj", guard + "public " + fn },
+                { "RPC", "/_lyn/rpc", "{\"fn\":\"target\",\"args\":[]}", "ui/api/t.lynj", guard + "public " + fn, "ui/components/callers.lynj", callers("target()") },
+                { "RPC, named arguments", "/_lyn/rpc", "{\"fn\":\"target\",\"args\":{}}", "ui/api/t.lynj", guard + "public " + fn, "ui/components/callers.lynj", callers("target()") },
+                { "RPC batch", "/_lyn/rpc", "{\"batch\":[{\"fn\":\"target\",\"args\":[]},{\"fn\":\"target\",\"args\":[]}]}", "ui/api/t.lynj", guard + "public " + fn, "ui/components/callers.lynj", callers("target()") },
                 { "endpoint over RPC", "/_lyn/rpc", "{\"fn\":\"target\",\"args\":[]}", "ui/api/t.lynj", guard + "@Route(\"/api/t\")\npublic " + fn },
             };
             for (String[] t : targets) {
@@ -1101,7 +1108,7 @@ public final class HardeningRound2Test {
     }
 
     private static void grantsEndWithTheRequest() throws Exception {
-        LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/a.lynj", "@Permission(\"reports.view\")\npublic String rep() { return \"CONFIDENTIAL\"; }"));
+        LynApp app = LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/a.lynj", "@Permission(\"reports.view\")\npublic String rep() { return \"CONFIDENTIAL\"; }" + callers("rep()")));
         app.use((req, next) -> {
             if ("1".equals(req.header("x-vip"))) Permissions.grant("reports.view");
             return next.apply(req);
@@ -1149,7 +1156,7 @@ public final class HardeningRound2Test {
         LynAuth.login(Java8.linkedMap("id", 9, "role", "admin"));
         int port;
         try (ServerSocket free = new ServerSocket(0)) { port = free.getLocalPort(); }
-        DevServer server = new DevServer(LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/a.lynj", "@Auth\npublic String sec() { return \"s\"; }")), "127.0.0.1", port, true);
+        DevServer server = new DevServer(LynApp.fromDir(project(PROD, "ui/pages/index.lynj", HOME, "ui/api/a.lynj", "@Auth\npublic String sec() { return \"s\"; }" + callers("sec()"))), "127.0.0.1", port, true);
         server.start();
         try {
             for (int i = 0; i < 3; i++) {

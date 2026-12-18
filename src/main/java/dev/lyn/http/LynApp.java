@@ -692,6 +692,7 @@ public final class LynApp {
         } else {
             // Legacy body-only signature (other Lyn ports): checked, though it can't be protected against replay
             ok = dev.lyn.service.LynService.verifySignature(req.rawBody(), req.header("x-lyn-service-sig"), secret);
+            if (ok) req.serviceVerified = Boolean.TRUE; // a mesh call: it may reach functions browsers don't call
         }
         if (!ok) return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid or replayed service signature"), 401);
         return null;
@@ -758,9 +759,12 @@ public final class LynApp {
 
     @SuppressWarnings("unchecked")
     private Object invokeRpcPayload(String fn, Object rawArgs, Object activeUser, LynRequest req) {
+        ServerRegistry.Entry entry = project.serverRegistry().get(fn);
+        // Only what browser code calls is an RPC; any other public function answers signed mesh calls only
+        if (entry == null || (!entry.browser() && !Boolean.TRUE.equals(req.serviceVerified))) {
+            throw new HttpError("Unknown server function: " + fn, 404);
+        }
         if (rawArgs instanceof Map<?, ?>) {
-            ServerRegistry.Entry entry = project.serverRegistry().get(fn);
-            if (entry == null) throw new HttpError("Unknown server function: " + fn, 404);
             return project.serverRegistry().invokeNamed(entry, (Map<String, Object>) rawArgs, activeUser, req.clientIp(), req);
         }
         if (rawArgs != null && !(rawArgs instanceof List<?>)) {

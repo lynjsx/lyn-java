@@ -109,7 +109,7 @@ public final class LynStudio {
         out.put("staticComponentsCount", comps.size() - interactive);
         out.put("pagesCount", project.pageRoutes().size());
         out.put("endpointsCount", project.endpoints().size());
-        out.put("serverFunctionsCount", project.serverRegistry().all().size());
+        out.put("serverFunctionsCount", project.serverRegistry().browserCalled().size());
         out.put("liveChannelsCount", ((List<?>) hub.get("channels")).size());
         out.put("liveCursor", hub.get("cursor"));
         out.put("env", redactedEnv());
@@ -140,7 +140,7 @@ public final class LynStudio {
             eps.add(m);
         }
         List<Map<String, Object>> rpcs = new ArrayList<>();
-        for (ServerRegistry.Entry fn : project.serverRegistry().all()) {
+        for (ServerRegistry.Entry fn : project.serverRegistry().browserCalled()) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("name", fn.name());
             m.put("file", relPath(fn.file()));

@@ -32,6 +32,7 @@ public final class ServerRegistry {
         private final List<PermissionAnn> permissions;
         private final AdminMeta admin;
         private final String docSummary;
+        private volatile boolean browser = true;
 
         public Entry(String name, Object target, Method method, String file, int line,
                      List<Param> params, AuthAnn auth, RateLimitAnn rateLimit) {
@@ -65,6 +66,14 @@ public final class ServerRegistry {
         public List<PermissionAnn> permissions() { return permissions; }
         public AdminMeta admin() { return admin; }
         public String docSummary() { return docSummary; }
+
+        /**
+         * Whether browser code calls this function. A project registers every public function, but /_lyn/rpc serves
+         * only the ones some handler, call() callback or live() calls; the others answer only signed mesh calls
+         * (LynService.call), tests and server code. Entries registered by hand are browser-callable.
+         */
+        public boolean browser() { return browser; }
+        public Entry browser(boolean called) { this.browser = called; return this; }
     }
 
     private final Map<String, Entry> fns = new LinkedHashMap<>();
@@ -86,6 +95,13 @@ public final class ServerRegistry {
     public List<Entry> all() {
         List<Entry> list = new ArrayList<>(fns.values());
         list.sort(Comparator.comparing(Entry::name));
+        return list;
+    }
+
+    /** The functions browser code calls: what /_lyn/rpc serves to visitors. */
+    public List<Entry> browserCalled() {
+        List<Entry> list = new ArrayList<>();
+        for (Entry e : all()) if (e.browser()) list.add(e);
         return list;
     }
 

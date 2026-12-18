@@ -260,13 +260,16 @@ public final class CliLspUiCoverageTest {
                 "public String ping() { return \"pong\"; }",
                 "@Route(\"/api/hello\")",
                 "public String hello() { return \"hi\"; }",
-                "public LynNode Home() { var n = state(0); return (<button onClick={() -> { n = n + 1; }}>{n}</button>); }"
+                "public String unused() { return \"x\"; }",
+                "public LynNode Home() { var n = state(0); return (<button onClick={() -> { ping(); n = n + 1; }}>{n}</button>); }"
             ));
 
             outBuf.reset();
             eq(0, LynCli.run(new String[] { "list", appDir.toString() }, out, err), "list text -> 0");
             String listTxt = outBuf.toString("UTF-8");
             ok(listTxt.contains("Pages (1):") && listTxt.contains("Endpoints (1):") && listTxt.contains("RPC   ping()"), "list text output");
+            ok(!listTxt.contains("RPC   hello()") && !listTxt.contains("RPC   unused()") && listTxt.contains("MESH  unused()"),
+                "list: an @Route function and a function no browser code calls are not RPCs");
 
             outBuf.reset();
             eq(0, LynCli.run(new String[] { "list", appDir.toString(), "--json" }, out, err), "list json -> 0");

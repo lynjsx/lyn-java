@@ -107,13 +107,35 @@ public final class LynJavaTestSuite {
             assertions += ConditionsTest.runAll();
         });
 
+        if (!FAILED.isEmpty()) {
+            System.out.println(FAILED.size() + " TEST GROUP(S) FAILED, " + passed + " passed (" + assertions + " assertions):");
+            for (String f : FAILED) System.out.println("  [FAIL] " + f);
+            System.exit(1);
+        }
         System.out.println("ALL " + passed + " TEST GROUPS PASSED (" + assertions + " assertions) on Java " + System.getProperty("java.version") + "!");
     }
 
     private interface TestCase { void run() throws Exception; }
 
+    /** LYN_TEST_ONLY=word runs only the groups whose name contains it; LYN_TEST_KEEP_GOING=1 runs every group. */
+    private static final String ONLY = System.getenv("LYN_TEST_ONLY");
+    private static final boolean KEEP_GOING = "1".equals(System.getenv("LYN_TEST_KEEP_GOING"));
+    private static final List<String> FAILED = new ArrayList<>();
+
     private static void test(String name, TestCase fn) throws Exception {
-        fn.run();
+        if (ONLY != null && !ONLY.isEmpty() && !name.toLowerCase(Locale.ROOT).contains(ONLY.toLowerCase(Locale.ROOT))) return;
+        if (!KEEP_GOING) {
+            fn.run();
+        } else {
+            try {
+                fn.run();
+            } catch (Throwable t) {
+                FAILED.add(name + ": " + t);
+                System.out.println("  [FAIL] " + name);
+                t.printStackTrace(System.out);
+                return;
+            }
+        }
         passed++;
         System.out.println("  [PASS] " + name);
     }
@@ -274,7 +296,10 @@ public final class LynJavaTestSuite {
             "@Auth",
             "public Map<String, Object> secretData() { return mapOf(\"secret\", 42); }",
             "@RateLimit(max = 2, per = 60)",
-            "public Map<String, Object> limited() { return mapOf(\"ok\", true); }"
+            "public Map<String, Object> limited() { return mapOf(\"ok\", true); }",
+            // Only what browser code calls is reachable on /_lyn/rpc
+            "public LynNode Callers() { return (<div><button onClick={() -> { secretData(); }}>a</button>"
+                + "<button onClick={() -> { limited(); }}>b</button></div>); }"
         ));
 
         LynApp app = LynApp.fromDir(tmp);
@@ -620,6 +645,7 @@ public final class LynJavaTestSuite {
             "protected Map<String, Object> alsoHidden() { return mapOf(\"x\", 2); }",
             "public Map<String, Object> visible() { return mapOf(\"y\", hidden().get(\"x\")); }",
             "public Map<String, Object> boom() { throw new IllegalStateException(\"db password=hunter2\"); }",
+            "public LynNode Callers845() { return (<div><button onClick={() -> { visible(); }}>0</button><button onClick={() -> { boom(); }}>1</button></div>); }",
             "@Auth(\"admin\")",
             "@Route(value = \"/api/admin\", methods = {\"POST\"})",
             "public Map<String, Object> adminEp() { return mapOf(\"ok\", true); }",
@@ -928,6 +954,7 @@ public final class LynJavaTestSuite {
             "public Map<String, Object> echoInt(int n) { return mapOf(\"n\", n); }",
             "public Map<String, Object> types(float f, short s, char c, boolean b, long l) { return mapOf(\"f\", f, \"s\", s, \"c\", String.valueOf(c), \"b\", b, \"l\", l); }",
             "public Map<String, Object> boom() { throw new IllegalStateException(\"internal detail\"); }",
+            "public LynNode Callers8222() { return (<div><button onClick={() -> { echoInt(1); }}>0</button><button onClick={() -> { types(1.5f, (short) 1, 'c', true, 1L); }}>1</button><button onClick={() -> { boom(); }}>2</button></div>); }",
             "@Route(value = \"/api/delete\", methods = {\"POST\"})",
             "public Map<String, Object> deleteEp() { return mapOf(\"deleted\", true); }"));
         Java8.writeString(tmp.resolve("public/logo.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>");
@@ -1174,7 +1201,8 @@ public final class LynJavaTestSuite {
             "public Map<String, Object> nul(int n) {",
             "    String label = n > 100 ? \"big\" : null;",
             "    return mapOf(\"len\", label.length());",
-            "}");
+            "}",
+            "public LynNode NulCaller() { return (<button onClick={() -> { nul(1); }}>x</button>); }");
         Java8.writeString(fns, good);
         LynApp app = LynApp.fromDir(tmp);
         LynProject proj = app.project();
@@ -1662,7 +1690,9 @@ public final class LynJavaTestSuite {
             "        out.add(10 / ((Number) v).intValue());",                     // 10
             "    });",                                                            // 11
             "    return mapOf(\"out\", out);",                                    // 12
-            "}"));
+            "}",
+            "public LynNode FnCallers() { return (<div><button onClick={() -> { boom(1); }}>a</button>"
+                + "<button onClick={() -> { inLambda(); }}>b</button></div>); }"));
         Java8.writeString(tmp.resolve("ui/pages/broken.lynj"), String.join("\n",
             "public LynNode BrokenPage() {",                                      // 1
             "    String q = Page.query(\"q\");",                                  // 2

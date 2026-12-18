@@ -456,7 +456,7 @@ public final class DocChallengeTest {
 
             // DC-18: an RPC call fills a LynRequest parameter with the request
             t.rpc("whoCalls", "x").assertOk().assertJsonPath("result.path", "/_lyn/rpc").assertJsonPath("result.label", "x");
-            t.rpc("jsonEndpoint").assertOk().assertJsonPath("result.path", "/_lyn/rpc");
+            t.rpc("jsonEndpoint").assertStatus(404); // an @Route function is reached at its route only
             assertions += 2;
 
             // DC-22: numbers that don't fit, named after their parameter

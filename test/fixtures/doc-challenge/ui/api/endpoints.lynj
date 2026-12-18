@@ -34,3 +34,16 @@ public long asLong(long v) {
 public LynResponse login(String next) {
     return LynResponse.redirectLocal(next, 303);
 }
+
+// Only what browser code calls is reachable on /_lyn/rpc
+public LynNode RpcCallers() {
+    String out = state("");
+    return (
+        <div>
+            <button onClick={() -> { out = str(whoCalls("x")); }}>who</button>
+            <button onClick={() -> { out = describe("a"); }}>describe</button>
+            <button onClick={() -> { out = str(asLong(1)); }}>long</button>
+            {out}
+        </div>
+    );
+}
