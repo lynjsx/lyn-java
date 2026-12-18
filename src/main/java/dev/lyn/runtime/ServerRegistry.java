@@ -74,6 +74,10 @@ public final class ServerRegistry {
          */
         public boolean browser() { return browser; }
         public Entry browser(boolean called) { this.browser = called; return this; }
+        private String service;
+        /** @Service name, or null: once LynService knows that service's address, this function's RPCs are sent there. */
+        public String service() { return service; }
+        public Entry service(String name) { this.service = name; return this; }
         private List<String> middleware = Collections.emptyList();
         /** @Middleware names on this function, outermost first: they run around its RPC and mesh calls. */
         public List<String> middleware() { return middleware; }
@@ -122,10 +126,7 @@ public final class ServerRegistry {
         Entry entry = fns.get(name);
         if (entry == null) throw new HttpError("Unknown server function: " + name, 404);
 
-        checkAuth(entry.auth(), user);
-        checkAdminAbility(entry.admin(), user);
-        checkPermissions(entry.permissions(), user);
-        checkRateLimit(name, entry.rateLimit(), clientIp);
+        checkGuards(entry, user, clientIp, req);
 
         Class<?>[] pTypes = entry.method().getParameterTypes();
         Object[] callArgs = new Object[pTypes.length];
@@ -188,7 +189,7 @@ public final class ServerRegistry {
                                Map<String, Object> namedArgs, Object user, String clientIp, LynRequest req, String rateKey) {
         checkAuth(auth, user);
         checkPermissions(permissions, user);
-        checkRateLimit(rateKey, rateLimit, clientIp);
+        if (req == null || !req.forwarded) checkRateLimit(rateKey, rateLimit, clientIp);
 
         Class<?>[] pTypes = method.getParameterTypes();
         Object[] callArgs = new Object[pTypes.length];
@@ -247,6 +248,14 @@ public final class ServerRegistry {
             try { return Double.parseDouble(digits); } catch (NumberFormatException ignored) {}
         }
         return null;
+    }
+
+    /** Every guard of a function: @Auth, @Admin(ability), @Permission, then @RateLimit. */
+    public void checkGuards(Entry entry, Object user, String clientIp, LynRequest req) {
+        checkAuth(entry.auth(), user);
+        checkAdminAbility(entry.admin(), user);
+        checkPermissions(entry.permissions(), user);
+        if (req == null || !req.forwarded) checkRateLimit(entry.name(), entry.rateLimit(), clientIp);
     }
 
     /** Enforces an @Auth annotation (null: public). 401 for guests, 403 when the ability check fails. */

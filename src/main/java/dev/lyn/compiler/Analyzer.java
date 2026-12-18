@@ -182,6 +182,8 @@ public final class Analyzer {
         public boolean isPrivate;
         /** @Middleware names on this function (an endpoint or server function), outermost first. */
         public List<String> middleware = new ArrayList<>();
+        /** @Service name: which service's process runs this function under --split (null: the one that is asked). */
+        public String service;
 
         public FnDef(String returnType, String name, List<Param> params, String body, int line,
                      RouteAnn route, AuthAnn auth, RateLimitAnn rateLimit) {
@@ -268,6 +270,7 @@ public final class Analyzer {
         AdminMeta pendingAdmin = null;
         List<PermissionAnn> pendingPerms = new ArrayList<>();
         List<String> pendingMw = new ArrayList<>();
+        String pendingService = null;
         String pendingDoc = "";
         String guardName = null; // the last guard seen and its line, until a method takes it
         int guardLine = 0;
@@ -293,12 +296,14 @@ public final class Analyzer {
             }
 
             if (rest.startsWith("@Route") || rest.startsWith("@Auth") || rest.startsWith("@RateLimit")
-                || rest.startsWith("@Permission") || rest.startsWith("@Admin") || rest.startsWith("@Middleware")) {
+                || rest.startsWith("@Permission") || rest.startsWith("@Admin") || rest.startsWith("@Middleware")
+                || rest.startsWith("@Service")) {
                 int nameEnd = pos + 1;
                 while (nameEnd < len && Character.isJavaIdentifierPart(src.charAt(nameEnd))) nameEnd++;
                 String annName = src.substring(pos + 1, nameEnd);
                 if (annName.equals("Route") || annName.equals("Auth") || annName.equals("RateLimit")
-                    || annName.equals("Permission") || annName.equals("Admin") || annName.equals("Middleware")) {
+                    || annName.equals("Permission") || annName.equals("Admin") || annName.equals("Middleware")
+                    || annName.equals("Service")) {
                     int cur = skipWsAndComments(src, nameEnd);
                     String inner = "";
                     if (cur < len && src.charAt(cur) == '(') {
@@ -318,6 +323,7 @@ public final class Analyzer {
                         else if (annName.equals("Permission")) pendingPerms.add(parsePermissionAnn(inner));
                         else if (annName.equals("Admin")) pendingAdmin = parseAdminAnn(inner);
                         else if (annName.equals("Middleware")) pendingMw.addAll(parseMiddlewareAnn(inner));
+                        else if (annName.equals("Service")) pendingService = parseServiceAnn(inner);
                     } catch (IllegalArgumentException iae) {
                         throw new CompileError(iae.getMessage(), file, line, 1);
                     }
@@ -353,6 +359,9 @@ public final class Analyzer {
                             throw new CompileError("@Admin has no effect on the component " + name + ": it lists functions in the Admin Console. "
                                 + "To protect a page, use @Auth or @Permission", file, line, 1);
                         }
+                        if (pendingService != null) {
+                            throw new CompileError("@Service has no effect on the component " + name + ": it names the service a server function runs in", file, line, 1);
+                        }
                         CompDef cd = analyzeComponent(name, params, body, line, pendingRoute, pendingAuth, pendingRate, pendingPerms, jsx);
                         cd.bodyLine = bodyLine;
                         cd.middleware = pendingMw;
@@ -363,6 +372,12 @@ public final class Analyzer {
                         fd.bodyLine = bodyLine;
                         fd.isPrivate = PRIVATE_HEAD.matcher(rest).find();
                         fd.middleware = pendingMw;
+                        fd.service = pendingService;
+                        if (pendingService != null && (fd.isPrivate || pendingRoute != null || pendingAdmin != null)) {
+                            throw new CompileError("@Service has no effect on " + name + "(): " + (fd.isPrivate ? "it is private, so it runs where it is called"
+                                : "an @" + (pendingRoute != null ? "Route" : "Admin") + " function runs on the node that got the request")
+                                + ". Put it on a public function that browser code or LynService.call calls", file, line, 1);
+                        }
                         functions.add(fd);
                     }
                     pendingRoute = null;
@@ -371,6 +386,7 @@ public final class Analyzer {
                     pendingAdmin = null;
                     pendingPerms = new ArrayList<>();
                     pendingMw = new ArrayList<>();
+                    pendingService = null;
                     pendingDoc = "";
                     guardName = null;
                     pos = bEnd + 1;
@@ -590,6 +606,13 @@ public final class Analyzer {
     private CompileError looseGuard(String name, int line) {
         return new CompileError("@" + name + " has no effect here: put it directly above the method it is for, "
             + "with only other Lyn annotations in between (no field, class, ';' or other annotation)", file, line, 1);
+    }
+
+    /** @Service("billing") */
+    static String parseServiceAnn(String inner) {
+        Matcher m = Pattern.compile("\\s*(?:value\\s*=\\s*)?\"([a-z][a-z0-9_\\-]*)\"\\s*").matcher(inner);
+        if (!m.matches()) throw new IllegalArgumentException("@Service takes a name written out in lowercase, as in @Service(\"billing\")");
+        return m.group(1);
     }
 
     /**

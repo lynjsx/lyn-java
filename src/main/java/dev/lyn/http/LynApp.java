@@ -218,7 +218,7 @@ public final class LynApp {
     }
 
     private Object invokeWithMiddleware(ServerRegistry.Entry entry, LynRequest req, Object activeUser, java.util.function.Supplier<Object> call) {
-        if (entry.middleware().isEmpty()) return call.get();
+        if (entry.middleware().isEmpty() || req.forwarded) return call.get();
         // The function's own guards come first, as on pages and endpoints (they are checked again, without cost, inside)
         project.serverRegistry().checkAuth(entry.auth(), activeUser);
         project.serverRegistry().checkAdminAbility(entry.admin(), activeUser);
@@ -793,7 +793,8 @@ public final class LynApp {
             ok = dev.lyn.service.LynService.verifySignature(req.rawBody(), req.header("x-lyn-service-sig"), secret);
             if (ok) req.serviceVerified = Boolean.TRUE; // a mesh call: it may reach functions browsers don't call
         }
-        if (!ok) return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid or replayed service signature"), 401);
+        if (!ok) return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid or replayed service signature"), 401,
+            Java8.mapOf(dev.lyn.service.LynService.REFUSED_HEADER, "1"));
         return null;
     }
 
@@ -813,6 +814,17 @@ public final class LynApp {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid JSON body"), 400);
         }
 
+        // A service node acts for the user the gateway signed in: the body is covered by the V3 signature it checked
+        if (config.serviceOnly && Boolean.TRUE.equals(req.serviceVerified) && Boolean.TRUE.equals(payload.get("forwarded"))) {
+            req.forwarded = true;
+            final Object user = payload.get("user") instanceof Map<?, ?> ? payload.get("user") : null;
+            return dev.lyn.auth.LynAuth.withUser(user, () -> handleRpc(req, payload, user));
+        }
+        return handleRpc(req, payload, activeUser);
+    }
+
+    @SuppressWarnings("unchecked")
+    private LynResponse handleRpc(LynRequest req, Map<String, Object> payload, Object activeUser) {
         ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), activeUser);
 
         if (payload.get("batch") instanceof List<?>) {
@@ -870,16 +882,29 @@ public final class LynApp {
         if (entry == null || (!entry.browser() && !Boolean.TRUE.equals(req.serviceVerified))) {
             throw new HttpError("Unknown server function: " + fn, 404);
         }
+        // A forwarded call ends here: two nodes that name each other for a service would pass it back and forth
+        if (!req.forwarded && dev.lyn.service.LynService.isRemote(entry.service())) {
+            if (rawArgs != null && !(rawArgs instanceof List<?>) && !(rawArgs instanceof Map<?, ?>)) throw badArgs();
+            // Guards, rate limit and middleware run here, where the visitor is known; the node checks the guards again
+            return invokeWithMiddleware(entry, req, activeUser, () -> {
+                project.serverRegistry().checkGuards(entry, activeUser, req.clientIp(), req);
+                return dev.lyn.service.LynService.forward(entry.service(), fn, rawArgs, activeUser);
+            });
+        }
         if (rawArgs instanceof Map<?, ?>) {
             return invokeWithMiddleware(entry, req, activeUser,
                 () -> project.serverRegistry().invokeNamed(entry, (Map<String, Object>) rawArgs, activeUser, req.clientIp(), req));
         }
         if (rawArgs != null && !(rawArgs instanceof List<?>)) {
-            throw new HttpError("Invalid RPC call: \"args\" must be a list of arguments or an object of named arguments", 400);
+            throw badArgs();
         }
         List<Object> positional = rawArgs instanceof List<?> ? (List<Object>) rawArgs : Collections.<Object>emptyList();
         return invokeWithMiddleware(entry, req, activeUser,
             () -> project.serverRegistry().invoke(fn, positional, activeUser, req.clientIp(), req));
+    }
+
+    private static HttpError badArgs() {
+        return new HttpError("Invalid RPC call: \"args\" must be a list of arguments or an object of named arguments", 400);
     }
 
     private LynResponse handleLive(LynRequest req, Object activeUser) {

@@ -49,6 +49,13 @@ public final class AlignTest {
         runIsolated(AlignTest::typedPageQueryValues);
         runIsolated(AlignTest::perRouteMiddleware);
         runIsolated(AlignTest::makeGenerators);
+        runIsolated(AlignTest::queryBuilderJoinsGroupsAndUpserts);
+        runIsolated(AlignTest::sqlPerDialect);
+        runIsolated(AlignTest::schemaAndMigrateCommands);
+        runIsolated(AlignTest::modelRelationsHiddenAndSoftDeletes);
+        runIsolated(AlignTest::serviceFunctionsRunOnTheirNode);
+        runIsolated(AlignTest::splitStartsTheServices);
+        runIsolated(AlignTest::liveEventsThroughASharedStore);
         return assertions;
     }
 
@@ -794,6 +801,386 @@ public final class AlignTest {
         LynQueue.workOnce();
         eq("completed", LynQueue.progress(id).get("status"), "The generated job runs");
         assertions += 5;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Database layer
+
+    private static Map<String, Object> row(Object... kv) { return Java8.linkedMap(kv); }
+
+    private static void throwsWith(String part, Runnable r, String msg) {
+        assertions++;
+        try { r.run(); } catch (RuntimeException e) {
+            if (!String.valueOf(e.getMessage()).contains(part)) throw new AssertionError("AlignTest: " + msg + " — got: " + e);
+            return;
+        }
+        throw new AssertionError("AlignTest: " + msg + " — nothing was thrown");
+    }
+
+    private static LynDb.Conn notesDb() throws IOException {
+        LynDb.Conn db = LynDb.connect(Files.createTempDirectory("lynj-align-db-").resolve("app.db").toString());
+        LynDb.Schema.create("users", t -> { t.id(); t.string("email").unique(); t.string("name").nullable(); t.string("password").defaultTo(""); });
+        LynDb.Schema.create("notes", t -> {
+            t.id();
+            t.foreignId("user_id").nullable().references("users").onDelete("cascade");
+            t.string("title", 140);
+            t.bool("done").defaultTo(false);
+            t.timestamps();
+            t.softDeletes();
+            t.index("user_id", "done");
+        });
+        LynDb.table("users").insert(row("email", "ann@x.io", "name", "Ann", "password", "hash-a"));
+        LynDb.table("users").insert(row("email", "bob@x.io", "name", "Bob", "password", "hash-b"));
+        Object[][] notes = { { 1, "a1", true }, { 1, "a2", false }, { 1, "a3", true }, { 2, "b1", false }, { null, "nobody's", false } };
+        for (Object[] n : notes) LynDb.table("notes").insert(row("user_id", n[0], "title", n[1], "done", n[2]));
+        return db;
+    }
+
+    private static void queryBuilderJoinsGroupsAndUpserts() throws Exception {
+        notesDb();
+        List<Map<String, Object>> joined = LynDb.table("notes").join("users", "users.id", "=", "notes.user_id")
+            .select("notes.title", "users.name as author").where("users.name", "Bob").get();
+        eq(Java8.listOf(row("title", "b1", "author", "Bob")), joined, "join with an alias and a qualified where");
+        eq(5, LynDb.table("notes").leftJoin("users", "users.id", "notes.user_id").count(), "leftJoin keeps rows without a match");
+        eq(4, LynDb.table("notes").join("users", "users.id", "notes.user_id").count(), "count() counts the joined rows");
+
+        eq(Java8.listOf("a1", "a3"), LynDb.table("notes").where("done", true).orderBy("id", "ASC").pluck("title"), "pluck");
+        eq(Java8.listOf("a1", "b1"), LynDb.table("notes").whereIn("title", Java8.listOf("a1", "b1")).orderBy("title", "ASC").pluck("title"), "whereIn");
+        eq(3, LynDb.table("notes").whereNotIn("title", Java8.listOf("a1", "b1")).count(), "whereNotIn");
+        eq(5, LynDb.table("notes").whereNotIn("title", Java8.listOf()).count(), "whereNotIn of nothing matches every row");
+        eq(0, LynDb.table("notes").whereIn("title", Java8.listOf()).count(), "whereIn of nothing matches none");
+        eq(1, LynDb.table("notes").whereNull("user_id").count(), "whereNull");
+        eq(4, LynDb.table("notes").whereNotNull("user_id").count(), "whereNotNull");
+        eq(Java8.listOf("a2", "b1"), LynDb.table("notes").where("done", false).whereGroup(q -> q.where("user_id", 1).orWhere("user_id", 2))
+            .orderBy("title", "ASC").pluck("title"), "whereGroup keeps the OR in parentheses");
+        eq(4, LynDb.table("notes").where("title", "a1").orWhere("done", false).count(), "orWhere");
+
+        List<Map<String, Object>> groups = LynDb.table("notes").select("user_id", "count(*) as total").whereNotNull("user_id")
+            .groupBy("user_id").having("count(*)", ">", 1).get();
+        eq(1, groups.size(), "having");
+        eq(3, ((Number) groups.get(0).get("total")).intValue(), "count(*) as total");
+        eq(2, LynDb.table("notes").whereNotNull("user_id").groupBy("user_id").count(), "count() of a grouped query counts groups");
+        eq(15, LynDb.table("notes").sum("id").intValue(), "sum");
+        eq(3.0, LynDb.table("notes").avg("id").doubleValue(), "avg");
+        eq("a1", LynDb.table("notes").min("title"), "min");
+        eq(null, LynDb.table("notes").where("title", "none").sum("id"), "sum of no rows is null");
+        eq(Java8.listOf("b1", "nobody's"), LynDb.table("notes").orderBy("id", "ASC").offset(3).pluck("title"), "offset without a limit");
+
+        LynDb.table("users").upsert(row("email", "ann@x.io", "name", "Ann B."), "email");
+        LynDb.table("users").upsert(Java8.listOf(row("email", "ann@x.io", "name", "lost"), row("email", "cat@x.io", "name", "Cat")), Java8.listOf("email"), Java8.<String>listOf());
+        eq(Java8.listOf("Ann B.", "Bob", "Cat"), LynDb.table("users").orderBy("id", "ASC").pluck("name"), "upsert updates, inserts, or leaves alone");
+        eq("hash-a", LynDb.table("users").where("id", 1).first().get("password"), "upsert keeps the other columns");
+
+        for (String bad : new String[] { "title; DROP TABLE notes", "a.b.c", "title)", "sleep(1)", "count(*) as x y", "\"title\"", "" }) {
+            throwsWith("Invalid SQL identifier", () -> LynDb.table("notes").select(bad).get(), "select refuses " + bad);
+            throwsWith("Invalid SQL identifier", () -> LynDb.table("notes").where(bad, 1).get(), "where refuses " + bad);
+            throwsWith("Invalid SQL identifier", () -> LynDb.table("notes").orderBy(bad, "ASC").get(), "orderBy refuses " + bad);
+        }
+        throwsWith("Invalid join operator", () -> LynDb.table("notes").join("users", "users.id", "= 1 OR 1 =", "notes.id"), "join checks its operator");
+        throwsWith("one table", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("users.name", "Bob").delete(), "delete() refuses a join instead of dropping it");
+        eq(5, LynDb.table("notes").count(), "Nothing was deleted");
+    }
+
+    /** A JDBC connection that records its SQL and says which product it is. */
+    private static java.sql.Connection fakeJdbc(String product, List<String> sql) {
+        ClassLoader cl = AlignTest.class.getClassLoader();
+        return (java.sql.Connection) java.lang.reflect.Proxy.newProxyInstance(cl, new Class<?>[] { java.sql.Connection.class }, (p, m, a) -> {
+            switch (m.getName()) {
+                case "getMetaData": return java.lang.reflect.Proxy.newProxyInstance(cl, new Class<?>[] { java.sql.DatabaseMetaData.class },
+                    (q, n, b) -> "getDatabaseProductName".equals(n.getName()) ? product : null);
+                case "getAutoCommit": return true;
+                case "prepareStatement":
+                    sql.add((String) a[0]);
+                    return java.lang.reflect.Proxy.newProxyInstance(cl, new Class<?>[] { java.sql.PreparedStatement.class }, (q, n, b) -> {
+                        if ("executeUpdate".equals(n.getName())) return 1;
+                        if ("executeQuery".equals(n.getName()) || "getGeneratedKeys".equals(n.getName())) {
+                            return java.lang.reflect.Proxy.newProxyInstance(cl, new Class<?>[] { java.sql.ResultSet.class }, (r, o, c) -> {
+                                if ("next".equals(o.getName())) return false;
+                                if ("getMetaData".equals(o.getName())) return java.lang.reflect.Proxy.newProxyInstance(cl, new Class<?>[] { java.sql.ResultSetMetaData.class },
+                                    (s, u, d) -> 0);
+                                return null;
+                            });
+                        }
+                        return null;
+                    });
+                default: return null;
+            }
+        });
+    }
+
+    private static void sqlPerDialect() {
+        List<String> sql = new ArrayList<>();
+        LynDb.Conn my = LynDb.connectJdbc(fakeJdbc("MariaDB", sql), "default");
+        eq(LynDb.Dialect.MYSQL, my.dialect(), "MariaDB speaks MySQL");
+        LynDb.table("notes").join("users", "users.id", "notes.user_id").select("notes.title").where("users.name", "Ann").lockForUpdate().get();
+        LynDb.table("notes").offset(5).get();
+        LynDb.table("users").upsert(row("email", "a", "name", "b"), "email");
+        LynDb.Schema.create("notes", t -> { t.id(); t.foreignId("user_id").references("users"); t.string("path").defaultTo("C:\\it's"); t.bool("done").defaultTo(false); });
+        eq(Java8.listOf(
+            "SELECT `notes`.`title` FROM `notes` INNER JOIN `users` ON `users`.`id` = `notes`.`user_id` WHERE `users`.`name` = ? FOR UPDATE",
+            "SELECT * FROM `notes` LIMIT 18446744073709551615 OFFSET 5",
+            "INSERT INTO `users` (`email`, `name`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `name` = VALUES(`name`);",
+            "CREATE TABLE `notes` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY, `user_id` BIGINT NOT NULL, `path` VARCHAR(255) DEFAULT 'C:\\\\it''s' NOT NULL, "
+                + "`done` TINYINT(1) DEFAULT 0 NOT NULL, FOREIGN KEY (`user_id`) REFERENCES `users` (`id`));"), sql, "MySQL's SQL");
+
+        sql.clear();
+        LynDb.connectJdbc(fakeJdbc("PostgreSQL", sql), "default");
+        LynDb.table("users").upsert(row("email", "a", "name", "b"), "email");
+        LynDb.Schema.create("notes", t -> { t.id(); t.bool("done").defaultTo(true); t.number("score").nullable(); });
+        eq(Java8.listOf(
+            "INSERT INTO \"users\" (\"email\", \"name\") VALUES (?, ?) ON CONFLICT (\"email\") DO UPDATE SET \"name\" = excluded.\"name\";",
+            "CREATE TABLE \"notes\" (\"id\" BIGSERIAL PRIMARY KEY, \"done\" BOOLEAN DEFAULT TRUE NOT NULL, \"score\" DOUBLE PRECISION);"), sql, "PostgreSQL's SQL");
+
+        sql.clear();
+        LynDb.connectJdbc(fakeJdbc("H2", sql), "default");
+        LynDb.table("users").count();
+        eq(Java8.listOf("SELECT COUNT(*) AS \"cnt\" FROM \"users\""), sql, "Aliases are quoted: H2 folds bare names to upper case");
+        assertions++;
+        try { LynDb.table("users").upsert(row("email", "a"), "email"); throw new AssertionError("upsert on H2"); } catch (UnsupportedOperationException ok) { /* says so */ }
+    }
+
+    private static void schemaAndMigrateCommands() throws Exception {
+        Path dir = project("ui/pages/index.lynj", "public LynNode Home() { return (<p>hi</p>); }");
+        String d = dir.toString();
+        ok(cli("migrate", d).contains("No database connection 'default'"), "migrate says what is missing");
+        Path file = dir.resolve("app.db");
+        Java8.writeString(Files.createDirectories(dir.resolve("src")).resolve("AppSetup.java"), String.join("\n",
+            "package dev.lyn.compiled;",
+            "public final class AppSetup {",
+            "    public static void configure(dev.lyn.http.LynApp app) { dev.lyn.db.LynDb.connect(\"" + file.toString().replace("\\", "/") + "\"); }",
+            "}"));
+        ok(cli("make:migration", "create_notes", "--dir", d).startsWith("0:Created"), "make:migration");
+        Java8.writeString(dir.resolve("src/migrations/M20990101000000_add_done_to_notes.java"), String.join("\n",
+            "package dev.lyn.compiled;",
+            "import dev.lyn.db.LynDb;",
+            "public final class M20990101000000_add_done_to_notes implements LynDb.Migration {",
+            "    public void up(LynDb.Conn db) { LynDb.Schema.table(db, \"notes\", t -> { t.bool(\"done\").defaultTo(false); t.string(\"slug\").nullable().unique(); }); }",
+            "}"));
+        String status = cli("migrate:status", d);
+        ok(status.startsWith("0:") && status.split("pending  ", -1).length == 3, "Two pending: " + status);
+        ok(!LynDb.hasTable("_lyn_migrations"), "migrate:status creates nothing");
+        String ran = cli("migrate", d);
+        ok(ran.startsWith("0:") && ran.indexOf("_create_notes") < ran.indexOf("_add_done_to_notes") && ran.contains("Migrated"), "migrate runs both in order: " + ran);
+        eq(Java8.listOf("id", "title", "created_at", "updated_at", "done", "slug"), LynDb.columns("notes"), "Columns after migrate");
+        ok(cli("migrate", d).contains("Nothing to migrate"), "Each runs once");
+        String noDown = cli("migrate:rollback", d);
+        ok(!noDown.startsWith("0:") && noDown.contains("has no down()"), "A migration without down() can't be rolled back: " + noDown);
+        ok(LynDb.columns("notes").contains("done") && cli("migrate:status", d).split("applied  ", -1).length == 3, "and stays applied");
+
+        // A migration that fails half way leaves nothing behind
+        Java8.writeString(dir.resolve("src/migrations/M20990102000000_broken.java"), String.join("\n",
+            "package dev.lyn.compiled;",
+            "import dev.lyn.db.LynDb;",
+            "public final class M20990102000000_broken implements LynDb.Migration {",
+            "    public void up(LynDb.Conn db) { LynDb.Schema.create(db, \"half\", t -> t.id()); db.execute(\"INSERT INTO nowhere VALUES (1)\"); }",
+            "    public void down(LynDb.Conn db) { LynDb.Schema.drop(db, \"half\"); }",
+            "}"));
+        String broken = cli("migrate", d);
+        ok(!broken.startsWith("0:") && broken.contains("nowhere"), "The failure is reported: " + broken);
+        ok(!LynDb.hasTable("half"), "Its CREATE TABLE was rolled back");
+        Java8.writeString(dir.resolve("src/migrations/M20990102000000_broken.java"),
+            Java8.readString(dir.resolve("src/migrations/M20990102000000_broken.java")).replace(" db.execute(\"INSERT INTO nowhere VALUES (1)\");", ""));
+        ok(cli("migrate", d).contains("Migrated M20990102000000_broken") && LynDb.hasTable("half"), "Runs once fixed");
+        ok(cli("migrate:rollback", d, "--step=1").contains("Rolled back M20990102000000_broken") && !LynDb.hasTable("half"), "migrate:rollback");
+
+        // The older form still records in the same table
+        eq(Java8.listOf("raw"), new LynDb.Migrator().run(Java8.mapOf("raw", "CREATE TABLE raw_t (id INTEGER);")), "run(Map)");
+        eq(Java8.listOf(), new LynDb.Migrator().run(Java8.mapOf("raw", "CREATE TABLE raw_t (id INTEGER);")), "run(Map) once");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void modelRelationsHiddenAndSoftDeletes() throws Exception {
+        notesDb();
+        LynDb.Model users = new LynDb.Model("users", null).fillable("email", "name", "password").hidden("password");
+        LynDb.Model notes = new LynDb.Model("notes", null).fillable("title", "user_id").softDeletes().timestamps();
+        notes.belongsTo("user", users, "user_id");
+        users.hasMany("notes", notes, "user_id");
+
+        Map<String, Object> first = notes.find(1, "user");
+        eq("Ann", ((Map<String, Object>) first.get("user")).get("name"), "belongsTo");
+        ok(!LynJson.stringify(users.all("notes.user")).contains("hash-"), "A hidden column is in no row, related ones included");
+        List<Map<String, Object>> all = users.all("notes.user");
+        eq(3, ((List<?>) all.get(0).get("notes")).size(), "hasMany");
+        eq("Ann", ((Map<String, Object>) ((List<Map<String, Object>>) all.get(0).get("notes")).get(0).get("user")).get("name"), "nested relation");
+        eq(null, notes.load(notes.query().whereNull("user_id").get(), "user").get(0).get("user"), "No match is null");
+        ok(!users.create(row("email", "d@x.io", "name", "D", "password", "hash-d")).containsKey("password"), "create() hides too");
+        throwsWith("no relation 'nope'", () -> notes.all("nope"), "Unknown relation");
+
+        Map<String, Object> made = notes.create(row("title", "new", "user_id", 2));
+        ok(made.get("created_at") != null && made.get("created_at").equals(made.get("updated_at")), "timestamps()");
+        notes.destroy(made.get("id"));
+        eq(null, notes.find(made.get("id")), "A soft-deleted row isn't found");
+        eq(1, ((List<?>) users.find(2, "notes").get("notes")).size(), "nor loaded as a relation");
+        eq(1, notes.withTrashed().where("id", made.get("id")).count(), "but is still there");
+        eq("new", notes.restore(made.get("id")).get("title"), "restore()");
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Microservices
+
+    private static Path serviceApp() throws IOException {
+        return project(
+            "ui/pages/index.lynj", String.join("\n",
+                "public LynNode Home() {",
+                "    String out = state(\"\");",
+                "    return (<div><button onClick={() -> { out = charge(5); }}>a</button><button onClick={() -> { out = refund(5); }}>b</button>"
+                    + "<button onClick={() -> { out = whoami(); }}>c</button><button onClick={() -> { out = local(); }}>d</button>{out}</div>);",
+                "}"),
+            "ui/api/billing.lynj", String.join("\n",
+                "private String node() { return String.valueOf(System.getenv(\"LYN_SERVICE\")); }",
+                "@Service(\"billing\")",
+                "@RateLimit(max = 3, per = 60)",
+                "public String charge(int amount) {",
+                "    if (amount < 1) throw new LynErrors.HttpError(\"Amount too small\", 409);",
+                "    if (amount > 100) throw new IllegalStateException(\"SECRET-ledger\");",
+                "    return \"charged \" + amount + \" on \" + node();",
+                "}",
+                "@Service(\"billing\")",
+                "@Auth(\"refund\")",
+                "public String refund(int amount) { return \"refunded \" + amount; }",
+                "@Service(\"billing\")",
+                "@Auth",
+                "public String whoami() { return str(get(LynAuth.user(), \"name\")); }",
+                "@Service(\"billing\")",
+                "public String audit() { return \"SECRET-audit\"; }",
+                "public String local() { return \"local on \" + node(); }"),
+            "src/AppSetup.java", String.join("\n",
+                "package dev.lyn.compiled;",
+                "public final class AppSetup {",
+                "    public static void configure(dev.lyn.http.LynApp app) {",
+                "        dev.lyn.auth.LynAuth.defineGate(\"refund\", u -> u instanceof java.util.Map && \"admin\".equals(((java.util.Map<?, ?>) u).get(\"role\")));",
+                "    }",
+                "}"));
+    }
+
+    private static void serviceFunctionsRunOnTheirNode() throws Exception {
+        Path dir = serviceApp();
+        String secret = "align-mesh-secret-0123456789abcdef";
+        LynApp gateway = LynApp.fromDir(dir);
+        LynAppTester visitor = new LynAppTester(gateway);
+        visitor.rpc("charge", 5).assertOk().assertJsonPath("result", "charged 5 on null"); // one process: an ordinary function
+        visitor.rpc("audit").assertStatus(404);
+
+        Path env = Files.createTempFile("lynj-align-env-", ".env");
+        Java8.writeString(env, "LYN_SERVICE_SECRET=" + secret + "\n");
+        LynEnv.load(env, true);
+        LynConfig nodeCfg = LynConfig.load(dir);
+        nodeCfg.serviceOnly = true;
+        LynApp node = new LynApp(nodeCfg);
+        List<String> bodies = Collections.synchronizedList(new ArrayList<String>());
+        node.use((req, next) -> { bodies.add(req.rawBody()); return next.apply(req); });
+        dev.lyn.http.DevServer server = new dev.lyn.http.DevServer(node, "127.0.0.1", 4725, true);
+        server.start();
+        try {
+            LynService.register("billing", "http://127.0.0.1:4725", secret);
+            gateway = LynApp.fromDir(dir); // fresh rate-limit counts
+            visitor = new LynAppTester(gateway);
+            visitor.rpc("local").assertOk().assertJsonPath("result", "local on null");
+            eq(0, bodies.size(), "A function without @Service stays here");
+            visitor.rpc("charge", 5).assertOk().assertJsonPath("result", "charged 5 on null");
+            eq(1, bodies.size(), "A @Service function runs on its node");
+            Map<String, String> h = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1");
+            visitor.request("POST", "/_lyn/rpc", h, "{\"fn\":\"charge\",\"args\":{\"amount\":0}}".getBytes(StandardCharsets.UTF_8))
+                .assertStatus(409).assertSee("Amount too small");
+            LynAppTester.Result failed = visitor.rpc("charge", 500).assertStatus(500);
+            ok(!failed.body().contains("SECRET"), "An unexpected error stays in the log: " + failed.body());
+            visitor.rpc("charge", 5).assertStatus(429); // the fourth: counted once per call, on the gateway
+            int sent = bodies.size();
+            eq(3, sent, "A refused call isn't forwarded");
+
+            visitor.rpc("whoami").assertStatus(401);
+            visitor.rpc("refund", 5).assertStatus(401);
+            visitor.rpc("audit").assertStatus(404);
+            new LynAppTester(gateway).actingAs(Java8.mapOf("name", "Eve", "role", "member")).rpc("refund", 5).assertStatus(403);
+            eq(sent, bodies.size(), "Guards run on the gateway, before the call");
+            new LynAppTester(gateway).actingAs(Java8.mapOf("name", "Ann", "role", "admin")).rpc("whoami").assertOk().assertJsonPath("result", "Ann");
+            new LynAppTester(gateway).actingAs(Java8.mapOf("name", "Ann", "role", "admin")).rpc("refund", 7).assertOk().assertJsonPath("result", "refunded 7");
+            eq("SECRET-audit", LynService.call("billing", "audit", null), "LynService.call reaches one browser code doesn't call");
+
+            // The node trusts a user only inside a signed body
+            String claim = "{\"fn\":\"whoami\",\"args\":[],\"forwarded\":true,\"user\":{\"name\":\"Mallory\"}}";
+            new LynAppTester(node).request("POST", "/_lyn/rpc", h, claim.getBytes(StandardCharsets.UTF_8)).assertStatus(401);
+            LynAppTester.Result onGateway = new LynAppTester(LynApp.fromDir(dir)).request("POST", "/_lyn/rpc", h, claim.getBytes(StandardCharsets.UTF_8)).assertStatus(401);
+            ok(!onGateway.body().contains("Mallory"), "A visitor can't claim a user on the gateway");
+
+            LynService.register("billing", "http://127.0.0.1:4725", "another-secret-0123456789abcdef0123");
+            new LynAppTester(LynApp.fromDir(dir)).rpc("charge", 5).assertStatus(500); // not the visitor's 401
+        } finally {
+            server.stop();
+        }
+        for (String[] bad : new String[][] {
+            { "@Service(\"billing\")\nprivate String x() { return \"\"; }", "it is private" },
+            { "@Service(\"billing\")\n@Route(\"/x\")\npublic String x() { return \"\"; }", "@Route" },
+            { "@Service(\"billing\")\npublic LynNode X() { return (<p>x</p>); }", "component" },
+            { "@Service(NAME)\npublic String x() { return \"\"; }", "written out" } }) {
+            String out = cli("check", project("ui/api/x.lynj", bad[0]).toString());
+            ok(out.startsWith("1:") && out.contains(bad[1]), "Compile error: " + out);
+        }
+        assertions += 12;
+    }
+
+    private static void splitStartsTheServices() throws Exception {
+        Path dir = serviceApp();
+        String plan = cli("split:plan", dir.toString());
+        ok(plan.startsWith("0:billing:") && plan.contains("charge()\n") && plan.contains("audit()  (LynService.call only)") && !plan.contains("local()"), "split:plan: " + plan);
+        ok(cli("split:plan", dir.toString(), "--json").contains("\"billing\":["), "split:plan --json");
+        ok(cli("serve", dir.toString(), "--port", "4726", "--split=nope").contains("no function has @Service(\"nope\")"), "An unknown service is an error");
+
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        PrintStream ps = new PrintStream(log, true, "UTF-8");
+        Thread t = new Thread(() -> {
+            try { LynCli.run(new String[] { "serve", dir.toString(), "--port", "4726", "--no-worker", "--split", "--split-port=4727" }, ps, ps); } catch (Exception e) { e.printStackTrace(ps); }
+        });
+        t.start();
+        try {
+            waitForHttp("http://127.0.0.1:4726/_lyn/health", 90_000, log);
+            Map<String, String> h = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1");
+            String charged = Java8.httpRequest("POST", "http://127.0.0.1:4726/_lyn/rpc", h, "{\"fn\":\"charge\",\"args\":[5]}".getBytes(StandardCharsets.UTF_8), 10_000).bodyString();
+            ok(charged.contains("charged 5 on billing"), "The browser's RPC ran in the billing process: " + charged);
+            String here = Java8.httpRequest("POST", "http://127.0.0.1:4726/_lyn/rpc", h, "{\"fn\":\"local\",\"args\":[]}".getBytes(StandardCharsets.UTF_8), 10_000).bodyString();
+            ok(here.contains("local on null"), "Other functions stay: " + here);
+            eq(401, Java8.httpRequest("POST", "http://127.0.0.1:4727/_lyn/rpc", h, "{\"fn\":\"charge\",\"args\":[5]}".getBytes(StandardCharsets.UTF_8), 10_000).status, "The node refuses unsigned calls");
+        } finally {
+            t.interrupt();
+            t.join(20_000);
+        }
+        boolean up = true;
+        for (long until = System.currentTimeMillis() + 15_000; up && System.currentTimeMillis() < until; ) {
+            try { Java8.httpRequest("GET", "http://127.0.0.1:4727/_lyn/health", new HashMap<String, String>(), null, 1000); Thread.sleep(100); } catch (IOException gone) { up = false; }
+        }
+        ok(!up, "The service process stops with serve");
+    }
+
+    private static void waitForHttp(String url, long ms, ByteArrayOutputStream log) throws Exception {
+        for (long until = System.currentTimeMillis() + ms; System.currentTimeMillis() < until; Thread.sleep(100)) {
+            try { if (Java8.httpRequest("GET", url, new HashMap<String, String>(), null, 1000).status < 500) return; } catch (IOException notYet) { /* starting */ }
+        }
+        throw new AssertionError("AlignTest: " + url + " never answered:\n" + log.toString("UTF-8"));
+    }
+
+    private static void liveEventsThroughASharedStore() throws Exception {
+        Path cache = Files.createTempDirectory("lynj-align-live-");
+        LiveHub a = new LiveHub(), b = new LiveHub();
+        a.notify("old", 1);
+        throwsWith("several processes share", () -> a.shareThrough(new dev.lyn.cache.LynCache.MemoryStore()), "A per-process store is refused");
+        a.shareThrough(new dev.lyn.cache.LynCache.FileStore(cache));
+        b.shareThrough(new dev.lyn.cache.LynCache.FileStore(cache));
+        try {
+            a.notify("notes", Java8.mapOf("id", 7));
+            eq(1, a.since(0, Java8.listOf("notes")).size(), "The sender's own visitors see it at once");
+            List<Map<String, Object>> got = Collections.emptyList();
+            for (long until = System.currentTimeMillis() + 5000; got.isEmpty() && System.currentTimeMillis() < until; Thread.sleep(20)) got = b.since(0, Java8.listOf("notes"));
+            eq(1, got.size(), "Another process's hub gets it");
+            eq("7", String.valueOf(((Map<?, ?>) got.get(0).get("payload")).get("id")), "with its payload");
+            b.notify("notes", "second");
+            List<Map<String, Object>> both = Collections.emptyList();
+            for (long until = System.currentTimeMillis() + 5000; both.size() < 2 && System.currentTimeMillis() < until; Thread.sleep(20)) both = a.since(0, Java8.listOf("notes"));
+            eq(Java8.listOf(1L, 2L), Java8.listOf(((Number) both.get(0).get("id")).longValue(), ((Number) both.get(1).get("id")).longValue()), "One numbering for every node");
+            eq(a.etagFor(Java8.listOf("notes")), b.etagFor(Java8.listOf("notes")), "and one ETag");
+        } finally {
+            a.shareThrough(null);
+            b.shareThrough(null);
+        }
     }
 
     private static void typedPageQueryValues() throws Exception {

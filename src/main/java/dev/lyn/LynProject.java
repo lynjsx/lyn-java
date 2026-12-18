@@ -319,6 +319,35 @@ public final class LynProject {
     }
 
     /**
+     * The classes in src/ that implement LynDb.Migration, by name: what `lynj migrate` runs. Only these are
+     * initialized; a migration needs a public no-argument constructor.
+     */
+    public synchronized Map<String, dev.lyn.db.LynDb.Migration> migrations() {
+        load();
+        Map<String, dev.lyn.db.LynDb.Migration> out = new TreeMap<>();
+        Set<Path> sources = new TreeSet<>();
+        collectByExt(config.root.resolve("src"), sources, ".java");
+        for (Path p : sources) {
+            try {
+                Matcher pkg = PACKAGE_DECL.matcher(Java8.readString(p).replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " "));
+                if (!pkg.find()) continue;
+                String simple = p.getFileName().toString().replaceAll("\\.java$", "");
+                String pkgName = pkg.group().trim().replaceFirst("^package\\s+", "").replaceAll("[\\s;]+", "");
+                Class<?> cls = Class.forName(pkgName + "." + simple, false, currentLoader);
+                if (!dev.lyn.db.LynDb.Migration.class.isAssignableFrom(cls) || cls.isInterface() || Modifier.isAbstract(cls.getModifiers())) continue;
+                if (out.put(simple, (dev.lyn.db.LynDb.Migration) cls.getDeclaredConstructor().newInstance()) != null) {
+                    throw new IllegalStateException("Two migrations are called " + simple);
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Migration " + displayPath(p) + " can't be created: " + e, e);
+            }
+        }
+        return out;
+    }
+
+    /**
      * Releases this project's compiled classes and deletes their temp directory. Optional: every build directory
      * still alive is also deleted when the JVM exits. The project must not render or handle requests afterwards.
      */
@@ -657,7 +686,7 @@ public final class LynProject {
                         newServerReg.register(new ServerRegistry.Entry(
                             fn.name, instance, m, path.toString(), fn.line, fn.params, fn.auth, fn.rateLimit,
                             fn.permissions, fn.admin, fn.docSummary
-                        ).browser(called).middleware(fn.middleware));
+                        ).browser(called).middleware(fn.middleware).service(fn.service));
                     }
                 }
 
