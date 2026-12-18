@@ -48,6 +48,7 @@ public final class AlignTest {
         runIsolated(AlignTest::serverContextAndPolicies);
         runIsolated(AlignTest::typedPageQueryValues);
         runIsolated(AlignTest::perRouteMiddleware);
+        runIsolated(AlignTest::makeGenerators);
         return assertions;
     }
 
@@ -750,6 +751,49 @@ public final class AlignTest {
             ok(String.valueOf(expected.getMessage()).contains("@Middleware on helper()"), "Compile error names it: " + expected.getMessage());
         }
         assertions += 4;
+    }
+
+    private static String cli(String... args) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        PrintStream ps = new PrintStream(buf, true, "UTF-8");
+        int code = LynCli.run(args, ps, ps);
+        return code + ":" + buf.toString("UTF-8");
+    }
+
+    private static void makeGenerators() throws Exception {
+        Path dir = Files.createTempDirectory("lynj-align-make-").resolve("app");
+        ok(cli("new", dir.toString()).startsWith("0:"), "lynj new");
+        String d = dir.toString();
+        ok(cli("make:page", "users/[id]", "--dir", d).startsWith("0:Created"), "make:page");
+        ok(cli("make:component", "UserCard", "--dir", d).startsWith("0:Created"), "make:component");
+        ok(cli("make:endpoint", "reports", "--dir", d).startsWith("0:Created"), "make:endpoint");
+        String job = cli("make:job", "SendReport", "--dir", d);
+        ok(job.startsWith("0:Created") && job.contains("SendReportJob.register()"), "make:job tells where to register it: " + job);
+        ok(cli("make:middleware", "Audit", "--dir", d).startsWith("0:Created"), "make:middleware");
+        ok(cli("make:page", "users/[id]", "--dir", d).startsWith("1:") , "Never overwrites");
+        ok(cli("make:page", "../escape", "--dir", d).startsWith("1:"), "Refuses a path out of pages/");
+        ok(cli("make:widget", "X", "--dir", d).startsWith("1:Unknown generator"), "Unknown kind");
+
+        // Everything generated compiles and runs together
+        Java8.writeString(dir.resolve("src/AppSetup.java"), String.join("\n",
+            "package dev.lyn.compiled;",
+            "import dev.lyn.http.LynApp;",
+            "public final class AppSetup {",
+            "    public static void configure(LynApp app) { SendReportJob.register(); app.use(new Audit()); }",
+            "}"));
+        Java8.writeString(dir.resolve("ui/pages/cards.lynj"), "public LynNode Cards() { return (<UserCard title=\"Ann\"><p>hi</p></UserCard>); }");
+        String chk = cli("check", d);
+        ok(chk.startsWith("0:"), "lynj check passes on generated files: " + chk);
+        LynAppTester t = new LynAppTester(LynApp.fromDir(dir));
+        t.get("/users/5").assertOk().assertSee("UsersId").assertSee("5");
+        t.get("/cards").assertOk().assertSee("user-card").assertSee("Ann");
+        t.get("/api/reports").assertOk().assertJsonPath("items", Java8.listOf());
+        t.postJson("/api/reports", Java8.mapOf("name", "Q4")).assertOk().assertJsonPath("name", "Q4");
+        t.postJson("/api/reports", Java8.mapOf("other", 1)).assertStatus(422);
+        String id = LynQueue.dispatch("send.report", Java8.<String, Object>mapOf());
+        LynQueue.workOnce();
+        eq("completed", LynQueue.progress(id).get("status"), "The generated job runs");
+        assertions += 5;
     }
 
     private static void typedPageQueryValues() throws Exception {

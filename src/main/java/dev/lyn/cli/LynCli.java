@@ -17,6 +17,7 @@ import dev.lyn.util.Java8;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.regex.*;
 
 /**
  * Full-stack Lyn Java CLI (`lynj`) supporting Java 8 through latest JDK.
@@ -50,6 +51,7 @@ public final class LynCli {
             if ("queue:work".equals(cmd)) return cmdQueueWork(rest, out, err);
             if ("schedule:run".equals(cmd)) return cmdScheduleRun(rest, out, err);
             if ("schedule:work".equals(cmd)) return cmdScheduleWork(rest, out, err);
+            if (cmd.startsWith("make:")) return cmdMake(cmd.substring(5), rest, out, err);
             if ("ui:list".equals(cmd)) return cmdUiList(rest, out, err);
             if ("ui:add".equals(cmd)) return cmdUiAdd(rest, out, err);
             if ("ui:export".equals(cmd)) return cmdUiExport(rest, out, err);
@@ -151,6 +153,159 @@ public final class LynCli {
             return;
         }
         Java8.writeString(file, content);
+    }
+
+    /**
+     * lynj make:page|component|endpoint|job|middleware NAME [--dir app]: writes one starter file that compiles, and
+     * never overwrites one.
+     */
+    static int cmdMake(String kind, String[] args, PrintStream out, PrintStream err) throws IOException {
+        Path dir = Paths.get(".");
+        String name = null;
+        for (int i = 0; i < args.length; i++) {
+            if (args[i].equals("--dir") && i + 1 < args.length) dir = Paths.get(args[++i]);
+            else if (name == null && !args[i].startsWith("-")) name = args[i];
+        }
+        String usage = "Usage: lynj make:page|component|endpoint|job|middleware <name> [--dir app]";
+        if (name == null) { err.println(usage); return 1; }
+        LynConfig cfg = LynConfig.load(dir.toAbsolutePath().normalize());
+        Path ui = cfg.uiDir;
+        Path src = dir.toAbsolutePath().normalize().resolve("src");
+        Path file;
+        String content;
+        String hint = null;
+        switch (kind) {
+            case "page": {
+                // "users/[id]" -> ui/pages/users/[id].lynj with UsersId(int id)
+                String route = name.replaceAll("^/+|/+$", "");
+                if (!route.matches("[a-z0-9_\\-\\[\\]/.]+") || route.contains("..") || route.isEmpty()) {
+                    err.println("make:page takes a path such as about, users/[id] or blog/[...slug]"); return 1;
+                }
+                String comp = pascal(route.replaceAll("[\\[\\].]", " "));
+                List<String> params = new ArrayList<>();
+                Matcher pm = Pattern.compile("\\[(?:\\.\\.\\.)?([a-zA-Z_][a-zA-Z0-9_]*)\\]").matcher(route);
+                while (pm.find()) params.add(pm.group(1));
+                StringBuilder sig = new StringBuilder();
+                StringBuilder shown = new StringBuilder();
+                for (String p : params) {
+                    if (sig.length() > 0) sig.append(", ");
+                    sig.append("String ").append(p);
+                    shown.append(" {").append(p).append("}");
+                }
+                file = ui.resolve("pages").resolve(route + ".lynj");
+                content = String.join("\n",
+                    "public LynNode " + comp + "(" + sig + ") {",
+                    "    Page.title(\"" + comp + "\");",
+                    "    return (<section><h1>" + comp + "</h1><p>" + shown.toString().trim() + "</p></section>);",
+                    "}", "");
+                break;
+            }
+            case "component": {
+                if (!name.matches("[A-Z][A-Za-z0-9]*")) { err.println("make:component takes a name such as UserCard"); return 1; }
+                file = ui.resolve("components").resolve(name + ".lynj");
+                content = String.join("\n",
+                    "public LynNode " + name + "(String title, LynNode children) {",
+                    "    return (<div class=\"" + kebab(name) + "\"><h2>{title}</h2>{children}</div>);",
+                    "}", "");
+                break;
+            }
+            case "endpoint": {
+                if (!name.matches("[a-z][a-z0-9_\\-]*")) { err.println("make:endpoint takes a name such as reports"); return 1; }
+                String fn = camel(name);
+                file = ui.resolve("api").resolve(name + ".lynj");
+                content = String.join("\n",
+                    "@Route(\"/api/" + name + "\")",
+                    "public Map<String, Object> " + fn + "List() {",
+                    "    return mapOf(\"items\", listOf());",
+                    "}",
+                    "",
+                    "@Route(value = \"/api/" + name + "\", methods = {\"POST\"})",
+                    "public Map<String, Object> " + fn + "Create(LynRequest req) {",
+                    "    Map<String, Object> data = validate(req.jsonMap(), stringMap(\"name\", \"required|max:120\"));",
+                    "    return mapOf(\"ok\", true, \"name\", data.get(\"name\"));",
+                    "}", "");
+                break;
+            }
+            case "job": {
+                if (!name.matches("[A-Z][A-Za-z0-9]*")) { err.println("make:job takes a class name such as SendReport"); return 1; }
+                String jobName = kebab(name).replace('-', '.');
+                file = src.resolve(name + "Job.java");
+                content = String.join("\n",
+                    "package dev.lyn.compiled;",
+                    "",
+                    "import dev.lyn.queue.LynQueue;",
+                    "import java.util.Map;",
+                    "",
+                    "/** Queue job \"" + jobName + "\": LynQueue.dispatch(\"" + jobName + "\", payload). */",
+                    "public final class " + name + "Job {",
+                    "    public static final String NAME = \"" + jobName + "\";",
+                    "",
+                    "    /** Call from AppSetup.configure. */",
+                    "    public static void register() {",
+                    "        LynQueue.define(NAME, 3, (payload, job) -> handle(payload, job));",
+                    "    }",
+                    "",
+                    "    static Object handle(Map<String, Object> payload, LynQueue.JobContext job) {",
+                    "        job.progress(100, \"done\");",
+                    "        return \"done\";",
+                    "    }",
+                    "}", "");
+                hint = "Add " + name + "Job.register(); to AppSetup.configure(app)";
+                break;
+            }
+            case "middleware": {
+                if (!name.matches("[A-Z][A-Za-z0-9]*")) { err.println("make:middleware takes a class name such as Audit"); return 1; }
+                file = src.resolve(name + ".java");
+                content = String.join("\n",
+                    "package dev.lyn.compiled;",
+                    "",
+                    "import dev.lyn.http.LynApp;",
+                    "import dev.lyn.http.LynRequest;",
+                    "import dev.lyn.http.LynResponse;",
+                    "import java.util.function.Function;",
+                    "",
+                    "/** Use as @Middleware(" + name + ".class) on a page, layout, endpoint or server function, or app.use(new " + name + "()). */",
+                    "public final class " + name + " implements LynApp.Middleware {",
+                    "    @Override",
+                    "    public LynResponse apply(LynRequest req, Function<LynRequest, LynResponse> next) {",
+                    "        return next.apply(req);",
+                    "    }",
+                    "}", "");
+                break;
+            }
+            default:
+                err.println("Unknown generator make:" + kind);
+                err.println(usage);
+                return 1;
+        }
+        if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            err.println(file + " already exists: nothing written");
+            return 1;
+        }
+        Files.createDirectories(file.getParent());
+        Java8.writeString(file, content);
+        out.println("Created " + file);
+        if (hint != null) out.println(hint);
+        return 0;
+    }
+
+    private static String pascal(String s) {
+        StringBuilder b = new StringBuilder();
+        for (String part : s.split("[^A-Za-z0-9]+")) {
+            if (part.isEmpty()) continue;
+            b.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+        }
+        String r = b.length() == 0 ? "Page" : b.toString();
+        return Character.isDigit(r.charAt(0)) ? "P" + r : r;
+    }
+
+    private static String camel(String s) {
+        String p = pascal(s);
+        return Character.toLowerCase(p.charAt(0)) + p.substring(1);
+    }
+
+    private static String kebab(String s) {
+        return s.replaceAll("([a-z0-9])([A-Z])", "$1-$2").toLowerCase(Locale.ROOT);
     }
 
     private static int cmdServe(String[] args, PrintStream out, PrintStream err) throws Exception {
@@ -568,6 +723,8 @@ public final class LynCli {
             "  lynj queue:work [dir] [--dir .lyn-queue] [--once]   Run the app's queued jobs (loads src/AppSetup)",
             "  lynj schedule:run [dir]               Run the app's due LynSchedule tasks once (loads src/AppSetup)",
             "  lynj schedule:work [dir]              Keep running the app's tasks every minute",
+            "  lynj make:page users/[id]             Write a starter file (also make:component, make:endpoint,",
+            "                                        make:job, make:middleware; --dir app; never overwrites)",
             "  lynj ui:list                          List the pre-built UI components",
             "  lynj ui:add <Component>|--all [dir] [--force]   Copy one into ui/components/",
             "  lynj ui:export <file.lynj> [--out=..]  Package a component as a .lyn-ui.json bundle",

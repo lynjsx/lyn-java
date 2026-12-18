@@ -16,6 +16,7 @@ Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or 
 | `lynj queue:work [dir]` | Load the app (its `src/AppSetup`) and run its `LynQueue` jobs (`--dir`, `--once`) |
 | `lynj schedule:run [dir]` | Load the app and run its due `LynSchedule` tasks once |
 | `lynj schedule:work [dir]` | Load the app and run its due tasks every minute |
+| `lynj make:page <path>` | Write a starter file; also `make:component`, `make:endpoint`, `make:job`, `make:middleware` (`--dir app`) |
 | `lynj ui:list` | List the pre-built UI components ([UI Components](ui-components.md)) |
 | `lynj ui:add <Component>` | Copy a component into `ui/components/` (`--all` for every one, `--force` to overwrite) |
 | `lynj ui:export <file.lynj>` | Package a component as a shareable `.lyn-ui.json` bundle (`--out`, `--version`, `--author`, `--tags`) |
@@ -38,6 +39,18 @@ lynj serve examples/taskboard \
 - `--prod`: Production mode: disables hot reload, `<meta name="lyn-hmr">`, `hmr.js`, `/_lyn/hmr` (returns `404`), and Studio; runtime assets are strictly tree-shaken (0 bytes JS on static MPA pages), and the process counts as production everywhere (`LYN_APP_SECRET` becomes required for sessions; a warning is printed at start-up when it is missing).
 - `--service`: Service-mesh node: every `/_lyn/rpc` call must carry a valid, unreplayed `X-Lyn-Service-Sig-V3`. Needs `LYN_SERVICE_SECRET` (the command exits otherwise). See [Microservices](microservices.md).
 - `--split`: Comma-separated `service=baseUrl` pairs registered into `LynService` for microservice offloading.
+
+## Generators
+
+```bash
+lynj make:page 'users/[id]'     # ui/pages/users/[id].lynj: UsersId(String id)
+lynj make:component UserCard    # ui/components/UserCard.lynj
+lynj make:endpoint reports      # ui/api/reports.lynj: GET and POST /api/reports
+lynj make:job SendReport        # src/SendReportJob.java: add SendReportJob.register() to AppSetup
+lynj make:middleware Audit      # src/Audit.java: @Middleware(Audit.class)
+```
+
+Every file compiles as written. An existing file is never overwritten.
 
 ## Hot Module Replacement (HMR)
 
