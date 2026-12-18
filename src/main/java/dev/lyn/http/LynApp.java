@@ -521,6 +521,10 @@ public final class LynApp {
             return adminPanel.handle(req);
         }
 
+        if (path.startsWith("/_lyn/storage/") && isSafeMethod(method)) {
+            return serveSignedFile(req);
+        }
+
         if ((path.equals("/_lyn/studio") || path.startsWith("/_lyn/studio/")) && studioAllowed(req)) {
             if (!isSafeMethod(method)) {
                 if (isCrossSite(req) || !"1".equals(req.header("x-lyn-studio"))) {
@@ -881,6 +885,31 @@ public final class LynApp {
 
         if (res instanceof LynResponse) return (LynResponse) res;
         return LynResponse.json(res);
+    }
+
+    /** A file behind a LynStorage.signedUrl link: 403 when the signature is wrong or expired, 404 when gone. */
+    private LynResponse serveSignedFile(LynRequest req) {
+        String diskName = req.path.substring("/_lyn/storage/".length());
+        String[] target = { diskName, req.query("key") };
+        if (!dev.lyn.storage.LynStorage.verifySignedUrl(diskName, target[1], req.query("expires"), req.query("signature"))) {
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid or expired link"), 403);
+        }
+        byte[] bytes;
+        try {
+            bytes = dev.lyn.storage.LynStorage.disk(target[0]).get(target[1]);
+        } catch (RuntimeException e) {
+            bytes = null;
+        }
+        if (bytes == null) return LynResponse.json(Java8.linkedMap("ok", false, "error", "Not found"), 404);
+        String fn = target[1].substring(target[1].lastIndexOf('/') + 1);
+        int dot = fn.lastIndexOf('.');
+        String ext = dot > 0 ? fn.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+        String safeName = fn.replaceAll("[^A-Za-z0-9._-]", "_");
+        LynResponse res = new LynResponse(200, Java8.mapOf("Content-Type", MIME.getOrDefault(ext, "application/octet-stream"),
+            "Content-Disposition", "attachment; filename=\"" + safeName + "\"", "Cache-Control", "private, no-store"), bytes);
+        res.headers.put("Content-Security-Policy", "default-src 'none'; sandbox");
+        res.headers.put("X-Content-Type-Options", "nosniff");
+        return res;
     }
 
     private LynResponse serveStatic(String path) {

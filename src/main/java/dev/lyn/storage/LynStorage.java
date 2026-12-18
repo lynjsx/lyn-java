@@ -24,6 +24,58 @@ public final class LynStorage {
         boolean exists(String key);
         boolean delete(String key);
         default String put(String key, String content) { return put(key, content.getBytes(StandardCharsets.UTF_8)); }
+
+        /** Keys under prefix, sorted. */
+        default List<String> list(String prefix) {
+            throw new UnsupportedOperationException(getClass().getSimpleName() + " can't list keys");
+        }
+
+        /** Reads a key as a stream (null when missing); LocalDisk streams from the file. */
+        default InputStream stream(String key) {
+            byte[] b = get(key);
+            return b == null ? null : new ByteArrayInputStream(b);
+        }
+
+        default boolean copy(String from, String to) {
+            byte[] b = get(from);
+            if (b == null) return false;
+            put(to, b);
+            return true;
+        }
+
+        default boolean move(String from, String to) {
+            return copy(from, to) && delete(from);
+        }
+    }
+
+    /**
+     * A link to a file on a registered disk that works until it expires, for anyone holding it: LynApp serves it at
+     * /_lyn/storage/{disk}?key=... after checking the HMAC (LynAuth's secret) and the expiry. It downloads as an
+     * attachment, never rendered by the browser on this origin.
+     */
+    public static String signedUrl(String diskName, String key, long expiresSeconds) {
+        disk(diskName); // must exist
+        String clean = key.replace('\\', '/').replaceAll("^/+", "");
+        long exp = System.currentTimeMillis() / 1000L + Math.max(1, expiresSeconds);
+        try {
+            return "/_lyn/storage/" + URLEncoder.encode(diskName, "UTF-8") + "?key=" + URLEncoder.encode(clean, "UTF-8")
+                + "&expires=" + exp + "&signature=" + signature(diskName, clean, exp);
+        } catch (UnsupportedEncodingException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String signature(String diskName, String key, long exp) {
+        return dev.lyn.auth.LynAuth.hmacHex("storage\n" + diskName + "\n" + key + "\n" + exp, dev.lyn.auth.LynAuth.secret());
+    }
+
+    /** Checks a link signedUrl made: true when the signature matches and it hasn't expired. */
+    public static boolean verifySignedUrl(String diskName, String key, String expires, String sig) {
+        if (diskName == null || key == null || expires == null || sig == null) return false;
+        long exp;
+        try { exp = Long.parseLong(expires); } catch (NumberFormatException e) { return false; }
+        if (System.currentTimeMillis() / 1000L > exp) return false;
+        return dev.lyn.auth.LynAuth.secureCompare(signature(diskName, key, exp), sig);
     }
 
     private static final Map<String, Disk> DISKS = new ConcurrentHashMap<>();
@@ -94,6 +146,25 @@ public final class LynStorage {
             try { return Files.deleteIfExists(safePath(key)); } catch (IOException e) { return false; }
         }
 
+        @Override
+        public InputStream stream(String key) {
+            Path p = safePath(key);
+            if (!Files.isRegularFile(p)) return null;
+            try { return Files.newInputStream(p); } catch (IOException e) { throw new UncheckedIOException(e); }
+        }
+
+        @Override
+        public boolean move(String from, String to) {
+            Path a = safePath(from), b = safePath(to);
+            if (!Files.isRegularFile(a)) return false;
+            try {
+                if (b.getParent() != null) Files.createDirectories(b.getParent());
+                Files.move(a, b, StandardCopyOption.REPLACE_EXISTING);
+                return true;
+            } catch (IOException e) { throw new UncheckedIOException(e); }
+        }
+
+        @Override
         public List<String> list(String prefix) {
             Path base = safePath(prefix == null ? "" : prefix);
             if (!Files.isDirectory(base)) return Collections.emptyList();

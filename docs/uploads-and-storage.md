@@ -35,7 +35,20 @@ if (disk.exists("reports/q4.txt")) {
 }
 
 disk.delete("reports/q4.txt");
+
+List<String> keys = disk.list("reports/");          // LocalDisk (S3Disk: not yet)
+disk.copy("reports/q4.txt", "archive/q4.txt");
+disk.move("tmp/upload.bin", "files/42.bin");
+try (InputStream in = disk.stream("files/42.bin")) { /* ... */ }
 ```
+
+## Signed Download Links (any disk)
+
+```java
+String link = LynStorage.signedUrl("local", "invoices/2026-01.pdf", 900); // /_lyn/storage/local?key=...&expires=...&signature=...
+```
+
+The app serves the link until it expires, to whoever holds it: HMAC with the app secret, downloaded as an attachment (sandboxed, never rendered on your origin).
 
 ## Presigned S3 / R2 URLs (SigV4)
 

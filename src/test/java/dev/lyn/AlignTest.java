@@ -44,6 +44,7 @@ public final class AlignTest {
         runIsolated(AlignTest::mailApisAndQueuedMail);
         runIsolated(AlignTest::scheduleLocksAndCommands);
         runIsolated(AlignTest::signInTokensAndOAuth);
+        runIsolated(AlignTest::storageLinksAndDiskOperations);
         return assertions;
     }
 
@@ -65,6 +66,7 @@ public final class AlignTest {
         dev.lyn.auth.LynAuth.setSecret("align-test-secret-0123456789abcdef0123");
         LynEnv.clear();
         LynService.reset();
+        dev.lyn.storage.LynStorage.reset();
         LynQueue.reset();
         LynSchedule.reset();
         LiveHub.resetGlobal();
@@ -635,6 +637,46 @@ public final class AlignTest {
         } finally {
             fake.stop(0);
         }
+    }
+
+    private static void storageLinksAndDiskOperations() throws Exception {
+        Path root = Files.createTempDirectory("lynj-align-disk-");
+        dev.lyn.storage.LynStorage.LocalDisk disk = new dev.lyn.storage.LynStorage.LocalDisk(root, "/files");
+        dev.lyn.storage.LynStorage.register("private", disk);
+        disk.put("reports/q 4.html", "<script>alert(1)</script>");
+        disk.put("reports/q3.txt", "three");
+
+        // list, copy, move, stream
+        eq(Java8.listOf("reports/q 4.html", "reports/q3.txt"), disk.list("reports"), "list");
+        ok(disk.copy("reports/q3.txt", "archive/q3.txt") && disk.exists("reports/q3.txt"), "copy keeps the source");
+        ok(disk.move("archive/q3.txt", "archive/2026/q3.txt") && !disk.exists("archive/q3.txt"), "move removes it");
+        try (InputStream in = disk.stream("archive/2026/q3.txt")) {
+            eq("three", new String(Java8.readAllBytes(in), StandardCharsets.UTF_8), "stream");
+        }
+        ok(disk.stream("missing.txt") == null, "stream of a missing key is null");
+        try {
+            disk.copy("reports/q3.txt", "../outside.txt");
+            ok(false, "copy can't leave the disk");
+        } catch (IllegalArgumentException expected) { /* ok */ }
+
+        // Signed, expiring links served by the app
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", "public LynNode Home() { return (<p>hi</p>); }"));
+        LynAppTester t = new LynAppTester(app);
+        String url = dev.lyn.storage.LynStorage.signedUrl("private", "reports/q 4.html", 60);
+        LynAppTester.Result r = t.get(url).assertOk();
+        eq("<script>alert(1)</script>", r.body(), "The link serves the file");
+        ok(String.valueOf(r.header("Content-Disposition")).startsWith("attachment"), "...as a download, never rendered here");
+        ok(String.valueOf(r.header("Content-Security-Policy")).contains("sandbox"), "...sandboxed");
+        t.get(url.replace("q+4.html", "q3.txt")).assertStatus(403);
+        t.get(url.replace("/_lyn/storage/private", "/_lyn/storage/other")).assertStatus(403);
+        t.get(url.replaceAll("expires=\\d+", "expires=" + (System.currentTimeMillis() / 1000L + 99999))).assertStatus(403);
+        t.get("/_lyn/storage/private?key=reports/q3.txt").assertStatus(403);
+        String stale = url.replaceAll("expires=\\d+", "expires=1000");
+        t.get(stale).assertStatus(403);
+        assertions += 5;
+        disk.delete("reports/q 4.html");
+        t.get(url).assertStatus(404);
+        assertions++;
     }
 
     private static void serveRunsAQueueWorker() throws Exception {
