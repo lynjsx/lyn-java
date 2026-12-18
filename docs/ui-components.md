@@ -168,7 +168,7 @@ public LynNode DashboardPage() {
 }
 ```
 
-> **Why `private`?** In a `.lynj` file, a `public` method whose name starts with a lowercase letter becomes a **server function**: anyone on the internet can call it with a POST request, even if no button on your page uses it. `private` (or `protected`) methods are just ordinary Java helpers. Make a method public only when the browser really needs to call it, and then check its input (see [Saving CrudPanel changes](#saving-crudpanel-changes-to-a-database)).
+> **Why `private`?** In a `.lynj` file, a `public` method whose name starts with a lowercase letter is a **server function**: once a button calls it, anyone on the internet can call it with a POST request. `private` (or `protected`) methods are just ordinary Java helpers that browser code can never call. Make a method public only when the browser really needs to call it, and then check its input (see [Saving CrudPanel changes](#saving-crudpanel-changes-to-a-database)).
 
 ### 3. From a database, through a class in `src/`
 
@@ -691,8 +691,8 @@ public class ShopPagesTest {
 Compile and run it from the project folder, with the lyn-java jar on the classpath:
 
 ```bash
-javac -cp lyn-java-0.3.0.jar -d build/test test/ShopPagesTest.java
-java -cp lyn-java-0.3.0.jar:build/test ShopPagesTest      # on Windows use ; instead of :
+javac -cp lyn-java-0.4.0.jar -d build/test test/ShopPagesTest.java
+java -cp lyn-java-0.4.0.jar:build/test ShopPagesTest      # on Windows use ; instead of :
 ```
 
 JUnit works the same way: call the same methods inside a `@Test` method. More in [Studio, LSP & Testing](studio-lsp-testing.md#testing-with-lynapptester).

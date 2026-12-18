@@ -8,7 +8,7 @@ import java.nio.file.*;
 import java.util.*;
 
 public final class LynConfig {
-    public static final String VERSION = "0.3.0";
+    public static final String VERSION = "0.4.0";
 
     public Path root;
     public Path uiDir;
@@ -38,6 +38,8 @@ public final class LynConfig {
     public String loginPath = null;
     /** Extra Host names Studio answers to besides localhost/127.x/[::1] (e.g. a dev container name). */
     public List<String> studioHosts = new ArrayList<>();
+    /** `lynj serve` works queued jobs in the background ("queue_worker": false, or --no-worker, turns it off). */
+    public boolean queueWorker = true;
     /** Service-only node: every RPC must carry a valid X-Lyn-Service-Sig-V3 (see LynService). */
     public boolean serviceOnly = false;
     /** Maximum JSON body (RPC calls and application/json requests) in bytes (413 above it). */
@@ -164,6 +166,8 @@ public final class LynConfig {
                 if (sh instanceof List<?>) {
                     for (Object h : (List<?>) sh) if (h instanceof String) cfg.studioHosts.add(((String) h).trim().toLowerCase(Locale.ROOT));
                 }
+                if (m.get("queue_worker") instanceof Boolean) cfg.queueWorker = (Boolean) m.get("queue_worker");
+                if (m.get("queueWorker") instanceof Boolean) cfg.queueWorker = (Boolean) m.get("queueWorker");
                 if (m.get("service_only") instanceof Boolean) cfg.serviceOnly = (Boolean) m.get("service_only");
                 if (m.get("serviceOnly") instanceof Boolean) cfg.serviceOnly = (Boolean) m.get("serviceOnly");
                 if (m.get("max_json_bytes") instanceof Number) cfg.maxJsonBytes = ((Number) m.get("max_json_bytes")).longValue();

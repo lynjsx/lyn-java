@@ -340,9 +340,13 @@ public final class Permissions {
             return;
         }
         LynDb.Conn conn = LynDb.connection();
+        LynDb.Dialect d = conn.dialect();
+        String id = d == LynDb.Dialect.POSTGRES ? "id BIGSERIAL PRIMARY KEY, "
+            : d == LynDb.Dialect.MYSQL ? "id BIGINT AUTO_INCREMENT PRIMARY KEY, "
+            : "id INTEGER PRIMARY KEY AUTOINCREMENT, ";
         conn.execute(
             "CREATE TABLE IF NOT EXISTS " + TABLE_PERMISSIONS + " ("
-            + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            + id
             + "perm_key VARCHAR(190) NOT NULL UNIQUE, "
             + "label VARCHAR(190) NOT NULL DEFAULT '', "
             + "category VARCHAR(120) NOT NULL DEFAULT 'General', "
@@ -353,7 +357,7 @@ public final class Permissions {
         );
         conn.execute(
             "CREATE TABLE IF NOT EXISTS " + TABLE_ROLES + " ("
-            + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            + id
             + "slug VARCHAR(120) NOT NULL UNIQUE, "
             + "name VARCHAR(160) NOT NULL, "
             + "description TEXT, "
@@ -363,14 +367,14 @@ public final class Permissions {
         );
         conn.execute(
             "CREATE TABLE IF NOT EXISTS " + TABLE_ROLE_PERMISSIONS + " ("
-            + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            + id
             + "role_id INTEGER NOT NULL, "
             + "permission_key VARCHAR(190) NOT NULL, "
             + "UNIQUE(role_id, permission_key));"
         );
         conn.execute(
             "CREATE TABLE IF NOT EXISTS " + TABLE_GROUPS + " ("
-            + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            + id
             + "slug VARCHAR(120) NOT NULL UNIQUE, "
             + "name VARCHAR(160) NOT NULL, "
             + "description TEXT, "
@@ -379,21 +383,21 @@ public final class Permissions {
         );
         conn.execute(
             "CREATE TABLE IF NOT EXISTS " + TABLE_GROUP_MEMBERS + " ("
-            + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            + id
             + "group_id INTEGER NOT NULL, "
             + "user_id VARCHAR(120) NOT NULL, "
             + "UNIQUE(group_id, user_id));"
         );
         conn.execute(
             "CREATE TABLE IF NOT EXISTS " + TABLE_GROUP_ROLES + " ("
-            + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            + id
             + "group_id INTEGER NOT NULL, "
             + "role_id INTEGER NOT NULL, "
             + "UNIQUE(group_id, role_id));"
         );
         conn.execute(
             "CREATE TABLE IF NOT EXISTS " + TABLE_USER_ROLES + " ("
-            + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            + id
             + "user_id VARCHAR(120) NOT NULL, "
             + "role_id INTEGER NOT NULL, "
             + "UNIQUE(user_id, role_id));"

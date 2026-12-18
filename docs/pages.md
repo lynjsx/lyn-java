@@ -17,14 +17,16 @@ Route priority is deterministic: static segments match before `:param` segments,
 ## Query String and Request
 
 Component parameters come from the path only. Read the query string with `Page.query("name")` (the last value when a
-key repeats; `null` when it's missing) and the path with `Page.path()`. A parameter of type `LynRequest` gets the
+key repeats; `null` when it's missing), or typed with a default through `queryInt`, `queryLong`, `queryDouble`, `queryBool` and the path with `Page.path()`. A parameter of type `LynRequest` gets the
 request itself, for headers and cookies; `Page.request()` returns the same object from anywhere in the render:
 
 ```java
 // ui/pages/products.lynj, served at /products?q=desk&page=2
 public LynNode Products(LynRequest req) {
-    String q = trim(Page.query("q"));                    // "desk" ("" when there is no ?q=)
-    int page = Math.max(1, toInt(Page.query("page")));   // 2 (a missing or bad value gives 1)
+    String q = Page.query("q", "");                      // "desk" ("" when there is no ?q=)
+    int page = Page.queryInt("page", 1);                 // 2 (a missing or bad value gives 1)
+    boolean stock = Page.queryBool("stock", false);      // ?stock=1|true|yes|on
+    double min = Page.queryDouble("min", 0);             // ?min=9.5
     String theme = str(req.header("cookie"));            // the Cookie header as sent
     return (<p>{q} page {page}</p>);
 }

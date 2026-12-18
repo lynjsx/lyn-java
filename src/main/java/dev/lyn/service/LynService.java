@@ -118,12 +118,74 @@ public final class LynService {
     /** Largest answer accepted from another node (the limit it accepts from us is 1 MiB by default). */
     private static final long MAX_RESPONSE_BYTES = 10L * 1024 * 1024;
 
+    public static boolean has(String name) { return REGISTRY.containsKey(name); }
+
+    /** Whether this process is that service's own node (LYN_SERVICE, as `lynj serve --split` sets it). */
+    public static boolean isLocal(String name) { return name != null && name.equals(dev.lyn.env.LynEnv.get("LYN_SERVICE")); }
+
+    /** A @Service function's RPC is sent on when the service has an address and this isn't its node. */
+    public static boolean isRemote(String name) { return name != null && has(name) && !isLocal(name); }
+
     public static Object call(String serviceName, String fnName, List<Object> args) {
-        Target t = REGISTRY.get(serviceName);
-        if (t == null) throw new IllegalArgumentException("Unknown Lyn service '" + serviceName + "'");
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("fn", fnName);
         payload.put("args", args != null ? args : Collections.emptyList());
+        Java8.HttpResult res = send(serviceName, payload);
+        Map<String, Object> parsed = LynJson.parseObject(res.bodyString());
+        if (failed(res, parsed)) {
+            throw new RuntimeException(parsed.get("error") != null ? String.valueOf(parsed.get("error")) : "Service RPC failed (HTTP " + res.status + ")");
+        }
+        return parsed.get("result");
+    }
+
+    /**
+     * Runs a visitor's RPC of a @Service function on its node: args as the browser sent them (a list, or an object of
+     * named arguments), and the signed-in user when it is a map, inside the signed body. What the function refuses
+     * (HttpError, ValidationError) is thrown here as it was there; any other failure is an unexpected error.
+     */
+    @SuppressWarnings("unchecked")
+    public static Object forward(String serviceName, String fnName, Object args, Object user) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("fn", fnName);
+        payload.put("args", args != null ? args : Collections.emptyList());
+        payload.put("forwarded", true); // the node skips rate limits and middleware: they ran here, for the visitor
+        if (user instanceof Map<?, ?>) payload.put("user", user);
+        Java8.HttpResult res = send(serviceName, payload);
+        Map<String, Object> parsed;
+        try {
+            parsed = LynJson.parseObject(res.bodyString());
+        } catch (RuntimeException notJson) {
+            throw new IllegalStateException("Service '" + serviceName + "' answered HTTP " + res.status + " without JSON", notJson);
+        }
+        if (!failed(res, parsed)) return parsed.get("result");
+        // HttpURLConnection gives no body with a 401
+        String msg = parsed.get("error") != null ? String.valueOf(parsed.get("error")) : res.status == 401 ? "Authentication required" : "HTTP " + res.status;
+        boolean refused = false;
+        for (String h : res.headers.keySet()) refused |= REFUSED_HEADER.equalsIgnoreCase(h);
+        if (refused) throw new IllegalStateException("Service '" + serviceName + "' refused the signature of " + fnName
+            + "(): both nodes need the same LYN_SERVICE_SECRET and clocks within 5 minutes");
+        if (parsed.get("errors") instanceof Map<?, ?>) throw new dev.lyn.LynErrors.ValidationError(msg, (Map<String, Object>) parsed.get("errors"));
+        if (res.status >= 400 && res.status < 500) throw new dev.lyn.LynErrors.HttpError(msg, res.status);
+        throw new IllegalStateException("Service '" + serviceName + "' failed on " + fnName + "(): " + msg);
+    }
+
+    /** On a node's 401 for a call it can't verify: this mesh's problem, never the visitor's. */
+    public static final String REFUSED_HEADER = "X-Lyn-Service-Refused";
+
+    private static boolean failed(Java8.HttpResult res, Map<String, Object> parsed) {
+        return res.status < 200 || res.status >= 300 || Boolean.FALSE.equals(parsed.get("ok"));
+    }
+
+    private static final java.security.SecureRandom NONCES = new java.security.SecureRandom();
+
+    private static Java8.HttpResult send(String serviceName, Map<String, Object> payload) {
+        Target t = REGISTRY.get(serviceName);
+        if (t == null) throw new IllegalArgumentException("Unknown Lyn service '" + serviceName + "'");
+        // Each signature is accepted once, and the time in it is in seconds: without this, the same call made twice within
+        // a second would be refused as a replay
+        byte[] nonce = new byte[16];
+        NONCES.nextBytes(nonce);
+        payload.put("nonce", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(nonce));
         String body = LynJson.stringify(payload);
 
         Map<String, String> hdrs = new LinkedHashMap<>();
@@ -139,13 +201,7 @@ public final class LynService {
         }
 
         try {
-            Java8.HttpResult res = Java8.httpRequest("POST", t.baseUrl() + t.rpcPath(), hdrs, body.getBytes(StandardCharsets.UTF_8), 10000, MAX_RESPONSE_BYTES);
-            Map<String, Object> parsed = LynJson.parseObject(res.bodyString());
-            if (res.status < 200 || res.status >= 300 || Boolean.FALSE.equals(parsed.get("ok"))) {
-                String msg = parsed.get("error") != null ? String.valueOf(parsed.get("error")) : ("Service RPC failed (HTTP " + res.status + ")");
-                throw new RuntimeException(msg);
-            }
-            return parsed.get("result");
+            return Java8.httpRequest("POST", t.baseUrl() + t.rpcPath(), hdrs, body.getBytes(StandardCharsets.UTF_8), 10000, MAX_RESPONSE_BYTES);
         } catch (RuntimeException re) { throw re; }
         catch (Exception e) { throw new RuntimeException(e); }
     }

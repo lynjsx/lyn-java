@@ -25,6 +25,7 @@ public final class FileCompiler {
         private final Map<String, CompMeta> meta;
         private final Analysis analysis;
         private int[] lineMap = new int[0];
+        private Set<String> serverCalls = Collections.emptySet();
 
         public CompiledFile(String file, String className, String fqcn, String hash, String javaCode,
                             Map<String, String> jsComponents, Map<String, CompMeta> meta, Analysis analysis) {
@@ -46,6 +47,9 @@ public final class FileCompiler {
         public Map<String, String> jsComponents() { return jsComponents; }
         public Map<String, CompMeta> meta() { return meta; }
         public Analysis analysis() { return analysis; }
+
+        /** Server functions this file's browser code calls; a project exposes only these on /_lyn/rpc. */
+        public Set<String> serverCalls() { return serverCalls; }
 
         /** lineMap()[g] is the .lynj line generated Java line g (1-based) came from, or 0 for framework code. */
         public int[] lineMap() { return lineMap; }
@@ -96,6 +100,7 @@ public final class FileCompiler {
             file, cls, "dev.lyn.compiled." + cls, hash, javaCode, js.components(), js.meta(), analysis
         );
         cf.lineMap = buildLineMap(emitted.lineMarks(), javaCode);
+        cf.serverCalls = js.serverCalls();
         return cf;
     }
 

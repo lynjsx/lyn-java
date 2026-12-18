@@ -239,6 +239,125 @@ public final class LynMail {
         return m.matches() ? m.group(1) : a;
     }
 
+    /**
+     * Sends through an HTTP mail API (Resend, Postmark, Mailgun) with HttpURLConnection: no library. The base URL can
+     * be changed (a regional endpoint, or a local fake in tests).
+     */
+    public static final class HttpApiDriver implements Driver {
+        public enum Api { RESEND, POSTMARK, MAILGUN }
+
+        private final Api api;
+        private final String key;
+        private final String domain;
+        private String baseUrl;
+
+        private HttpApiDriver(Api api, String key, String domain, String baseUrl) {
+            if (key == null || key.isEmpty()) throw new IllegalArgumentException(api + " needs an API key");
+            this.api = api;
+            this.key = key;
+            this.domain = domain;
+            this.baseUrl = baseUrl;
+        }
+
+        public static HttpApiDriver resend(String apiKey) { return new HttpApiDriver(Api.RESEND, apiKey, null, "https://api.resend.com"); }
+        public static HttpApiDriver postmark(String serverToken) { return new HttpApiDriver(Api.POSTMARK, serverToken, null, "https://api.postmarkapp.com"); }
+        public static HttpApiDriver mailgun(String apiKey, String domain) {
+            if (domain == null || !domain.matches("[A-Za-z0-9.-]+")) throw new IllegalArgumentException("Mailgun needs a sending domain");
+            return new HttpApiDriver(Api.MAILGUN, apiKey, domain, "https://api.mailgun.net");
+        }
+
+        /** Another endpoint: https://api.eu.mailgun.net, or http://127.0.0.1:port for a local fake. */
+        public HttpApiDriver baseUrl(String url) { this.baseUrl = url.replaceAll("/+$", ""); return this; }
+
+        @Override
+        public void deliver(Message msg) {
+            String url, contentType, auth;
+            byte[] body;
+            if (api == Api.MAILGUN) {
+                url = baseUrl + "/v3/" + domain + "/messages";
+                contentType = "application/x-www-form-urlencoded";
+                auth = "Basic " + Base64.getEncoder().encodeToString(("api:" + key).getBytes(StandardCharsets.UTF_8));
+                StringBuilder f = new StringBuilder();
+                form(f, "from", msg.from()); form(f, "to", msg.to()); form(f, "subject", msg.subject());
+                if (msg.html() != null) form(f, "html", msg.html());
+                if (msg.text() != null) form(f, "text", msg.text());
+                body = f.toString().getBytes(StandardCharsets.UTF_8);
+            } else {
+                Map<String, Object> j = new LinkedHashMap<>();
+                boolean resend = api == Api.RESEND;
+                j.put(resend ? "from" : "From", msg.from());
+                j.put(resend ? "to" : "To", resend ? (Object) Collections.singletonList(msg.to()) : msg.to());
+                j.put(resend ? "subject" : "Subject", msg.subject());
+                if (msg.html() != null) j.put(resend ? "html" : "HtmlBody", msg.html());
+                if (msg.text() != null) j.put(resend ? "text" : "TextBody", msg.text());
+                url = baseUrl + (resend ? "/emails" : "/email");
+                contentType = "application/json";
+                auth = resend ? "Bearer " + key : null;
+                body = dev.lyn.json.LynJson.stringify(j).getBytes(StandardCharsets.UTF_8);
+            }
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                c.setConnectTimeout(10_000);
+                c.setReadTimeout(30_000);
+                c.setInstanceFollowRedirects(false);
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", contentType);
+                c.setRequestProperty("Accept", "application/json");
+                if (auth != null) c.setRequestProperty("Authorization", auth);
+                if (api == Api.POSTMARK) c.setRequestProperty("X-Postmark-Server-Token", key);
+                try (OutputStream os = c.getOutputStream()) { os.write(body); }
+                int status = c.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    InputStream es = c.getErrorStream();
+                    String detail = es == null ? "" : new String(dev.lyn.util.Java8.readAllBytes(es), StandardCharsets.UTF_8);
+                    throw new IllegalStateException(api + " refused the message (HTTP " + status + "): "
+                        + dev.lyn.util.LogText.line(detail.length() > 300 ? detail.substring(0, 300) : detail));
+                }
+            } catch (IOException e) {
+                throw new IllegalStateException(api + " could not be reached: " + e.getMessage(), e);
+            }
+        }
+
+        private static void form(StringBuilder f, String k, String v) {
+            try {
+                if (f.length() > 0) f.append('&');
+                f.append(k).append('=').append(java.net.URLEncoder.encode(v, "UTF-8"));
+            } catch (UnsupportedEncodingException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
+    /** The queue job that sends queued mail (LynMail.queue). Workers know it without being told. */
+    public static final String QUEUE_JOB = "lyn.mail";
+
+    /**
+     * Sends later, from a queue worker (lynj serve, or lynj queue:work): retried like any job. Addresses and subject
+     * are checked now, so a bad one fails here rather than in the worker. Returns the job id.
+     */
+    public static String queue(String to, String subject, String html, String text) {
+        return queue(to, DEFAULT_FROM, subject, html, text);
+    }
+
+    public static String queue(String to, String from, String subject, String html, String text) {
+        String useFrom = from != null ? from : DEFAULT_FROM;
+        checkAddress("to", to);
+        checkAddress("from", useFrom);
+        checkHeader("subject", subject);
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("to", to); p.put("from", useFrom); p.put("subject", subject); p.put("html", html); p.put("text", text);
+        return dev.lyn.queue.LynQueue.dispatch(QUEUE_JOB, p);
+    }
+
+    /** The queue handler of LynMail.queue: delivers with the driver in use in the worker. */
+    public static Object deliverQueued(Map<String, Object> p) {
+        Message m = deliver(str(p.get("to")), str(p.get("from")), str(p.get("subject")), str(p.get("html")), str(p.get("text")));
+        return m.to();
+    }
+
+    private static String str(Object o) { return o == null ? null : String.valueOf(o); }
+
     public static Driver driver() { return DRIVER; }
     public static void use(Driver d) { DRIVER = d; }
     public static void defaultFrom(String from) { DEFAULT_FROM = from; }

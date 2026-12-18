@@ -76,6 +76,10 @@ public final class LynProject {
         /** @RateLimit on a page component (null: none); enforced like on RPCs and endpoints. */
         public RateLimitAnn rateLimit() { return rateLimit; }
         public CompEntry rateLimit(RateLimitAnn limit) { this.rateLimit = limit; return this; }
+        private List<String> middleware = Collections.emptyList();
+        /** @Middleware names on this page or layout, outermost first. */
+        public List<String> middleware() { return middleware; }
+        public CompEntry middleware(List<String> names) { this.middleware = names == null ? Collections.<String>emptyList() : new ArrayList<>(names); return this; }
     }
 
     public static final class PageRoute {
@@ -152,6 +156,10 @@ public final class LynProject {
         public String docSummary() { return docSummary; }
         public String file() { return file; }
         public int line() { return line; }
+        private List<String> middleware = Collections.emptyList();
+        /** @Middleware names on this endpoint, outermost first. */
+        public List<String> middleware() { return middleware; }
+        public EndpointRoute middleware(List<String> names) { this.middleware = names == null ? Collections.<String>emptyList() : new ArrayList<>(names); return this; }
     }
 
     /** Admin-only .lynj function annotated with @Admin (no @Route, never exposed on public /_lyn/rpc). */
@@ -308,6 +316,35 @@ public final class LynProject {
         } catch (ClassNotFoundException | LinkageError e) {
             return null;
         }
+    }
+
+    /**
+     * The classes in src/ that implement LynDb.Migration, by name: what `lynj migrate` runs. Only these are
+     * initialized; a migration needs a public no-argument constructor.
+     */
+    public synchronized Map<String, dev.lyn.db.LynDb.Migration> migrations() {
+        load();
+        Map<String, dev.lyn.db.LynDb.Migration> out = new TreeMap<>();
+        Set<Path> sources = new TreeSet<>();
+        collectByExt(config.root.resolve("src"), sources, ".java");
+        for (Path p : sources) {
+            try {
+                Matcher pkg = PACKAGE_DECL.matcher(Java8.readString(p).replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " "));
+                if (!pkg.find()) continue;
+                String simple = p.getFileName().toString().replaceAll("\\.java$", "");
+                String pkgName = pkg.group().trim().replaceFirst("^package\\s+", "").replaceAll("[\\s;]+", "");
+                Class<?> cls = Class.forName(pkgName + "." + simple, false, currentLoader);
+                if (!dev.lyn.db.LynDb.Migration.class.isAssignableFrom(cls) || cls.isInterface() || Modifier.isAbstract(cls.getModifiers())) continue;
+                if (out.put(simple, (dev.lyn.db.LynDb.Migration) cls.getDeclaredConstructor().newInstance()) != null) {
+                    throw new IllegalStateException("Two migrations are called " + simple);
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Migration " + displayPath(p) + " can't be created: " + e, e);
+            }
+        }
+        return out;
     }
 
     /**
@@ -579,6 +616,7 @@ public final class LynProject {
 
             checkComponentReferences(newCompiledFiles);
             checkGuardsCanRun(newCompiledFiles);
+            checkRouteFunctionsNotCalled(newCompiledFiles);
 
             Set<Path> helperJava = new TreeSet<>();
             collectByExt(config.root.resolve("src"), helperJava, ".java");
@@ -597,6 +635,10 @@ public final class LynProject {
             try {
                 nextLoader = new URLClassLoader(new URL[] { workDir.toUri().toURL() }, LynProject.class.getClassLoader());
 
+                // What browser code calls: only these are reachable on /_lyn/rpc (as in Lyn PHP)
+                Set<String> browserCalls = new HashSet<>();
+                for (CompiledFile cf : newCompiledFiles.values()) browserCalls.addAll(cf.serverCalls());
+
                 for (Map.Entry<Path, CompiledFile> e : newCompiledFiles.entrySet()) {
                     Path path = e.getKey();
                     CompiledFile cf = e.getValue();
@@ -608,7 +650,7 @@ public final class LynProject {
                         newComponents.put(cd.name, new CompEntry(
                             cd.name, instance, m, cf.jsComponents().getOrDefault(cd.name, ""),
                             cf.meta().get(cd.name), path.toString(), cd.line, cd.route, cd.auth, cd.permissions, cd.params
-                        ).rateLimit(cd.rateLimit));
+                        ).rateLimit(cd.rateLimit).middleware(cd.middleware));
                         if (cd.route != null) {
                             CompiledPattern pat = compilePattern(cd.route.path());
                             newPageRoutes.add(new PageRoute(
@@ -626,11 +668,13 @@ public final class LynProject {
                                 fn.route.path(), pat.regex, pat.names, fn.route.methods(),
                                 fn.name, instance, m, fn.params, fn.auth, fn.rateLimit,
                                 fn.permissions, fn.admin, fn.docSummary, path.toString(), fn.line
-                            ));
+                            ).middleware(fn.middleware));
+                            continue; // an endpoint is reached at its route only, never through /_lyn/rpc
                         }
-                        // Admin-only @Admin function with no @Route and no browser JSX callers:
+                        boolean called = browserCalls.contains(fn.name) && !fn.isPrivate;
+                        // Admin-only @Admin function with no browser callers:
                         // keep exclusively on /_lyn/admin/api/invoke (NEVER exposed on public /_lyn/rpc!)
-                        if (fn.admin != null && fn.route == null && (!fn.calledFromHandlers || fn.isPrivate)) {
+                        if (fn.admin != null && !called) {
                             newAdminOnly.add(new AdminFnEntry(
                                 fn.name, instance, m, fn.params, fn.auth, fn.rateLimit,
                                 fn.permissions, fn.admin, fn.docSummary, path.toString(), fn.line
@@ -642,7 +686,7 @@ public final class LynProject {
                         newServerReg.register(new ServerRegistry.Entry(
                             fn.name, instance, m, path.toString(), fn.line, fn.params, fn.auth, fn.rateLimit,
                             fn.permissions, fn.admin, fn.docSummary
-                        ));
+                        ).browser(called).middleware(fn.middleware).service(fn.service));
                     }
                 }
 
@@ -701,7 +745,27 @@ public final class LynProject {
         }
     }
 
-    /** A .lynj path as stack traces show it: relative to the project root (ui/api/fns.lynj) when inside it. */
+    /**
+     * An @Route function is reached at its route only. Browser code calling it by name would need it on /_lyn/rpc
+     * too, so that is a compile error: fetch its URL with call(...), or move the work into a plain function.
+     */
+    private void checkRouteFunctionsNotCalled(Map<Path, CompiledFile> compiled) {
+        Set<String> browserCalls = new HashSet<>();
+        Set<String> plain = new HashSet<>();
+        for (CompiledFile cf : compiled.values()) {
+            browserCalls.addAll(cf.serverCalls());
+            for (FnDef fn : cf.analysis().functions()) if (fn.route == null && !fn.isPrivate) plain.add(fn.name);
+        }
+        for (CompiledFile cf : compiled.values()) {
+            for (FnDef fn : cf.analysis().functions()) {
+                if (fn.route == null || !browserCalls.contains(fn.name) || plain.contains(fn.name)) continue;
+                throw new CompileError("Browser code calls " + fn.name + "(), which has @Route(\"" + fn.route.path() + "\"): an endpoint "
+                    + "is reached at its route only, never through /_lyn/rpc. Fetch it with call(\"" + fn.route.path() + "\"), or "
+                    + "put the work in a public function without @Route", cf.file(), Math.max(1, fn.line), 1);
+            }
+        }
+    }
+
     /**
      * Every {@code <Name ...>} tag must name a component some .lynj file defines. Components are only looked up
      * when a page renders, so without this check a typo or a component never added builds fine and fails later
@@ -859,6 +923,9 @@ public final class LynProject {
                     errors.add(new CompileError("Two components are called " + cd.name + " and have different guards. Component names are shared by all files, so only one of them is used: rename one", cf.file(), cd.line, 1));
                 }
                 boolean routed = cd.route != null || (p.startsWith(pagesDir) && i == cds.size() - 1 && (!anyRoute || p.endsWith("layout.lynj")));
+                if (!cd.middleware.isEmpty() && !routed) {
+                    errors.add(new CompileError("@Middleware has no effect on " + cd.name + ", which is neither a page nor a layout: put it on the page", cf.file(), cd.line, 1));
+                }
                 if (cd.rateLimit != null && !routed) {
                     errors.add(new CompileError("@RateLimit has no effect on " + cd.name + ", which is neither a page nor a layout: put it on the page", cf.file(), cd.line, 1));
                 }
@@ -866,6 +933,9 @@ public final class LynProject {
             Map<String, FnDef> fns = new HashMap<>();
             for (FnDef fn : cf.analysis().functions()) {
                 String guards = guardsOf(fn.auth, fn.permissions, fn.rateLimit);
+                if (fn.isPrivate && !fn.middleware.isEmpty() && fn.route == null) {
+                    errors.add(new CompileError("@Middleware on " + fn.name + "() never runs: it is private, so only your server code calls it, and middleware runs on requests", cf.file(), fn.line, 1));
+                }
                 if (fn.isPrivate && !guards.isEmpty() && fn.route == null && fn.admin == null) {
                     errors.add(new CompileError("The guard on " + fn.name + "() never runs: it is private, so only your server code calls it, and guards apply to requests. Put it on the public function, or check LynAuth.can(...) inside", cf.file(), fn.line, 1));
                 }

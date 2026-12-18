@@ -25,6 +25,8 @@ public final class LynRequest {
     public boolean secure;
     /** Outcome of LynService.verifyRequest for this request (null: not checked yet), so middleware and app agree. */
     public Boolean serviceVerified;
+    /** An RPC of a visitor that the gateway forwarded to this service node: rate limits and middleware ran there. */
+    public boolean forwarded;
     /** The Admin Console session AdminPanel resolved for this request (empty: none; null: not looked at yet). */
     public Map<String, Object> adminSession;
 

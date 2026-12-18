@@ -28,7 +28,10 @@ public final class LiveHub {
     private static volatile LiveHub GLOBAL = new LiveHub();
 
     public static LiveHub global() { return GLOBAL; }
-    public static void resetGlobal() { GLOBAL = new LiveHub(); }
+    public static void resetGlobal() {
+        GLOBAL.shareThrough(null);
+        GLOBAL = new LiveHub();
+    }
 
     private long cursor = 0;
     private final int maxEvents;
@@ -77,11 +80,120 @@ public final class LiveHub {
         return a == null || a.test(channel, user);
     }
 
-    public synchronized Event notify(String channel, Object payload) {
-        cursor++;
-        Event ev = new Event(cursor, channel, payload, System.currentTimeMillis());
+    // ---- Several processes: events through a shared cache store ----
+
+    private static final String SEQ = "lyn:live:seq", EVENT = "lyn:live:";
+    private static final int KEEP_SECONDS = 300;
+    private static final long POLL_MS = 200, GAP_MS = 2000;
+    private volatile dev.lyn.cache.LynCache.Store shared;
+    private Thread puller;
+    /** Guards pull(): never held together with a render or a notify on this hub, which a slow store would stall. */
+    private final Object pullLock = new Object();
+    private long gapAt, gapSince, warnedAt;
+
+    /**
+     * Sends every event through a store all nodes use (RedisStore, or a FileStore directory on one machine), so a
+     * notify in one process reaches visitors of the others: {@code LiveHub.global().shareThrough(LynCache.store())} in
+     * AppSetup. A thread reads new events five times a second. Null stops it.
+     */
+    public LiveHub shareThrough(dev.lyn.cache.LynCache.Store store) {
+        if (store != null && !store.shared()) {
+            throw new IllegalArgumentException("shareThrough needs a store several processes share (RedisStore or FileStore), not " + store.getClass().getSimpleName());
+        }
+        Thread old;
+        synchronized (pullLock) {
+            old = puller;
+            puller = null;
+            shared = store;
+            if (store != null) {
+                long seq = seqOf(store);
+                synchronized (this) { cursor = seq; events.clear(); }
+                Thread t = new Thread(() -> {
+                    while (shared == store) {
+                        try { pull(); } catch (RuntimeException e) { warnShared(e); }
+                        try { Thread.sleep(POLL_MS); } catch (InterruptedException stop) { return; }
+                    }
+                }, "lyn-live-shared");
+                t.setDaemon(true);
+                t.start();
+                puller = t;
+            }
+        }
+        if (old != null) old.interrupt();
+        return this;
+    }
+
+    private static long seqOf(dev.lyn.cache.LynCache.Store store) {
+        Object v = store.get(SEQ);
+        return v instanceof Number ? ((Number) v).longValue() : 0L;
+    }
+
+    /** Reads the events other processes (and this one) added since the last one seen, in order. */
+    private void pull() {
+        synchronized (pullLock) {
+            dev.lyn.cache.LynCache.Store store = shared;
+            if (store == null) return;
+            long seq = seqOf(store);
+            long at = cursor();
+            if (seq < at) { // the store was emptied: start again with it
+                synchronized (this) { cursor = seq; events.clear(); }
+                return;
+            }
+            for (long n = Math.max(at + 1, seq - maxEvents + 1); n <= seq; n++) {
+                Object raw = store.get(EVENT + n);
+                if (!(raw instanceof Map<?, ?>)) {
+                    // Numbered but not written yet by another process; given up on after a while (it may have died)
+                    long now = System.currentTimeMillis();
+                    if (gapAt != n) { gapAt = n; gapSince = now; }
+                    if (now - gapSince < GAP_MS) return;
+                    synchronized (this) { cursor = n; }
+                    continue;
+                }
+                Map<?, ?> m = (Map<?, ?>) raw;
+                synchronized (this) {
+                    cursor = n;
+                    add(new Event(n, String.valueOf(m.get("channel")), m.get("payload"), ((Number) m.get("ts")).longValue()));
+                }
+            }
+        }
+    }
+
+    private void warnShared(RuntimeException e) {
+        long now = System.currentTimeMillis();
+        if (now - warnedAt < 60_000L) return;
+        warnedAt = now;
+        System.err.println("[lyn] live events aren't shared: the cache store can't be reached: " + dev.lyn.util.LogText.line(e.getMessage()));
+    }
+
+    private void add(Event ev) {
         events.addLast(ev);
         while (events.size() > maxEvents) events.removeFirst();
+    }
+
+    public Event notify(String channel, Object payload) {
+        dev.lyn.cache.LynCache.Store store = shared;
+        if (store != null) {
+            try {
+                long now = System.currentTimeMillis();
+                long n = store.increment(SEQ, 1, null);
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("channel", channel);
+                m.put("payload", payload);
+                m.put("ts", now);
+                store.put(EVENT + n, m, KEEP_SECONDS);
+                pull();
+                return new Event(n, channel, payload, now);
+            } catch (RuntimeException e) {
+                warnShared(e); // this process's visitors still get it, below
+            }
+        }
+        return notifyLocal(channel, payload);
+    }
+
+    private synchronized Event notifyLocal(String channel, Object payload) {
+        cursor++;
+        Event ev = new Event(cursor, channel, payload, System.currentTimeMillis());
+        add(ev);
         return ev;
     }
 

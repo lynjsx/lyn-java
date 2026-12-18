@@ -2,6 +2,42 @@
 
 Offload heavy server functions to dedicated Lyn Java instances (or any Lyn PHP / Rails / Go / Perl service speaking the `/_lyn/rpc` JSON contract) with HMAC-SHA256 request signing over Java's built-in `HttpURLConnection`.
 
+## Moving functions to their own process (`@Service`)
+
+```java
+@Service("billing")
+@Auth
+public Map<String, Object> charge(int amount) {
+    return mapOf("by", get(LynAuth.user(), "name"), "amount", amount);
+}
+```
+
+```bash
+lynj split:plan                # billing: charge()
+lynj serve                     # one process: charge() is an ordinary function
+lynj serve --split             # a process per service, started and stopped with this one
+lynj serve --split=billing=http://10.0.0.5:9001   # billing runs on another machine
+```
+
+The browser code doesn't change: its call goes to the gateway, which checks the guards, rate limit and middleware and sends it on, signed, with the signed-in user (when it is a map). The node checks `@Auth` and `@Permission` again; `HttpError` and `ValidationError` reach the browser as usual.
+
+```bash
+# The same on another machine, with the same code
+LYN_SERVICE=billing LYN_SERVICE_SECRET=shared-secret lynj serve . --service --port 9001 --prod
+```
+
+Only browser calls are sent on. Server code that calls `charge(5)` runs it where it is; use `LynService.call("billing", "charge", listOf(5))` to run it on the node.
+
+## Live events between processes
+
+```java
+// src/AppSetup.java, on every node
+LynCache.use(new LynCache.RedisStore("127.0.0.1", 6379, null, "shop:"));
+LiveHub.global().shareThrough(LynCache.store());
+```
+
+Now `liveNotify("notes")` on one node, or in `lynj queue:work`, updates `live()` on all of them. On one machine a `FileStore` directory works too.
+
 ## Registering & Calling Remote Services
 
 ```java

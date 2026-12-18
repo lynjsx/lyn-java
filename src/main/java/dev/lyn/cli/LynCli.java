@@ -5,6 +5,7 @@ import dev.lyn.ui.UiKit;
 import dev.lyn.*;
 import dev.lyn.LynProject.*;
 import dev.lyn.compiler.FileCompiler;
+import dev.lyn.db.LynDb;
 import dev.lyn.http.*;
 import dev.lyn.json.LynJson;
 import dev.lyn.lsp.LspServer;
@@ -17,6 +18,7 @@ import dev.lyn.util.Java8;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.regex.*;
 
 /**
  * Full-stack Lyn Java CLI (`lynj`) supporting Java 8 through latest JDK.
@@ -49,6 +51,10 @@ public final class LynCli {
             if ("clear".equals(cmd)) return cmdClear(rest, out, err);
             if ("queue:work".equals(cmd)) return cmdQueueWork(rest, out, err);
             if ("schedule:run".equals(cmd)) return cmdScheduleRun(rest, out, err);
+            if ("schedule:work".equals(cmd)) return cmdScheduleWork(rest, out, err);
+            if ("split:plan".equals(cmd)) return cmdSplitPlan(rest, out, err);
+            if ("migrate".equals(cmd) || cmd.startsWith("migrate:")) return cmdMigrate(cmd, rest, out, err);
+            if (cmd.startsWith("make:")) return cmdMake(cmd.substring(5), rest, out, err);
             if ("ui:list".equals(cmd)) return cmdUiList(rest, out, err);
             if ("ui:add".equals(cmd)) return cmdUiAdd(rest, out, err);
             if ("ui:export".equals(cmd)) return cmdUiExport(rest, out, err);
@@ -152,13 +158,249 @@ public final class LynCli {
         Java8.writeString(file, content);
     }
 
+    /**
+     * lynj make:page|component|endpoint|job|middleware|migration NAME [--dir app]: writes one starter file that compiles, and
+     * never overwrites one.
+     */
+    static int cmdMake(String kind, String[] args, PrintStream out, PrintStream err) throws IOException {
+        Path dir = Paths.get(".");
+        String name = null;
+        for (int i = 0; i < args.length; i++) {
+            if (args[i].equals("--dir") && i + 1 < args.length) dir = Paths.get(args[++i]);
+            else if (name == null && !args[i].startsWith("-")) name = args[i];
+        }
+        String usage = "Usage: lynj make:page|component|endpoint|job|middleware|migration <name> [--dir app]";
+        if (name == null) { err.println(usage); return 1; }
+        LynConfig cfg = LynConfig.load(dir.toAbsolutePath().normalize());
+        Path ui = cfg.uiDir;
+        Path src = dir.toAbsolutePath().normalize().resolve("src");
+        Path file;
+        String content;
+        String hint = null;
+        switch (kind) {
+            case "page": {
+                // "users/[id]" -> ui/pages/users/[id].lynj with UsersId(int id)
+                String route = name.replaceAll("^/+|/+$", "");
+                if (!route.matches("[a-z0-9_\\-\\[\\]/.]+") || route.contains("..") || route.isEmpty()) {
+                    err.println("make:page takes a path such as about, users/[id] or blog/[...slug]"); return 1;
+                }
+                String comp = pascal(route.replaceAll("[\\[\\].]", " "));
+                List<String> params = new ArrayList<>();
+                Matcher pm = Pattern.compile("\\[(?:\\.\\.\\.)?([a-zA-Z_][a-zA-Z0-9_]*)\\]").matcher(route);
+                while (pm.find()) params.add(pm.group(1));
+                StringBuilder sig = new StringBuilder();
+                StringBuilder shown = new StringBuilder();
+                for (String p : params) {
+                    if (sig.length() > 0) sig.append(", ");
+                    sig.append("String ").append(p);
+                    shown.append(" {").append(p).append("}");
+                }
+                file = ui.resolve("pages").resolve(route + ".lynj");
+                content = String.join("\n",
+                    "public LynNode " + comp + "(" + sig + ") {",
+                    "    Page.title(\"" + comp + "\");",
+                    "    return (<section><h1>" + comp + "</h1><p>" + shown.toString().trim() + "</p></section>);",
+                    "}", "");
+                break;
+            }
+            case "component": {
+                if (!name.matches("[A-Z][A-Za-z0-9]*")) { err.println("make:component takes a name such as UserCard"); return 1; }
+                file = ui.resolve("components").resolve(name + ".lynj");
+                content = String.join("\n",
+                    "public LynNode " + name + "(String title, LynNode children) {",
+                    "    return (<div class=\"" + kebab(name) + "\"><h2>{title}</h2>{children}</div>);",
+                    "}", "");
+                break;
+            }
+            case "endpoint": {
+                if (!name.matches("[a-z][a-z0-9_\\-]*")) { err.println("make:endpoint takes a name such as reports"); return 1; }
+                String fn = camel(name);
+                file = ui.resolve("api").resolve(name + ".lynj");
+                content = String.join("\n",
+                    "@Route(\"/api/" + name + "\")",
+                    "public Map<String, Object> " + fn + "List() {",
+                    "    return mapOf(\"items\", listOf());",
+                    "}",
+                    "",
+                    "@Route(value = \"/api/" + name + "\", methods = {\"POST\"})",
+                    "public Map<String, Object> " + fn + "Create(LynRequest req) {",
+                    "    Map<String, Object> data = validate(req.jsonMap(), stringMap(\"name\", \"required|max:120\"));",
+                    "    return mapOf(\"ok\", true, \"name\", data.get(\"name\"));",
+                    "}", "");
+                break;
+            }
+            case "job": {
+                if (!name.matches("[A-Z][A-Za-z0-9]*")) { err.println("make:job takes a class name such as SendReport"); return 1; }
+                String jobName = kebab(name).replace('-', '.');
+                file = src.resolve(name + "Job.java");
+                content = String.join("\n",
+                    "package dev.lyn.compiled;",
+                    "",
+                    "import dev.lyn.queue.LynQueue;",
+                    "import java.util.Map;",
+                    "",
+                    "/** Queue job \"" + jobName + "\": LynQueue.dispatch(\"" + jobName + "\", payload). */",
+                    "public final class " + name + "Job {",
+                    "    public static final String NAME = \"" + jobName + "\";",
+                    "",
+                    "    /** Call from AppSetup.configure. */",
+                    "    public static void register() {",
+                    "        LynQueue.define(NAME, 3, (payload, job) -> handle(payload, job));",
+                    "    }",
+                    "",
+                    "    static Object handle(Map<String, Object> payload, LynQueue.JobContext job) {",
+                    "        job.progress(100, \"done\");",
+                    "        return \"done\";",
+                    "    }",
+                    "}", "");
+                hint = "Add " + name + "Job.register(); to AppSetup.configure(app)";
+                break;
+            }
+            case "migration": {
+                if (!name.matches("[a-z][a-z0-9_]*")) { err.println("make:migration takes a name such as create_notes or add_done_to_notes"); return 1; }
+                java.time.format.DateTimeFormatter stamp = java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+                String cls = "M" + java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).format(stamp) + "_" + name;
+                file = src.resolve("migrations").resolve(cls + ".java");
+                Matcher cm = Pattern.compile("create_([a-z0-9_]+?)(?:_table)?").matcher(name);
+                Matcher am = Pattern.compile("add_([a-z0-9_]+)_to_([a-z0-9_]+)").matcher(name);
+                String up, down;
+                if (am.matches()) {
+                    up = "LynDb.Schema.table(db, \"" + am.group(2) + "\", t -> t.string(\"" + am.group(1) + "\").nullable());";
+                    down = "LynDb.Schema.table(db, \"" + am.group(2) + "\", t -> t.dropColumn(\"" + am.group(1) + "\"));";
+                } else {
+                    String table = cm.matches() ? cm.group(1) : name;
+                    up = String.join("\n",
+                        "LynDb.Schema.create(db, \"" + table + "\", t -> {",
+                        "            t.id();",
+                        "            t.string(\"title\");",
+                        "            t.timestamps();",
+                        "        });");
+                    down = "LynDb.Schema.drop(db, \"" + table + "\");";
+                }
+                content = String.join("\n",
+                    "package dev.lyn.compiled;",
+                    "",
+                    "import dev.lyn.db.LynDb;",
+                    "",
+                    "public final class " + cls + " implements LynDb.Migration {",
+                    "    @Override",
+                    "    public void up(LynDb.Conn db) {",
+                    "        " + up,
+                    "    }",
+                    "",
+                    "    @Override",
+                    "    public void down(LynDb.Conn db) {",
+                    "        " + down,
+                    "    }",
+                    "}", "");
+                hint = "Run it with lynj migrate " + dir;
+                break;
+            }
+            case "middleware": {
+                if (!name.matches("[A-Z][A-Za-z0-9]*")) { err.println("make:middleware takes a class name such as Audit"); return 1; }
+                file = src.resolve(name + ".java");
+                content = String.join("\n",
+                    "package dev.lyn.compiled;",
+                    "",
+                    "import dev.lyn.http.LynApp;",
+                    "import dev.lyn.http.LynRequest;",
+                    "import dev.lyn.http.LynResponse;",
+                    "import java.util.function.Function;",
+                    "",
+                    "/** Use as @Middleware(" + name + ".class) on a page, layout, endpoint or server function, or app.use(new " + name + "()). */",
+                    "public final class " + name + " implements LynApp.Middleware {",
+                    "    @Override",
+                    "    public LynResponse apply(LynRequest req, Function<LynRequest, LynResponse> next) {",
+                    "        return next.apply(req);",
+                    "    }",
+                    "}", "");
+                break;
+            }
+            default:
+                err.println("Unknown generator make:" + kind);
+                err.println(usage);
+                return 1;
+        }
+        if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            err.println(file + " already exists: nothing written");
+            return 1;
+        }
+        Files.createDirectories(file.getParent());
+        Java8.writeString(file, content);
+        out.println("Created " + file);
+        if (hint != null) out.println(hint);
+        return 0;
+    }
+
+    /** lynj migrate | migrate:rollback [--step=N] | migrate:status, each [dir] [--connection=name]. */
+    static int cmdMigrate(String cmd, String[] args, PrintStream out, PrintStream err) {
+        Path dir = Paths.get(".");
+        String conn = "default";
+        int step = 1;
+        for (int i = 0; i < args.length; i++) {
+            String a = args[i];
+            if (a.equals("--step") && i + 1 < args.length) a = "--step=" + args[++i];
+            if (a.equals("--connection") && i + 1 < args.length) a = "--connection=" + args[++i];
+            if (a.startsWith("--step=")) step = Integer.parseInt(a.substring(7));
+            else if (a.startsWith("--connection=")) conn = a.substring(13);
+            else if (!a.startsWith("-")) dir = Paths.get(a);
+        }
+        if (!"migrate".equals(cmd) && !"migrate:rollback".equals(cmd) && !"migrate:status".equals(cmd)) {
+            err.println("Unknown command " + cmd + ": migrate, migrate:rollback or migrate:status");
+            return 1;
+        }
+        if (step < 1) { err.println("--step takes a number from 1"); return 1; }
+        LynApp app = loadApp(dir, err);
+        if (app == null) return 1;
+        if (!LynDb.hasConnection(conn)) {
+            err.println("No database connection '" + conn + "': call LynDb.connect(...) or LynDb.register(...) in src/AppSetup");
+            return 1;
+        }
+        Map<String, LynDb.Migration> all = app.project().migrations();
+        LynDb.Migrator migrator = new LynDb.Migrator(LynDb.connection(conn));
+        if ("migrate:status".equals(cmd)) {
+            Map<String, String> done = migrator.applied();
+            Set<String> names = new TreeSet<>(all.keySet());
+            names.addAll(done.keySet());
+            for (String n : names) out.println((done.containsKey(n) ? "applied  " : "pending  ") + n + (all.containsKey(n) ? "" : "  (no class in src/)"));
+            if (names.isEmpty()) out.println("No migrations in src/ (lynj make:migration create_notes writes one)");
+            return 0;
+        }
+        boolean back = "migrate:rollback".equals(cmd);
+        List<String> ran = back ? migrator.rollback(all, step) : migrator.migrate(all);
+        for (String n : ran) out.println((back ? "Rolled back " : "Migrated ") + n);
+        if (ran.isEmpty()) out.println(back ? "Nothing to roll back" : "Nothing to migrate");
+        return 0;
+    }
+
+    private static String pascal(String s) {
+        StringBuilder b = new StringBuilder();
+        for (String part : s.split("[^A-Za-z0-9]+")) {
+            if (part.isEmpty()) continue;
+            b.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
+        }
+        String r = b.length() == 0 ? "Page" : b.toString();
+        return Character.isDigit(r.charAt(0)) ? "P" + r : r;
+    }
+
+    private static String camel(String s) {
+        String p = pascal(s);
+        return Character.toLowerCase(p.charAt(0)) + p.substring(1);
+    }
+
+    private static String kebab(String s) {
+        return s.replaceAll("([a-z0-9])([A-Z])", "$1-$2").toLowerCase(Locale.ROOT);
+    }
+
     private static int cmdServe(String[] args, PrintStream out, PrintStream err) throws Exception {
         Path dir = Paths.get(".");
         String host = "127.0.0.1";
         int port = 8084;
         boolean forceProd = false;
         boolean serviceOnly = false;
+        boolean noWorker = false;
         String splitSpec = null;
+        int splitPort = 0;
 
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
@@ -168,7 +410,12 @@ public final class LynCli {
             else if (a.startsWith("--host=")) host = a.substring(7);
             else if (a.equals("--prod")) forceProd = true;
             else if (a.equals("--service")) serviceOnly = true;
-            else if (a.equals("--split") && i + 1 < args.length) splitSpec = args[++i];
+            else if (a.equals("--no-worker")) noWorker = true;
+            else if (a.equals("--split")) {
+                boolean spec = i + 1 < args.length && !args[i + 1].startsWith("-") && (args[i + 1].contains("=") || !Files.isDirectory(Paths.get(args[i + 1])));
+                splitSpec = spec ? args[++i] : "*";
+            }
+            else if (a.startsWith("--split-port=")) splitPort = Integer.parseInt(a.substring(13));
             else if (a.startsWith("--split=")) splitSpec = a.substring(8);
             else if (!a.startsWith("-")) dir = Paths.get(a);
         }
@@ -189,19 +436,49 @@ public final class LynCli {
             return 1;
         }
 
+        LynApp app = new LynApp(cfg);
+        // --split=billing=http://...: a service that runs elsewhere. --split=billing, or --split alone (every @Service of
+        // the app): started here as child `lynj serve --service` processes, stopped with this one
+        final List<Process> children = Collections.synchronizedList(new ArrayList<Process>());
         if (splitSpec != null && !Java8.isBlank(splitSpec)) {
+            Set<String> start = new LinkedHashSet<>();
             for (String entry : splitSpec.split(",")) {
+                entry = entry.trim();
                 int eq = entry.indexOf('=');
-                if (eq > 0) {
-                    LynService.registerService(entry.substring(0, eq).trim(), entry.substring(eq + 1).trim());
+                if (eq > 0) LynService.registerService(entry.substring(0, eq).trim(), entry.substring(eq + 1).trim());
+                else if (entry.equals("*")) start.addAll(servicesOf(app.project()).keySet());
+                else if (!entry.isEmpty()) start.add(entry);
+            }
+            for (String name : start) {
+                if (!servicesOf(app.project()).containsKey(name)) {
+                    err.println("--split: no function has @Service(\"" + name + "\"). Services here: " + servicesOf(app.project()).keySet());
+                    return 1;
                 }
+            }
+            if (!start.isEmpty()) {
+                Thread stop = new Thread(() -> stopAll(children));
+                Runtime.getRuntime().addShutdownHook(stop); // also when this process is stopped while they start
+                try {
+                    startServices(cfg, start, splitPort, forceProd, children, out, err);
+                } catch (Exception e) {
+                    stopAll(children);
+                    err.println("Could not start the split services: " + e.getMessage());
+                    return 1;
+                }
+            } else if (splitSpec.equals("*")) {
+                out.println("  --split: the app has no @Service(\"...\") functions, running as one process");
             }
             out.println("  Split services: " + LynService.services());
         }
+        if ("1".equals(System.getenv("LYN_SPLIT_CHILD"))) exitWithParent();
 
-        LynApp app = new LynApp(cfg);
         DevServer server = new DevServer(app, host, port, true);
-        server.start();
+        try {
+            server.start();
+        } catch (IOException | RuntimeException e) {
+            stopAll(children);
+            throw e;
+        }
         out.println("Lyn Java " + LynConfig.VERSION + " serving " + cfg.root + " (Java " + System.getProperty("java.version") + ")");
         out.println("  App:    " + server.baseUrl() + "/");
         if (cfg.studioEnabled()) {
@@ -217,10 +494,147 @@ public final class LynCli {
             err.println("WARNING: dev mode (hot reload, Studio, detailed errors) on non-loopback host " + host + "; use --prod to deploy.");
         }
         out.println("  Health: " + server.baseUrl() + "/_lyn/health");
+        Thread worker = null;
+        if (cfg.queueWorker && !noWorker) {
+            worker = startQueueWorker(500, err);
+            out.println("  Queue:  worker running in this process (" + (LynQueue.manager().storageDir() != null
+                ? LynQueue.manager().storageDir() : "in memory") + "; --no-worker to leave it to lynj queue:work)");
+        }
 
-        Runtime.getRuntime().addShutdownHook(new Thread(server::stop));
-        Thread.currentThread().join();
+        final Thread workerThread = worker;
+        Thread hook = new Thread(() -> {
+            if (workerThread != null) workerThread.interrupt();
+            server.stop();
+            stopAll(children);
+        });
+        Runtime.getRuntime().addShutdownHook(hook);
+        try {
+            Thread.currentThread().join();
+        } catch (InterruptedException stop) {
+            // Embedded use (tests, tools): interrupting the thread that runs serve stops the server and its worker
+            hook.run();
+            try { Runtime.getRuntime().removeShutdownHook(hook); } catch (IllegalStateException ignored) {}
+        }
         return 0;
+    }
+
+    /** The app's @Service functions per service name. */
+    static Map<String, List<String>> servicesOf(LynProject proj) {
+        Map<String, List<String>> out = new TreeMap<>();
+        for (ServerRegistry.Entry e : proj.serverRegistry().all()) {
+            if (e.service() != null) out.computeIfAbsent(e.service(), k -> new ArrayList<>()).add(e.name());
+        }
+        return out;
+    }
+
+    /** lynj split:plan [dir] [--json]: which functions --split moves to which process. */
+    private static int cmdSplitPlan(String[] args, PrintStream out, PrintStream err) {
+        Path dir = Paths.get(".");
+        boolean json = false;
+        for (String a : args) {
+            if (a.equals("--json")) json = true;
+            else if (!a.startsWith("-")) dir = Paths.get(a);
+        }
+        LynProject proj = LynProject.fromDir(dir);
+        Map<String, List<String>> plan = servicesOf(proj);
+        if (json) {
+            out.println(LynJson.stringify(Java8.linkedMap("services", plan)));
+            return 0;
+        }
+        if (plan.isEmpty()) out.println("No @Service(\"...\") functions: everything runs in one process");
+        for (Map.Entry<String, List<String>> e : plan.entrySet()) {
+            out.println(e.getKey() + ":");
+            for (String fn : e.getValue()) {
+                out.println("  " + fn + "()" + (proj.serverRegistry().get(fn).browser() ? "" : "  (LynService.call only)"));
+            }
+        }
+        if (!plan.isEmpty()) out.println("Start them all with lynj serve " + dir + " --split");
+        return 0;
+    }
+
+    /**
+     * Starts `lynj serve --service` for each service on 127.0.0.1 (ports from basePort up, or free ones), gives them
+     * each other's address and a shared LYN_SERVICE_SECRET (made up when unset), and registers them with LynService
+     * once they answer.
+     */
+    private static void startServices(LynConfig cfg, Set<String> names, int basePort, boolean prod, List<Process> children,
+                                      PrintStream out, PrintStream err) throws Exception {
+        String secret = LynService.serviceSecret();
+        if (secret == null) {
+            byte[] b = new byte[32];
+            new java.security.SecureRandom().nextBytes(b);
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format("%02x", x));
+            secret = sb.toString();
+        }
+        Map<String, String> urls = new LinkedHashMap<>();
+        int next = basePort;
+        for (String name : names) {
+            int port = next > 0 ? next++ : 0;
+            if (port == 0) {
+                try (java.net.ServerSocket s = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) { port = s.getLocalPort(); }
+            }
+            urls.put(name, "http://127.0.0.1:" + port);
+        }
+        Map<String, Process> byName = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : urls.entrySet()) {
+            List<String> cmd = new ArrayList<>(Arrays.asList(
+                Paths.get(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"),
+                LynCli.class.getName(), "serve", cfg.root.toString(), "--service", "--no-worker", "--host", "127.0.0.1",
+                "--port", e.getValue().substring(e.getValue().lastIndexOf(':') + 1)));
+            if (prod) cmd.add("--prod");
+            List<String> others = new ArrayList<>();
+            for (Map.Entry<String, String> o : urls.entrySet()) if (!o.getKey().equals(e.getKey())) others.add(o.getKey() + "=" + o.getValue());
+            if (!others.isEmpty()) cmd.add("--split=" + String.join(",", others));
+            ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
+            pb.environment().put("LYN_SERVICE", e.getKey());
+            pb.environment().put("LYN_SERVICE_SECRET", secret);
+            pb.environment().put("LYN_SPLIT_CHILD", "1"); // its stdin closes when this process ends, however it ends
+            Process p = pb.start();
+            children.add(p);
+            byName.put(e.getKey(), p);
+            Thread log = new Thread(() -> {
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                    for (String line; (line = r.readLine()) != null; ) out.println("[" + e.getKey() + "] " + line);
+                } catch (IOException closed) { /* the process ended */ }
+            }, "lyn-service-" + e.getKey());
+            log.setDaemon(true);
+            log.start();
+        }
+        for (Map.Entry<String, String> e : urls.entrySet()) {
+            waitUntilUp(e.getValue(), byName.get(e.getKey()));
+            LynService.register(e.getKey(), e.getValue(), secret);
+            out.println("  Service " + e.getKey() + " -> " + e.getValue());
+        }
+    }
+
+    private static void waitUntilUp(String url, Process p) throws Exception {
+        long until = System.currentTimeMillis() + 120_000L;
+        while (System.currentTimeMillis() < until) {
+            if (!p.isAlive()) throw new IllegalStateException("the service process at " + url + " exited (" + p.exitValue() + ")");
+            try {
+                if (Java8.httpRequest("GET", url + "/_lyn/health", Collections.<String, String>emptyMap(), null, 2000, 64 * 1024).status < 500) return;
+            } catch (IOException | RuntimeException notYet) { /* still starting */ }
+            Thread.sleep(150);
+        }
+        throw new IllegalStateException("the service at " + url + " did not answer within 120 s");
+    }
+
+    private static void stopAll(List<Process> children) {
+        synchronized (children) {
+            for (Process p : children) p.destroy();
+            children.clear();
+        }
+    }
+
+    /** A --split child ends with the process that started it, even when that one was killed: its stdin closes. */
+    private static void exitWithParent() {
+        Thread t = new Thread(() -> {
+            try { while (System.in.read() >= 0) { /* nothing is sent */ } } catch (IOException gone) { /* same */ }
+            System.exit(0);
+        }, "lyn-split-parent");
+        t.setDaemon(true);
+        t.start();
     }
 
     private static int cmdCheck(String[] args, PrintStream out, PrintStream err) {
@@ -276,13 +690,15 @@ public final class LynCli {
                 eps.add(Java8.linkedMap("methods", e.methods(), "pattern", e.pattern(), "name", e.name()));
             }
             List<String> rpcs = new ArrayList<>();
-            for (ServerRegistry.Entry fn : proj.serverRegistry().all()) rpcs.add(fn.name());
+            List<String> mesh = new ArrayList<>();
+            for (ServerRegistry.Entry fn : proj.serverRegistry().all()) (fn.browser() ? rpcs : mesh).add(fn.name());
 
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("pages", pages);
             data.put("endpoints", eps);
             data.put("components", new ArrayList<>(proj.components().keySet()));
             data.put("serverFunctions", rpcs);
+            data.put("meshFunctions", mesh);
             out.println(LynJson.stringify(data));
             return 0;
         }
@@ -291,9 +707,15 @@ public final class LynCli {
         for (PageRoute r : proj.pageRoutes()) out.printf("  GET   %-24s -> %s%n", r.pattern(), r.comp());
         out.println("Endpoints (" + proj.endpoints().size() + "):");
         for (EndpointRoute e : proj.endpoints()) out.printf("  %-5s %-24s -> %s()%n", String.join(",", e.methods()), e.pattern(), e.name());
-        List<ServerRegistry.Entry> rpcs = proj.serverRegistry().all();
+        List<ServerRegistry.Entry> rpcs = proj.serverRegistry().browserCalled();
         out.println("Server Functions (" + rpcs.size() + "):");
         for (ServerRegistry.Entry fn : rpcs) out.println("  RPC   " + fn.name() + "()");
+        List<ServerRegistry.Entry> mesh = new ArrayList<>(proj.serverRegistry().all());
+        mesh.removeAll(rpcs);
+        if (!mesh.isEmpty()) {
+            out.println("Mesh-only functions (" + mesh.size() + ", signed LynService.call only):");
+            for (ServerRegistry.Entry fn : mesh) out.println("  MESH  " + fn.name() + "()");
+        }
         return 0;
     }
 
@@ -336,20 +758,60 @@ public final class LynCli {
         return 0;
     }
 
+    /**
+     * Loads the project in dir the way `serve` does, so its bootstrap (src/AppSetup.configure) runs: that is where
+     * LynQueue.define(...), LynQueue.useDirectory(...) and LynSchedule tasks live. Null when dir holds no project.
+     */
+    static LynApp loadApp(Path dir, PrintStream err) {
+        LynConfig cfg = LynConfig.load(dir);
+        if (!Files.isRegularFile(cfg.root.resolve("lyn.json")) && !Files.isDirectory(cfg.uiDir)) {
+            err.println("No Lyn project in " + cfg.root.toAbsolutePath().normalize() + " (no lyn.json or ui/): only jobs and tasks "
+                + "defined in this process run. Pass the project folder: lynj queue:work <dir>");
+            return null;
+        }
+        return new LynApp(cfg);
+    }
+
+    /** A daemon thread working the queue every pollMs, as `lynj serve` runs it; interrupt it to stop. */
+    public static Thread startQueueWorker(long pollMs, PrintStream err) {
+        Thread t = new Thread(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                try {
+                    LynQueue.workOnce();
+                } catch (Throwable e) {
+                    err.println("[lyn] queue worker: " + dev.lyn.util.LogText.line(String.valueOf(e)));
+                }
+                try { Thread.sleep(pollMs); } catch (InterruptedException ie) { break; }
+            }
+        }, "lyn-queue-worker");
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+
     private static int cmdQueueWork(String[] args, PrintStream out, PrintStream err) {
-        String queueDir = ".lyn-queue";
+        String queueDir = null;
+        Path dir = Paths.get(".");
         boolean once = false;
+        long sleepMs = 500;
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
             if (a.equals("--dir") && i + 1 < args.length) queueDir = args[++i];
+            else if (a.startsWith("--dir=")) queueDir = a.substring(6);
             else if (a.equals("--once")) once = true;
+            else if (a.startsWith("--sleep=")) sleepMs = Math.max(10, Long.parseLong(a.substring(8)));
+            else if (!a.startsWith("-")) dir = Paths.get(a);
         }
-        LynQueue.useDirectory(Paths.get(queueDir));
+        loadApp(dir, err);
+        if (queueDir != null) LynQueue.useDirectory(Paths.get(queueDir));
+        else if (LynQueue.manager().storageDir() == null) LynQueue.useDirectory(Paths.get(".lyn-queue"));
+        Path where = LynQueue.manager().storageDir();
+        out.println("Working jobs in " + where + " (handlers: " + String.join(", ", LynQueue.manager().handlerNames()) + ")");
         int processed = LynQueue.workOnce();
-        out.println("Processed " + processed + " job(s) from " + queueDir);
+        out.println("Processed " + processed + " job(s) from " + where);
         if (!once) {
             while (!Thread.currentThread().isInterrupted()) {
-                try { Thread.sleep(500); } catch (InterruptedException ie) { break; }
+                try { Thread.sleep(sleepMs); } catch (InterruptedException ie) { break; }
                 int n = LynQueue.workOnce();
                 if (n > 0) out.println("Processed " + n + " job(s)");
             }
@@ -358,8 +820,35 @@ public final class LynCli {
     }
 
     private static int cmdScheduleRun(String[] args, PrintStream out, PrintStream err) {
+        Path dir = Paths.get(".");
+        for (String a : args) if (!a.startsWith("-")) dir = Paths.get(a);
+        loadApp(dir, err);
         List<String> ran = LynSchedule.runDue();
         out.println("Ran " + ran.size() + " due scheduled task(s)");
+        return 0;
+    }
+
+    /** Loads the app once, then runs its due tasks at the start of every minute (each minute in its own thread). */
+    private static int cmdScheduleWork(String[] args, PrintStream out, PrintStream err) {
+        Path dir = Paths.get(".");
+        for (String a : args) if (!a.startsWith("-")) dir = Paths.get(a);
+        loadApp(dir, err);
+        out.println("Running " + LynSchedule.tasks().size() + " scheduled task(s) every minute (Ctrl+C to stop)");
+        while (!Thread.currentThread().isInterrupted()) {
+            long now = System.currentTimeMillis();
+            try { Thread.sleep(60_000L - now % 60_000L + 50); } catch (InterruptedException ie) { break; }
+            java.time.ZonedDateTime tick = java.time.ZonedDateTime.now();
+            Thread t = new Thread(() -> {
+                try {
+                    List<String> ran = LynSchedule.runDue(tick);
+                    if (!ran.isEmpty()) out.println("[" + tick.toLocalTime().withNano(0) + "] ran " + String.join(", ", ran));
+                } catch (Throwable e) {
+                    err.println("[lyn] scheduled task failed: " + dev.lyn.util.LogText.line(String.valueOf(e)));
+                }
+            }, "lyn-schedule-" + tick.toLocalTime().withNano(0));
+            t.setDaemon(true);
+            t.start();
+        }
         return 0;
     }
 
@@ -464,14 +953,21 @@ public final class LynCli {
             "",
             "Usage:",
             "  lynj new <name>                       Scaffold a new .lynj project",
-            "  lynj serve [dir] [--port 8084] [--host 127.0.0.1] [--prod] [--service] [--split=svc=url,...]",
+            "  lynj serve [dir] [--port 8084] [--host 127.0.0.1] [--prod] [--service] [--no-worker] [--split=svc=url,...]",
             "  lynj check [dir] [--format text|json|github]",
             "  lynj list [dir] [--json]              List pages, endpoints & server RPCs",
             "  lynj compile <file.lynj> [--js]       Print compiled Java SSR or JS island code",
             "  lynj cache [dir]                      Pre-emit compiled Java sources to cacheDir",
             "  lynj clear [dir]                      Remove compiled cache",
-            "  lynj queue:work [--dir .lyn-queue] [--once]",
-            "  lynj schedule:run                     Execute due LynSchedule cron jobs",
+            "  lynj queue:work [dir] [--dir .lyn-queue] [--once]   Run the app's queued jobs (loads src/AppSetup)",
+            "  lynj schedule:run [dir]               Run the app's due LynSchedule tasks once (loads src/AppSetup)",
+            "  lynj schedule:work [dir]              Keep running the app's tasks every minute",
+            "  lynj make:page users/[id]             Write a starter file (also make:component, make:endpoint,",
+            "                                        make:job, make:middleware, make:migration; --dir app;",
+            "                                        never overwrites)",
+            "  lynj split:plan [dir] [--json]        Show which @Service functions --split moves to their own process",
+            "  lynj migrate [dir]                    Run the LynDb.Migration classes of src/ that haven't run",
+            "  lynj migrate:rollback [dir] [--step=1]  Undo the last ones (also migrate:status; --connection=name)",
             "  lynj ui:list                          List the pre-built UI components",
             "  lynj ui:add <Component>|--all [dir] [--force]   Copy one into ui/components/",
             "  lynj ui:export <file.lynj> [--out=..]  Package a component as a .lyn-ui.json bundle",

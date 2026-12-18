@@ -32,6 +32,22 @@ public LynNode HeaderBanner() {
 }
 ```
 
+## Server Context from `src/AppSetup` (`LynContext`)
+
+```java
+// src/AppSetup.java
+LynContext.set("locale", "fr");                                        // context("locale", "en") starts from "fr"
+LynContext.define("plan", () -> billing.planOf(LynAuth.user()));       // computed once per request, when first read
+LynContext.set("stripeKey", LynEnv.require("STRIPE_SECRET")).serverOnly();
+LynContext.define("metrics", Metrics::now).allow("Admin*");            // or .guard(component -> ...)
+```
+
+```java
+String plan = String.valueOf(LynContext.get("plan", "free"));          // any component or server function
+```
+
+`context(key, ...)` of a server-only key, or in a component the policy doesn't allow, is a 403, so the value never reaches a browser.
+
 ## How It Works
 
 1. **Server-Side Rendering (Java)**: `ComponentContext` holds a per-request `ContextStore`. The first component that calls `context("theme", "dark")` initializes the key if unset; subsequent components in the same request read the same value.

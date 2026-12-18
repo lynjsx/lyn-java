@@ -40,12 +40,12 @@ public LynNode TaskList() {
 ## Why Lyn Java?
 
 - **Java 8 to Latest JDK**: Compiled to Java 8 bytecode (`major version 52`) and tested across Java 8+ APIs through OpenJDK 17 & 27. Works seamlessly in legacy Java 8 enterprise stacks, Spring Boot 2 (`javax.servlet`), Spring Boot 3 (`jakarta.servlet`), and standalone JDK `HttpServer`.
-- **Zero Runtime Dependencies**: Uses only the JDK standard library (`javax.tools.JavaCompiler`, `com.sun.net.httpserver.HttpServer`, `java.sql`, `javax.crypto`, `java.net.HttpURLConnection`). Prebuilt minified browser runtime ships inside `lyn-java-0.3.0.jar`.
+- **Zero Runtime Dependencies**: Uses only the JDK standard library (`javax.tools.JavaCompiler`, `com.sun.net.httpserver.HttpServer`, `java.sql`, `javax.crypto`, `java.net.HttpURLConnection`). Prebuilt minified browser runtime ships inside `lyn-java-0.4.0.jar`.
 - **0 Bytes JS on Static Pages**: Pure display `.lynj` components render directly to HTML strings on the JVM with zero browser JavaScript emitted.
 - **Zero `async`/`await` Boilerplate**: Calling a server method like `createTask(title)` inside an event handler automatically compiles to an awaited RPC over `POST /_lyn/rpc`.
 - **Battery-Included Full Stack**:
   - `LynEnv` (`.env` loader + typed getters)
-  - `LynDb` (lazy `register`, opt-in WAL SQLite3 + any JDBC `java.sql.Connection`, Query Builder, `Model` with `liveChannel`, `Migrator`)
+  - `LynDb` (lazy `register`, opt-in WAL SQLite3 + any JDBC `java.sql.Connection`, Query Builder with joins and upserts, `Model` with `liveChannel` and relations, `Schema` and `lynj migrate`)
   - `LynCache` (`MemoryStore`, `FileStore`, pure-Java TCP RESP2 `RedisStore`)
   - `LynQueue` (durable disk queue, exponential retries, live `job.progress(pct, msg)` → `jobProgress(id)`)
   - `LynSchedule` (5-field cron runner)
@@ -54,7 +54,7 @@ public LynNode TaskList() {
   - `LynAuth` (JCA `PBKDF2WithHmacSHA256`, HMAC-SHA256 signed sessions, constant-time CSRF, OAuth 2.0 PKCE `S256`, `LynAuth.can(...)` delegation to `Permissions`)
   - `AdminPanel`, `Admin`, `Permissions` (built-in `/_lyn/admin` Application Admin Console with 9 typed renderers, CSV Import/Export, Login + Localhost Admin Picker, SVG-only icons, fixed 9-guide Docs dock, Access Control tab, and granular RBAC Permission Objects)
   - `LynEvents` (synchronous domain event bus)
-  - `LynService` (HMAC-SHA256 signed microservices RPC mesh + `lynj serve --split`)
+  - `LynService` (HMAC-SHA256 signed microservices RPC mesh, `@Service("name")` functions + `lynj serve --split`)
 - **Built-in Tooling & State-Preserving HMR**: `lynj` CLI, zero-config **Hot Module Replacement** (`/_lyn/hmr` with SSE push + JSON poll fallback, state/scroll-preserving `.lynj`/`.java` hot-swap, CSS-only hot-swap, live compile error overlay, strictly loopback-only and disabled under `--prod`), unified **Lyn Studio (`/_lyn/studio`)** with topbar `Admin` link, **Lyn Admin (`/_lyn/admin`)**, built-in **LSP 3.17** (`lynj lsp`), and fluent **`LynAppTester`**.
 
 ## Quick Start
@@ -99,7 +99,7 @@ For AI coding assistants and LLMs, see [llms.txt](llms.txt).
 | [Shared Context](docs/context.md) | Cross-island `context()` sharing |
 | [Browser Stdlib](docs/browser-stdlib.md) | Tree-shaken `__pe.jv.*` Java helpers |
 | [Endpoints & Uploads](docs/endpoints.md) | `@Route`, `@Auth`, `@RateLimit`, `validate()`, multipart uploads |
-| [Database & ORM](docs/database.md) | `LynDb`, SQLite3, JDBC (PostgreSQL/MySQL/H2), `Model`, `Migrator` |
+| [Database & ORM](docs/database.md) | `LynDb`, SQLite3, JDBC (PostgreSQL/MySQL/H2), `Model`, `Schema`, `lynj migrate` |
 | [Caching](docs/cache.md) | `MemoryStore`, `FileStore`, pure-Java TCP `RedisStore` |
 | [Uploads & Storage](docs/uploads-and-storage.md) | `UploadedFile`, `LocalDisk`, pure-Java AWS SigV4 `S3Disk` |
 | [Mail](docs/mail.md) | `ArrayDriver`, `LogDriver`, TCP `SmtpDriver`, `.lynj` HTML emails |

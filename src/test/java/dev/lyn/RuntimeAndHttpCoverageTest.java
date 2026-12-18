@@ -513,6 +513,7 @@ public final class RuntimeAndHttpCoverageTest {
                 "public Object valFail(String email) {",
                 "    return validate(mapOf(\"email\", email), stringMap(\"email\", \"required|email\"));",
                 "}",
+                "public LynNode ValButton() { return (<button onClick={() -> { valFail(\"x\"); }}>Check</button>); }",
                 "@Route(path = \"/api/item/:id\", methods = {\"GET\", \"POST\"})",
                 "public Map<String, Object> itemEp(String id, String tag = \"std\") {",
                 "    if (\"boom\".equals(id)) throw new IllegalStateException(\"ep-boom\");",

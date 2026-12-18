@@ -22,6 +22,7 @@ public final class LynQueue {
         public final String id, name;
         public final Map<String, Object> payload;
         public final int attempts;
+        final String reservation;
 
         @SuppressWarnings("unchecked")
         JobContext(Manager mgr, Map<String, Object> rec) {
@@ -31,10 +32,18 @@ public final class LynQueue {
             Object pObj = rec.get("payload");
             this.payload = pObj instanceof Map<?, ?> ? (Map<String, Object>) pObj : Collections.<String, Object>emptyMap();
             this.attempts = ((Number) rec.get("attempts")).intValue();
+            this.reservation = rec.get("reservation") == null ? null : String.valueOf(rec.get("reservation"));
         }
+
+        /**
+         * Keeps the job for another lease (LynQueue.leaseSeconds, default 60 s). False when another worker has taken
+         * it over because the lease ran out: stop then, its result would be dropped. progress() renews it too.
+         */
+        public boolean extendLease() { return mgr.extendLease(id, reservation); }
 
         public void progress(int percent, String message) {
             int pct = Math.max(0, Math.min(100, percent));
+            mgr.extendLease(id, reservation);
             mgr.updateProgress(id, pct, message, pct >= 100 ? "completed" : "running");
         }
     }
@@ -54,6 +63,10 @@ public final class LynQueue {
         private final Map<String, HandlerSpec> handlers = new LinkedHashMap<>();
         private final Map<String, Map<String, Object>> jobs = new LinkedHashMap<>();
         private final List<String> order = new ArrayList<>();
+        private volatile long leaseMs = 60_000L;
+
+        /** How long a worker holds a job before another may take it as crashed (default 60 s). */
+        public void leaseSeconds(long seconds) { this.leaseMs = Math.max(1, seconds) * 1000L; }
 
         public Manager(Path storageDir) {
             this.storageDir = storageDir;
@@ -63,11 +76,46 @@ public final class LynQueue {
             }
         }
 
+        /** The directory jobs are kept in (null: in memory, this process only). */
+        public Path storageDir() { return storageDir; }
+
+        /** Names of the jobs this manager has a handler for. */
+        public synchronized Set<String> handlerNames() { return new TreeSet<>(handlers.keySet()); }
+
         public synchronized void define(String name, int maxAttempts, BiFunction<Map<String, Object>, JobContext, Object> handler) {
             handlers.put(name, new HandlerSpec(handler, maxAttempts));
         }
 
         public synchronized String dispatch(String name, Map<String, Object> payload, long delaySeconds) {
+            return dispatch(name, payload, delaySeconds, null);
+        }
+
+        /**
+         * Dispatches a job. With a uniqueKey, a job with the same key that is still queued or running is returned
+         * instead of a new one (across processes sharing the directory); the key is free again once it finishes.
+         */
+        public synchronized String dispatch(String name, Map<String, Object> payload, long delaySeconds, String uniqueKey) {
+            if (uniqueKey == null) return dispatchNew(name, payload, delaySeconds, null);
+            return storageDir == null ? dispatchUnique(name, payload, delaySeconds, uniqueKey)
+                : Java8.withDirectoryLock(storageDir, () -> dispatchUnique(name, payload, delaySeconds, uniqueKey));
+        }
+
+        private String dispatchUnique(String name, Map<String, Object> payload, long delaySeconds, String uniqueKey) {
+            if (storageDir != null) loadNew();
+            for (String jid : order) {
+                Map<String, Object> j = jobs.get(jid);
+                if (j == null || !uniqueKey.equals(j.get("unique_key"))) continue;
+                if (storageDir != null) {
+                    Map<String, Object> onDisk = readRecord(jid);
+                    if (onDisk != null) { jobs.put(jid, onDisk); j = onDisk; }
+                }
+                String st = String.valueOf(j.get("status"));
+                if (st.equals("queued") || st.equals("running")) return jid;
+            }
+            return dispatchNew(name, payload, delaySeconds, uniqueKey);
+        }
+
+        private String dispatchNew(String name, Map<String, Object> payload, long delaySeconds, String uniqueKey) {
             // 128 random bits: "job:<id>" is a live channel, so the id is the capability to read the job's progress
             byte[] rnd = new byte[16];
             ID_RNG.nextBytes(rnd);
@@ -89,6 +137,7 @@ public final class LynQueue {
             rec.put("created_at", now);
             rec.put("error", null);
             rec.put("result", null);
+            if (uniqueKey != null) rec.put("unique_key", uniqueKey);
             jobs.put(id, rec);
             order.add(id);
             persist(rec);
@@ -139,6 +188,9 @@ public final class LynQueue {
                 rec = storageDir == null ? reserve(nowMs) : Java8.withDirectoryLock(storageDir, () -> reserve(nowMs));
                 if (rec == null) return null;
                 spec = handlers.get(String.valueOf(rec.get("name")));
+                if (spec == null && dev.lyn.mail.LynMail.QUEUE_JOB.equals(rec.get("name"))) {
+                    spec = new HandlerSpec((payload, job) -> dev.lyn.mail.LynMail.deliverQueued(payload), 3);
+                }
             }
             publish(rec);
             if (spec == null) return fail(rec, "No job handler defined for '" + rec.get("name") + "'");
@@ -147,6 +199,7 @@ public final class LynQueue {
                 JobContext ctx = new JobContext(this, rec);
                 Object result = spec.handler.apply(ctx.payload, ctx);
                 synchronized (this) {
+                    if (!stillOurs(rec)) return lateResult(rec, "completed");
                     rec.put("status", "completed");
                     rec.put("percent", 100);
                     if ("Queued".equals(rec.get("message"))) rec.put("message", "Completed");
@@ -183,8 +236,23 @@ public final class LynQueue {
                         if (!isDue(j, nowMs)) continue; // another worker has it, or had it and put it back for later
                     }
                 }
+                if ("running".equals(j.get("status")) && j.get("max_attempts") instanceof Number
+                    && ((Number) j.get("attempts")).intValue() >= ((Number) j.get("max_attempts")).intValue()) {
+                    j.put("status", "failed");
+                    j.put("error", "The worker running it stopped (lease ran out) on the last attempt");
+                    j.put("message", "Failed: " + j.get("error"));
+                    persist(j);
+                    pruneFinished(jid);
+                    continue;
+                }
+                if ("running".equals(j.get("status"))) {
+                    System.err.println("[lyn] job " + jid + " (" + dev.lyn.util.LogText.line(String.valueOf(j.get("name")))
+                        + "): its worker's lease ran out, running it again");
+                }
                 j.put("status", "running");
                 j.put("attempts", ((Number) j.get("attempts")).intValue() + 1);
+                j.put("reservation", Long.toHexString(ID_RNG.nextLong()));
+                j.put("lease_until", nowMs + leaseMs);
                 persist(j);
                 return j;
             }
@@ -192,8 +260,44 @@ public final class LynQueue {
         }
 
         private static boolean isDue(Map<String, Object> j, long nowMs) {
-            return j != null && "queued".equals(j.get("status")) && j.get("available_at") instanceof Number
-                && j.get("attempts") instanceof Number && ((Number) j.get("available_at")).longValue() <= nowMs;
+            if (j == null || !(j.get("attempts") instanceof Number)) return false;
+            if ("running".equals(j.get("status"))) {
+                // A worker that died (or hangs) past its lease: the job is taken again
+                return j.get("lease_until") instanceof Number && ((Number) j.get("lease_until")).longValue() < nowMs;
+            }
+            return "queued".equals(j.get("status")) && j.get("available_at") instanceof Number
+                && ((Number) j.get("available_at")).longValue() <= nowMs;
+        }
+
+        /** Whether rec's reservation is still the job's own (another worker takes it over when the lease runs out). */
+        private boolean stillOurs(Map<String, Object> rec) {
+            if (storageDir == null || rec.get("reservation") == null) return true;
+            Map<String, Object> onDisk = readRecord(String.valueOf(rec.get("id")));
+            return onDisk == null || Objects.equals(onDisk.get("reservation"), rec.get("reservation"));
+        }
+
+        private Map<String, Object> lateResult(Map<String, Object> rec, String outcome) {
+            System.err.println("[lyn] job " + rec.get("id") + " " + outcome + " after its lease ran out and another worker took it: "
+                + "this result is dropped (call job.extendLease() or job.progress() in long jobs)");
+            Map<String, Object> onDisk = readRecord(String.valueOf(rec.get("id")));
+            if (onDisk != null) jobs.put(String.valueOf(rec.get("id")), onDisk);
+            return onDisk != null ? onDisk : rec;
+        }
+
+        synchronized boolean extendLease(String id, String reservation) {
+            Map<String, Object> rec = jobs.get(id);
+            if (rec == null) return false;
+            if (storageDir != null) {
+                return Java8.withDirectoryLock(storageDir, () -> {
+                    Map<String, Object> onDisk = readRecord(id);
+                    if (onDisk != null && reservation != null && !reservation.equals(onDisk.get("reservation"))) return false;
+                    rec.put("lease_until", System.currentTimeMillis() + leaseMs);
+                    persist(rec);
+                    return true;
+                });
+            }
+            rec.put("lease_until", System.currentTimeMillis() + leaseMs);
+            return true;
         }
 
         /** Finished jobs kept in memory (for progress() and Studio); older ones stay on disk when there is a directory. */
@@ -247,6 +351,7 @@ public final class LynQueue {
 
         private Map<String, Object> fail(Map<String, Object> rec, String msg) {
             synchronized (this) {
+                if (!stillOurs(rec)) return lateResult(rec, "failed");
                 rec.put("error", msg);
                 int att = ((Number) rec.get("attempts")).intValue();
                 int max = ((Number) rec.get("max_attempts")).intValue();
@@ -326,7 +431,16 @@ public final class LynQueue {
     private LynQueue() {}
 
     public static Manager manager() { return MANAGER; }
-    public static void useDirectory(Path dir) { MANAGER = new Manager(dir); }
+    /** Keeps jobs on disk in dir, shared with workers in other processes. Handlers already defined are kept. */
+    public static void useDirectory(Path dir) {
+        Manager next = new Manager(dir);
+        Manager prev = MANAGER;
+        synchronized (prev) {
+            next.handlers.putAll(prev.handlers);
+            next.leaseMs = prev.leaseMs;
+        }
+        MANAGER = next;
+    }
     public static void useDir(Path dir) { useDirectory(dir); }
     public static void reset() { MANAGER = new Manager(null); }
 
@@ -334,6 +448,10 @@ public final class LynQueue {
     public static void define(String name, int maxAttempts, BiFunction<Map<String, Object>, JobContext, Object> handler) { MANAGER.define(name, maxAttempts, handler); }
     public static String dispatch(String name, Map<String, Object> payload) { return MANAGER.dispatch(name, payload, 0); }
     public static String dispatch(String name, Map<String, Object> payload, long delaySec) { return MANAGER.dispatch(name, payload, delaySec); }
+    /** At most one queued or running job per uniqueKey: a second dispatch returns the first job's id. */
+    public static String dispatchUnique(String uniqueKey, String name, Map<String, Object> payload) { return MANAGER.dispatch(name, payload, 0, uniqueKey); }
+    public static String dispatchUnique(String uniqueKey, String name, Map<String, Object> payload, long delaySec) { return MANAGER.dispatch(name, payload, delaySec, uniqueKey); }
+    public static void leaseSeconds(long seconds) { MANAGER.leaseSeconds(seconds); }
     public static Map<String, Object> progress(String id) { return MANAGER.progress(id); }
     public static Map<String, Object> workNext() { return MANAGER.workNext(); }
     public static List<Map<String, Object>> workAll() { return MANAGER.workAll(); }

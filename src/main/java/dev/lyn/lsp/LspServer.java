@@ -35,6 +35,8 @@ public final class LspServer {
         comp("@Auth", 14, "@Auth", "Require an authenticated session (optional role=\"...\")."),
         comp("@RateLimit", 14, "@RateLimit(max = 60, per = 60)", "Throttle requests per remote address."),
         comp("@Permission", 14, "@Permission(value = \"tasks.edit\", label = \"Edit Tasks\")", "Declare a granular RBAC Permission Object on a component, endpoint, or RPC."),
+        comp("@Service", 14, "@Service(\"billing\")", "Run this server function in that service's process under lynj serve --split, or where LynService has its address."),
+        comp("@Middleware", 14, "@Middleware(\"audit\")", "Run a middleware registered with app.middleware(name, mw), or a class implementing LynApp.Middleware, on this page, layout, endpoint or server function."),
         comp("@Admin", 14, "@Admin(group = \"Users\", type = Admin.TABLE, title = \"All Users\")", "Register an endpoint or server method in the /_lyn/admin Application Admin Console."),
         comp("isAllowed", 3, "isAllowed(\"permission.key\")", "Check whether the active user holds the specified Permission Object (supports OR `a|b` and wildcards)."),
         comp("is_allowed", 3, "is_allowed(\"permission.key\")", "Snake-case alias for isAllowed(\"permission.key\") synced to browser islands.")

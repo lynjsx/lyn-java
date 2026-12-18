@@ -210,7 +210,7 @@ public final class CompilerCoverageTest {
         ok(java.contains("int cnt = size(lst);"), "infer int");
         ok(java.contains("String txt = upper(\"hi\");"), "infer String");
         ok(java.contains("Object obj = BigDecimal.ONE;"), "infer Object");
-        ok(java.contains("_contextGet(\"theme\", \"light\")"), "JavaEmitter _contextGet");
+        ok(java.contains("_contextGet(\"theme\", \"light\", "), "JavaEmitter _contextGet");
         ok(java.contains("data-pe-comp=\\\"InterFrag\\\""), "untagged Fragment root gets wrapper div");
         ok(java.contains("isAllowed(str(permKey))"), "permission={expr} emitted");
         ok(java.contains("str(rawStr)"), "html={expr} emitted");

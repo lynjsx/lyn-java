@@ -1,6 +1,6 @@
 # CLI Reference (`lynj`)
 
-Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or `java -cp lyn-java-0.3.0.jar dev.lyn.cli.LynCli`).
+Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or `java -cp lyn-java-0.4.0.jar dev.lyn.cli.LynCli`).
 
 ## Commands
 
@@ -9,12 +9,16 @@ Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or 
 | `lynj new <name>` | Scaffold a new `.lynj` project (`lyn.json`, `ui/pages/`, `public/`) |
 | `lynj serve [dir]` | Start standalone JDK `HttpServer` + HMR + Lyn Studio (`/_lyn/studio`) |
 | `lynj check [dir]` | Compile and validate all `.lynj` files: Java errors, `<Component>` tags no file defines, and Java in event handlers the browser cannot run (`text`, `json`, or `github` format) |
-| `lynj list [dir]` | List discovered pages, HTTP endpoints, and RPC server functions |
+| `lynj list [dir]` | List discovered pages, HTTP endpoints, RPCs (functions browser code calls) and mesh-only functions |
 | `lynj compile <file.lynj>` | Inspect emitted Java SSR class (add `--js` for browser JS bundle) |
 | `lynj cache [dir]` | Pre-emit compiled Java sources into `cacheDir` |
 | `lynj clear [dir]` | Delete compiled cache directory |
-| `lynj queue:work` | Run durable `LynQueue` background jobs (`--dir`, `--once`) |
-| `lynj schedule:run` | Execute all due `LynSchedule` 5-field cron tasks |
+| `lynj queue:work [dir]` | Load the app (its `src/AppSetup`) and run its `LynQueue` jobs (`--dir`, `--once`) |
+| `lynj schedule:run [dir]` | Load the app and run its due `LynSchedule` tasks once |
+| `lynj schedule:work [dir]` | Load the app and run its due tasks every minute |
+| `lynj make:page <path>` | Write a starter file; also `make:component`, `make:endpoint`, `make:job`, `make:middleware`, `make:migration` (`--dir app`) |
+| `lynj migrate [dir]` | Run the `LynDb.Migration` classes of `src/` that haven't run; also `migrate:rollback [--step=N]` and `migrate:status` (`--connection=name`) |
+| `lynj split:plan [dir]` | Show which `@Service` functions `--split` moves to which process (`--json`) |
 | `lynj ui:list` | List the pre-built UI components ([UI Components](ui-components.md)) |
 | `lynj ui:add <Component>` | Copy a component into `ui/components/` (`--all` for every one, `--force` to overwrite) |
 | `lynj ui:export <file.lynj>` | Package a component as a shareable `.lyn-ui.json` bundle (`--out`, `--version`, `--author`, `--tags`) |
@@ -36,7 +40,20 @@ lynj serve examples/taskboard \
 - `--port`: TCP port (default `8084`).
 - `--prod`: Production mode: disables hot reload, `<meta name="lyn-hmr">`, `hmr.js`, `/_lyn/hmr` (returns `404`), and Studio; runtime assets are strictly tree-shaken (0 bytes JS on static MPA pages), and the process counts as production everywhere (`LYN_APP_SECRET` becomes required for sessions; a warning is printed at start-up when it is missing).
 - `--service`: Service-mesh node: every `/_lyn/rpc` call must carry a valid, unreplayed `X-Lyn-Service-Sig-V3`. Needs `LYN_SERVICE_SECRET` (the command exits otherwise). See [Microservices](microservices.md).
-- `--split`: Comma-separated `service=baseUrl` pairs registered into `LynService` for microservice offloading.
+- `--split`: Start a process for every `@Service` of the app; `--split=billing` starts only that one, `--split=billing=http://host:9001` uses one that runs elsewhere. `--split-port=9001` numbers their ports from there (free ones otherwise). See [Microservices](microservices.md).
+
+## Generators
+
+```bash
+lynj make:page 'users/[id]'     # ui/pages/users/[id].lynj: UsersId(String id)
+lynj make:component UserCard    # ui/components/UserCard.lynj
+lynj make:endpoint reports      # ui/api/reports.lynj: GET and POST /api/reports
+lynj make:job SendReport        # src/SendReportJob.java: add SendReportJob.register() to AppSetup
+lynj make:middleware Audit      # src/Audit.java: @Middleware(Audit.class)
+lynj make:migration create_notes  # src/migrations/M<time>_create_notes.java
+```
+
+Every file compiles as written. An existing file is never overwritten.
 
 ## Hot Module Replacement (HMR)
 

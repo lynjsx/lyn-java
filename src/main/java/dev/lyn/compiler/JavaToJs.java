@@ -129,6 +129,8 @@ public final class JavaToJs {
     private final Map<String, String> localAliases = new HashMap<>();
     private final Set<String> usedJv = new LinkedHashSet<>();
     private final Set<String> usedModules = new LinkedHashSet<>();
+    /** Server functions this browser code calls: only these are reachable on /_lyn/rpc. */
+    private final Set<String> serverCalls = new TreeSet<>();
     private boolean needsAsync = false;
     /** Names must be known (see BROWSER_GLOBALS): set for the code of a component, off for loose expressions. */
     private boolean strictNames = false;
@@ -187,6 +189,7 @@ public final class JavaToJs {
 
     public Set<String> usedJv() { return usedJv; }
     public Set<String> usedModules() { return usedModules; }
+    public Set<String> serverCalls() { return serverCalls; }
 
     public static final class HandlerOut {
         private final String code;
@@ -1447,6 +1450,7 @@ public final class JavaToJs {
                     + "body, where it can be awaited)", word + "(");
             }
             usedModules.add("server");
+            serverCalls.add(word);
             needsAsync = true;
             return "await __lyn.callServer(" + LynJson.quote(word) + ", [" + String.join(", ", aJs) + "])";
         }

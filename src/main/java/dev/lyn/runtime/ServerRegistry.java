@@ -32,6 +32,7 @@ public final class ServerRegistry {
         private final List<PermissionAnn> permissions;
         private final AdminMeta admin;
         private final String docSummary;
+        private volatile boolean browser = true;
 
         public Entry(String name, Object target, Method method, String file, int line,
                      List<Param> params, AuthAnn auth, RateLimitAnn rateLimit) {
@@ -65,6 +66,22 @@ public final class ServerRegistry {
         public List<PermissionAnn> permissions() { return permissions; }
         public AdminMeta admin() { return admin; }
         public String docSummary() { return docSummary; }
+
+        /**
+         * Whether browser code calls this function. A project registers every public function, but /_lyn/rpc serves
+         * only the ones some handler, call() callback or live() calls; the others answer only signed mesh calls
+         * (LynService.call), tests and server code. Entries registered by hand are browser-callable.
+         */
+        public boolean browser() { return browser; }
+        public Entry browser(boolean called) { this.browser = called; return this; }
+        private String service;
+        /** @Service name, or null: once LynService knows that service's address, this function's RPCs are sent there. */
+        public String service() { return service; }
+        public Entry service(String name) { this.service = name; return this; }
+        private List<String> middleware = Collections.emptyList();
+        /** @Middleware names on this function, outermost first: they run around its RPC and mesh calls. */
+        public List<String> middleware() { return middleware; }
+        public Entry middleware(List<String> names) { this.middleware = names == null ? Collections.<String>emptyList() : new ArrayList<>(names); return this; }
     }
 
     private final Map<String, Entry> fns = new LinkedHashMap<>();
@@ -89,6 +106,13 @@ public final class ServerRegistry {
         return list;
     }
 
+    /** The functions browser code calls: what /_lyn/rpc serves to visitors. */
+    public List<Entry> browserCalled() {
+        List<Entry> list = new ArrayList<>();
+        for (Entry e : all()) if (e.browser()) list.add(e);
+        return list;
+    }
+
     public Object invoke(String name, List<Object> args, Object user, String clientIp) {
         return invoke(name, args, user, clientIp, null);
     }
@@ -102,10 +126,7 @@ public final class ServerRegistry {
         Entry entry = fns.get(name);
         if (entry == null) throw new HttpError("Unknown server function: " + name, 404);
 
-        checkAuth(entry.auth(), user);
-        checkAdminAbility(entry.admin(), user);
-        checkPermissions(entry.permissions(), user);
-        checkRateLimit(name, entry.rateLimit(), clientIp);
+        checkGuards(entry, user, clientIp, req);
 
         Class<?>[] pTypes = entry.method().getParameterTypes();
         Object[] callArgs = new Object[pTypes.length];
@@ -168,7 +189,7 @@ public final class ServerRegistry {
                                Map<String, Object> namedArgs, Object user, String clientIp, LynRequest req, String rateKey) {
         checkAuth(auth, user);
         checkPermissions(permissions, user);
-        checkRateLimit(rateKey, rateLimit, clientIp);
+        if (req == null || !req.forwarded) checkRateLimit(rateKey, rateLimit, clientIp);
 
         Class<?>[] pTypes = method.getParameterTypes();
         Object[] callArgs = new Object[pTypes.length];
@@ -227,6 +248,14 @@ public final class ServerRegistry {
             try { return Double.parseDouble(digits); } catch (NumberFormatException ignored) {}
         }
         return null;
+    }
+
+    /** Every guard of a function: @Auth, @Admin(ability), @Permission, then @RateLimit. */
+    public void checkGuards(Entry entry, Object user, String clientIp, LynRequest req) {
+        checkAuth(entry.auth(), user);
+        checkAdminAbility(entry.admin(), user);
+        checkPermissions(entry.permissions(), user);
+        if (req == null || !req.forwarded) checkRateLimit(entry.name(), entry.rateLimit(), clientIp);
     }
 
     /** Enforces an @Auth annotation (null: public). 401 for guests, 403 when the ability check fails. */

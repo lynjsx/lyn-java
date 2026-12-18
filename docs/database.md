@@ -1,6 +1,6 @@
 # Database, Query Builder, Model & Migrations (`LynDb`)
 
-`LynDb` provides a zero-dependency SQLite3 backend **plus** native `java.sql.Connection` JDBC support for **PostgreSQL, MySQL, MariaDB, H2, Oracle, and SQL Server** — with lazy connection registration, opt-in WAL mode, fluent query builder, LiveHub-aware `Model`, and forward-only SQL migrations.
+`LynDb` provides a zero-dependency SQLite3 backend **plus** native `java.sql.Connection` JDBC support for **PostgreSQL, MySQL, MariaDB and H2** (others, such as SQL Server, through `query()`/`execute()` with your own SQL) — with lazy connection registration, opt-in WAL mode, fluent query builder, LiveHub-aware `Model`, schema builder and migrations.
 
 ## Connecting & Lazy Registration
 
@@ -29,9 +29,52 @@ LynDb.register("pg", () -> {
 });
 ```
 
-## Schema Migrations (`LynDb.Migrator`)
+```java
+LynDb.Conn db = LynDb.connection("pg");
+db.dialect();                              // POSTGRES, from the driver's product name
+db.dialect(LynDb.Dialect.POSTGRES);        // or say it, for a compatible database
+```
 
-Forward-only migrations tracked in `_lyn_migrations`:
+Names are quoted for the database: `` `title` `` on MySQL and MariaDB, `"title"` elsewhere. SQLite checks foreign keys only after `PRAGMA foreign_keys = ON` on the same connection.
+
+## Migrations
+
+```bash
+lynj make:migration create_notes   # src/migrations/M20261218120000_create_notes.java
+lynj migrate                       # runs what hasn't run, by name
+lynj migrate:status
+lynj migrate:rollback --step=1
+```
+
+```java
+public final class M20261218120000_create_notes implements LynDb.Migration {
+    public void up(LynDb.Conn db) {
+        LynDb.Schema.create(db, "notes", t -> {
+            t.id();
+            t.foreignId("user_id").references("users").onDelete("cascade");
+            t.string("title", 140);
+            t.text("body").nullable();
+            t.bool("done").defaultTo(false);
+            t.timestamps();                // created_at, updated_at
+            t.softDeletes();               // deleted_at
+            t.index("user_id", "done");
+        });
+    }
+
+    public void down(LynDb.Conn db) { LynDb.Schema.drop(db, "notes"); }
+}
+```
+
+```java
+LynDb.Schema.table(db, "notes", t -> {     // change a table
+    t.string("slug").nullable().unique();
+    t.dropColumn("body");
+});
+```
+
+The same code makes the right table on SQLite, PostgreSQL and MySQL: also `integer`, `bigInteger`, `number`, `decimal(name, digits, decimals)`, `timestamp` and `unique(cols...)`. Each migration runs in a transaction, so one that fails leaves nothing behind (MySQL commits at every `CREATE` and `ALTER`).
+
+### Raw SQL migrations
 
 ```java
 Map<String, String> migrations = new LinkedHashMap<>();
@@ -66,6 +109,24 @@ Map<String, Object> first = LynDb.table("tasks").where("id", id).first();
 int total = LynDb.table("tasks").where("col", "done").count();
 boolean hasAny = LynDb.table("tasks").where("priority", "high").exists();
 
+// Conditions
+LynDb.table("tasks").whereIn("col", listOf("todo", "doing")).whereNotNull("title")
+    .whereGroup(q -> q.where("priority", "high").orWhere("title", "LIKE", "urgent%"))
+    .get();                                                  // also whereNotIn, whereNull
+
+// Joins
+LynDb.table("notes").join("users", "users.id", "=", "notes.user_id")   // or leftJoin
+    .select("notes.title", "users.name as author").where("users.name", "Ann").get();
+
+// One column, totals, groups
+List<Object> titles = LynDb.table("tasks").orderBy("id", "ASC").pluck("title");
+Number sum = LynDb.table("orders").sum("amount");            // also avg, min, max
+LynDb.table("tasks").select("col", "count(*) as total").groupBy("col").having("count(*)", ">", 5).get();
+
+// Insert or update, by a unique index
+LynDb.table("users").upsert(mapOf("email", "ann@x.io", "name", "Ann"), "email");
+LynDb.table("users").upsert(rows, listOf("email"), listOf("name"));    // update only name
+
 // Update & Delete
 LynDb.table("tasks").where("id", id).update(mapOf("col", "done"));
 LynDb.table("tasks").where("id", id).delete();
@@ -85,6 +146,25 @@ tasks.updateById(created.get("id"), mapOf("col", "done"));
 tasks.destroy(created.get("id"));
 ```
 
+### Relations, hidden columns, soft deletes
+
+```java
+LynDb.Model users = new LynDb.Model("users", null).fillable("name", "email").hidden("password");
+LynDb.Model notes = new LynDb.Model("notes", "notes").fillable("title", "user_id").timestamps().softDeletes();
+notes.belongsTo("user", users, "user_id");
+users.hasMany("notes", notes, "user_id");                    // also hasOne
+
+notes.all("user");                                           // each row has "user"; two queries in all
+users.find(1, "notes.user");                                 // nested
+notes.load(notes.query().limit(10).get(), "user");           // your own query
+
+notes.destroy(id);                                           // sets deleted_at
+notes.restore(id);
+notes.withTrashed().get();
+```
+
+`hidden` columns are in no row that `all`, `find`, `create`, `updateById` or `load` returns, related rows included. `query().get()` returns them: pass its rows through `load`.
+
 ### Transactions
 
 On a JDBC connection, `transaction(...)` commits when the work returns and rolls back when it throws (the exception is rethrown). Nested calls use SAVEPOINTs. A model's live event goes out only after COMMIT, and not at all after a ROLLBACK, so subscribers never re-read a row that isn't visible yet:
@@ -102,7 +182,25 @@ db.afterCommit(() -> mailer.sendReceipt(order)); // your own work, also run afte
 
 All threads share the JDBC connection. While a `transaction(...)` runs, statements from other threads wait for it (up to 30 seconds, then they throw), so they can't become part of it. Keep transactions short, and don't wait inside one for another thread that uses the same connection.
 
-A transaction you begin on the JDBC connection yourself (`setAutoCommit(false)`) is seen too: the events wait until it is over and go out at the next write or `db.flushDeferred()`. Lyn can't tell its COMMIT from a ROLLBACK, so prefer `transaction(...)`. The default sqlite3 CLI driver runs every statement in its own process, so no transaction can span two statements: `transaction(...)` throws `UnsupportedOperationException` there.
+A transaction you begin on the JDBC connection yourself (`setAutoCommit(false)`) is seen too: the events wait until it is over and go out at the next write or `db.flushDeferred()`. Lyn can't tell its COMMIT from a ROLLBACK, so prefer `transaction(...)`.
+
+```java
+LynDb.Conn db = LynDb.connect("data/app.sqlite");   // the sqlite3 CLI driver, no JDBC jar
+db.transaction(() -> {
+    db.table("accounts").where("id", from).update(mapOf("balance", fromBalance - 100));
+    db.table("accounts").where("id", to).update(mapOf("balance", toBalance + 100));
+}); // one sqlite3 process from BEGIN IMMEDIATE to COMMIT; ROLLBACK if the work throws
+```
+
+On the sqlite3 CLI driver the same rules hold (SAVEPOINTs, `afterCommit`, other threads wait). Another process writing meanwhile waits up to 5 s for the lock.
+
+### Bound values
+
+```java
+db.query("SELECT * FROM notes WHERE body = ? AND note <> '?'", listOf(userText)); // '?' in quotes stays text
+```
+
+Values are always bound, never written into the SQL: on the sqlite3 CLI driver they go through the CLI's parameter table, so quotes, backslashes and newlines in a value are data. Text containing a NUL character is refused there (pass `byte[]`, or use JDBC). With sqlite3 3.44 to 3.47, control characters other than tabs and line breaks are stored correctly but read back wrong (an escape character as `u001b`): use 3.48 or newer, or JDBC.
 
 ### Mass assignment
 
@@ -114,4 +212,4 @@ A transaction you begin on the JDBC connection yourself (`setAutoCommit(false)`)
 
 A model with neither refuses to write (`IllegalStateException`). A key that isn't fillable, is guarded (in any letter case), or isn't a plain identifier (`is_admin;--`) is refused with a `400`; it is never silently dropped or rewritten. Set server-owned columns yourself after `create`, or with `LynDb.table(...)`, which is a developer API and isn't filtered.
 
-Table and column names passed to the query builder must be plain identifiers (`[A-Za-z_][A-Za-z0-9_]*`). Anything else throws, rather than being rewritten to a different column.
+Table and column names passed to the query builder must be plain identifiers (`[A-Za-z_][A-Za-z0-9_]*`), a column optionally with its table (`notes.title`). Anything else throws, rather than being rewritten to a different column.

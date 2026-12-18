@@ -122,6 +122,41 @@ public final class Page {
     /** The request this page answers: cookies, headers, the client address. Null outside an HTTP request. */
     public static dev.lyn.http.LynRequest request() { return CURRENT.get().request; }
     public static String query(String key) { return CURRENT.get().query.get(key); }
+    /** The query value, or {@code def} when the key is missing or empty. */
+    public static String query(String key, String def) {
+        String v = query(key);
+        return v == null || v.isEmpty() ? def : v;
+    }
+    /** The query value as an int; {@code def} when it is missing or not a whole number. */
+    public static int queryInt(String key, int def) {
+        long v = queryLong(key, def);
+        return v < Integer.MIN_VALUE || v > Integer.MAX_VALUE ? def : (int) v;
+    }
+    /** The query value as a long; {@code def} when it is missing or not a whole number. */
+    public static long queryLong(String key, long def) {
+        String v = query(key);
+        if (v == null) return def;
+        try { return Long.parseLong(v.trim()); } catch (NumberFormatException e) { return def; }
+    }
+    /** The query value as a double; {@code def} when it is missing, not a number, NaN or infinite. */
+    public static double queryDouble(String key, double def) {
+        String v = query(key);
+        if (v == null) return def;
+        try {
+            double d = Double.parseDouble(v.trim());
+            return Double.isNaN(d) || Double.isInfinite(d) ? def : d;
+        } catch (NumberFormatException e) { return def; }
+    }
+    /** The query value as a boolean: 1/true/yes/on and 0/false/no/off (any case); {@code def} otherwise. */
+    public static boolean queryBool(String key, boolean def) {
+        String v = query(key);
+        if (v == null) return def;
+        switch (v.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "1": case "true": case "yes": case "on": return true;
+            case "0": case "false": case "no": case "off": return false;
+            default: return def;
+        }
+    }
     public static String param(String key) {
         State s = CURRENT.get();
         return s.params.containsKey(key) ? s.params.get(key) : s.query.get(key);

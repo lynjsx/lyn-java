@@ -140,15 +140,12 @@ public final class CiRegressionTest {
         conn.flushDeferred();
         eq(6L, hub.cursor(), "and only once");
 
-        // The sqlite3 CLI driver can't hold a transaction across statements: refused, never silently non-atomic
+        // The sqlite3 CLI driver holds a transaction in one sqlite3 process (AlignTest covers COMMIT/ROLLBACK)
         LynDb.Conn cli = new LynDb.Conn(":memory:", false, null);
-        ok(!cli.inTransaction(), "the CLI driver is never in a transaction");
-        try {
-            cli.transaction(() -> { });
-            ok(false, "transaction() on the CLI driver throws");
-        } catch (UnsupportedOperationException expected) {
-            ok(expected.getMessage().contains("JDBC"), "the error says a JDBC connection is needed");
-        }
+        ok(!cli.inTransaction(), "the CLI driver is in no transaction outside transaction()");
+        boolean[] inside = new boolean[1];
+        cli.transaction(() -> { inside[0] = cli.inTransaction(); });
+        ok(inside[0] && !cli.inTransaction(), "transaction() on the CLI driver opens one and ends it");
     }
 
     /** A JDBC connection that records transaction calls and answers Model's INSERT and SELECT. */

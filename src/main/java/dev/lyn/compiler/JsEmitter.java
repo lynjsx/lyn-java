@@ -33,11 +33,20 @@ public final class JsEmitter {
     public static final class JsResult {
         private final Map<String, String> components;
         private final Map<String, CompMeta> meta;
+        private final Set<String> serverCalls;
 
         public JsResult(Map<String, String> components, Map<String, CompMeta> meta) {
+            this(components, meta, Collections.<String>emptySet());
+        }
+
+        public JsResult(Map<String, String> components, Map<String, CompMeta> meta, Set<String> serverCalls) {
             this.components = components;
             this.meta = meta;
+            this.serverCalls = serverCalls;
         }
+
+        /** The server functions this file's browser code calls (handlers, call() callbacks, live() refreshes). */
+        public Set<String> serverCalls() { return serverCalls; }
 
         public Map<String, String> components() { return components; }
         public Map<String, CompMeta> meta() { return meta; }
@@ -49,6 +58,7 @@ public final class JsEmitter {
     private final Map<String, BindingPlan> plans;
     /** Every public server function of the project (null: this file is compiled on its own). */
     private final Set<String> projectFns;
+    private final Set<String> serverCalls = new TreeSet<>();
 
     public JsEmitter(Analysis analysis, Map<String, BindingPlan> plans) {
         this(analysis, plans, null);
@@ -84,6 +94,13 @@ public final class JsEmitter {
         Map<String, CompMeta> compMeta = new LinkedHashMap<>();
 
         for (CompDef comp : analysis.components()) {
+            // live(load()) refreshes by calling load() again from the browser
+            for (LiveVar lv : comp.liveVars) {
+                java.util.regex.Matcher m = LIVE_RPC.matcher(lv.initCode() == null ? "" : lv.initCode().trim());
+                if (m.matches() && (serverFns.contains(m.group(1)) || (projectFns != null && projectFns.contains(m.group(1))))) {
+                    serverCalls.add(m.group(1));
+                }
+            }
             try {
                 try {
                     emitComponent(comp, serverFns, compJs, compMeta, false);
@@ -232,6 +249,7 @@ public final class JsEmitter {
             }
             if (comp.usesNav) modules.add("nav");
             modules.addAll(j2j.usedModules());
+            serverCalls.addAll(j2j.serverCalls());
 
             String def = "{ " + String.join(", ", defParts) + " }", shared = j2j.sharedCode();
             if (!shared.isEmpty()) def = "(() => { " + shared + "return " + def + "; })()";
@@ -246,7 +264,10 @@ public final class JsEmitter {
         }
     }
 
-    private static JsResult emitResult(Map<String, String> compJs, Map<String, CompMeta> compMeta) {
-        return new JsResult(compJs, compMeta);
+    private static final java.util.regex.Pattern LIVE_RPC = java.util.regex.Pattern.compile(
+        "\\A([a-z_][A-Za-z0-9_]*)\\s*\\((.*)\\)\\z", java.util.regex.Pattern.DOTALL);
+
+    private JsResult emitResult(Map<String, String> compJs, Map<String, CompMeta> compMeta) {
+        return new JsResult(compJs, compMeta, Collections.unmodifiableSet(new TreeSet<>(serverCalls)));
     }
 }

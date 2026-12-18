@@ -158,6 +158,78 @@ public final class LynApp {
         return this;
     }
 
+    private final Map<String, Middleware> namedMiddleware = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Class<?>, Middleware> classMiddleware = Collections.synchronizedMap(new WeakHashMap<Class<?>, Middleware>());
+
+    /**
+     * Names a middleware for {@code @Middleware("name")} on pages, layouts, endpoints and server functions. Unlike
+     * {@link #use}, it runs only on those routes, after their @Auth and @Permission checks.
+     */
+    public LynApp middleware(String name, Middleware mw) {
+        if (name == null || name.trim().isEmpty() || mw == null) throw new IllegalArgumentException("middleware(name, mw) needs both");
+        namedMiddleware.put(name.trim(), mw);
+        return this;
+    }
+
+    /** A @Middleware entry: a registered name, or "AuditLog.class" (a class from src/ implementing Middleware). */
+    private Middleware resolveMiddleware(String name) {
+        Middleware mw = namedMiddleware.get(name);
+        if (mw != null) return mw;
+        if (name.endsWith(".class")) {
+            String cn = name.substring(0, name.length() - ".class".length());
+            Class<?> cls = project.projectClass(cn);
+            if (cls == null && cn.indexOf('.') < 0) cls = project.projectClass("dev.lyn.compiled." + cn);
+            if (cls != null && Middleware.class.isAssignableFrom(cls)) {
+                synchronized (classMiddleware) {
+                    mw = classMiddleware.get(cls);
+                    if (mw == null) {
+                        try {
+                            mw = (Middleware) cls.getDeclaredConstructor().newInstance();
+                        } catch (ReflectiveOperationException e) {
+                            throw new IllegalStateException("@Middleware(" + name + "): " + cls.getName() + " needs a public no-argument constructor", e);
+                        }
+                        classMiddleware.put(cls, mw);
+                    }
+                }
+                return mw;
+            }
+            throw new IllegalStateException("@Middleware(" + name + "): no class " + cn + " in src/ that implements LynApp.Middleware");
+        }
+        // Fail closed: a route that names a middleware nobody registered must not run without it
+        throw new IllegalStateException("@Middleware(\"" + name + "\"): no middleware has this name; register it in AppSetup with app.middleware(\"" + name + "\", (req, next) -> ...)");
+    }
+
+    /** Runs {@code inner} inside the named middleware, the first name outermost. */
+    private LynResponse withRouteMiddleware(List<String> names, LynRequest req, Function<LynRequest, LynResponse> inner) {
+        if (names == null || names.isEmpty()) return inner.apply(req);
+        Function<LynRequest, LynResponse> chain = inner;
+        for (int i = names.size() - 1; i >= 0; i--) {
+            final Middleware mw = resolveMiddleware(names.get(i));
+            final Function<LynRequest, LynResponse> nextFn = chain;
+            chain = r -> mw.apply(r, nextFn);
+        }
+        return chain.apply(req);
+    }
+
+    /** A route middleware that answered an RPC itself instead of calling next. */
+    private static final class MiddlewareAnswer extends RuntimeException {
+        final LynResponse response;
+        MiddlewareAnswer(LynResponse response) { super("Refused by middleware", null, false, false); this.response = response; }
+    }
+
+    private Object invokeWithMiddleware(ServerRegistry.Entry entry, LynRequest req, Object activeUser, java.util.function.Supplier<Object> call) {
+        if (entry.middleware().isEmpty() || req.forwarded) return call.get();
+        // The function's own guards come first, as on pages and endpoints (they are checked again, without cost, inside)
+        project.serverRegistry().checkAuth(entry.auth(), activeUser);
+        project.serverRegistry().checkAdminAbility(entry.admin(), activeUser);
+        project.serverRegistry().checkPermissions(entry.permissions(), activeUser);
+        final Object[] box = new Object[1];
+        final LynResponse done = LynResponse.text("", 200);
+        LynResponse res = withRouteMiddleware(entry.middleware(), req, r -> { box[0] = call.get(); return done; });
+        if (res != done) throw new MiddlewareAnswer(res);
+        return box[0];
+    }
+
     public static Middleware sessionMiddleware(String cookieName) {
         String cn = cookieName == null ? "lyn_session" : cookieName;
         Pattern pat = Pattern.compile("(?:^|;\\s*)" + Pattern.quote(cn) + "=([^;]+)");
@@ -169,6 +241,12 @@ public final class LynApp {
                     Map<String, Object> data = LynAuth.decodeSession(m.group(1));
                     if (data != null) req.user = data;
                 }
+            }
+            String authz = req.header("authorization");
+            if (req.user == null && authz != null && authz.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                // API clients: a token from LynAuth.issueApiToken (no cookie, so no CSRF to fear)
+                Map<String, Object> data = LynAuth.verifyToken(LynAuth.PURPOSE_API, authz.substring(7).trim());
+                if (data != null) req.user = data;
             }
             return next.apply(req);
         };
@@ -515,6 +593,10 @@ public final class LynApp {
             return adminPanel.handle(req);
         }
 
+        if (path.startsWith("/_lyn/storage/") && isSafeMethod(method)) {
+            return serveSignedFile(req);
+        }
+
         if ((path.equals("/_lyn/studio") || path.startsWith("/_lyn/studio/")) && studioAllowed(req)) {
             if (!isSafeMethod(method)) {
                 if (isCrossSite(req) || !"1".equals(req.header("x-lyn-studio"))) {
@@ -569,26 +651,31 @@ public final class LynApp {
                 Object activeUser = effectiveUser(req);
                 LynResponse denied = checkPageAuth(pm.route(), req, activeUser);
                 if (denied != null) return denied;
-                RenderResult out = project.renderPage(pm.route(), pm.params(), path, req.query(), activeUser);
-                if (out.redirectUrl() != null) {
-                    String loc = out.redirectUrl();
-                    if (!out.redirectExternal() && !isAllowedRedirect(loc, req)) {
-                        System.err.println("[lyn] refused an off-site Page.redirect to " + LogText.line(loc)
-                            + " (use Page.redirectExternal or redirect_hosts); sending / instead");
-                        loc = "/";
+                return withRouteMiddleware(pageMiddleware(pm.route()), req, r -> {
+                    RenderResult out = project.renderPage(pm.route(), pm.params(), path, r.query(), activeUser);
+                    if (out.redirectUrl() != null) {
+                        String loc = out.redirectUrl();
+                        if (!out.redirectExternal() && !isAllowedRedirect(loc, r)) {
+                            System.err.println("[lyn] refused an off-site Page.redirect to " + LogText.line(loc)
+                                + " (use Page.redirectExternal or redirect_hosts); sending / instead");
+                            loc = "/";
+                        }
+                        return LynResponse.redirect(loc, out.redirectStatus());
                     }
-                    return LynResponse.redirect(loc, out.redirectStatus());
-                }
-                return LynResponse.html(out.html(), out.status(), out.headers());
+                    return LynResponse.html(out.html(), out.status(), out.headers());
+                });
             }
         }
 
         if (project.notFoundRoute() != null) {
             Object activeUser = effectiveUser(req);
-            LynResponse denied = checkPageAuth(project.notFoundRoute(), req, activeUser);
+            PageRoute nf = project.notFoundRoute();
+            LynResponse denied = checkPageAuth(nf, req, activeUser);
             if (denied != null) return denied;
-            RenderResult out = project.renderPage(project.notFoundRoute(), Java8.mapOf("path", path), path, req.query(), activeUser);
-            return LynResponse.html(out.html(), 404, out.headers());
+            return withRouteMiddleware(pageMiddleware(nf), req, r -> {
+                RenderResult out = project.renderPage(nf, Java8.mapOf("path", path), path, r.query(), activeUser);
+                return LynResponse.html(out.html(), 404, out.headers());
+            });
         }
         return LynResponse.html("<h1>404 Not Found</h1><p>No route matches <code>" + LynProject.escHtml(path) + "</code></p>", 404, Collections.<String, String>emptyMap());
     }
@@ -612,6 +699,18 @@ public final class LynApp {
             if (denied != null) return denied;
         }
         return checkComponentAuth(route.comp(), req, activeUser);
+    }
+
+    /** @Middleware on the layouts around a page (outermost first), then on the page. */
+    private List<String> pageMiddleware(PageRoute route) {
+        List<String> names = new ArrayList<>();
+        for (String layout : route.layouts()) {
+            CompEntry ce = project.components().get(layout);
+            if (ce != null) names.addAll(ce.middleware());
+        }
+        CompEntry ce = project.components().get(route.comp());
+        if (ce != null) names.addAll(ce.middleware());
+        return names;
     }
 
     private LynResponse checkComponentAuth(String comp, LynRequest req, Object activeUser) {
@@ -692,8 +791,10 @@ public final class LynApp {
         } else {
             // Legacy body-only signature (other Lyn ports): checked, though it can't be protected against replay
             ok = dev.lyn.service.LynService.verifySignature(req.rawBody(), req.header("x-lyn-service-sig"), secret);
+            if (ok) req.serviceVerified = Boolean.TRUE; // a mesh call: it may reach functions browsers don't call
         }
-        if (!ok) return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid or replayed service signature"), 401);
+        if (!ok) return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid or replayed service signature"), 401,
+            Java8.mapOf(dev.lyn.service.LynService.REFUSED_HEADER, "1"));
         return null;
     }
 
@@ -713,6 +814,17 @@ public final class LynApp {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid JSON body"), 400);
         }
 
+        // A service node acts for the user the gateway signed in: the body is covered by the V3 signature it checked
+        if (config.serviceOnly && Boolean.TRUE.equals(req.serviceVerified) && Boolean.TRUE.equals(payload.get("forwarded"))) {
+            req.forwarded = true;
+            final Object user = payload.get("user") instanceof Map<?, ?> ? payload.get("user") : null;
+            return dev.lyn.auth.LynAuth.withUser(user, () -> handleRpc(req, payload, user));
+        }
+        return handleRpc(req, payload, activeUser);
+    }
+
+    @SuppressWarnings("unchecked")
+    private LynResponse handleRpc(LynRequest req, Map<String, Object> payload, Object activeUser) {
         ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), activeUser);
 
         if (payload.get("batch") instanceof List<?>) {
@@ -732,6 +844,8 @@ public final class LynApp {
                     ok.put("ok", true);
                     ok.put("result", res);
                     results.add(ok);
+                } catch (MiddlewareAnswer answered) {
+                    results.add(Java8.linkedMap("ok", false, "error", "Refused by middleware", "status", answered.response.status));
                 } catch (Throwable err) {
                     Map<String, Object> fail = Java8.linkedMap("ok", false, "error", publicErrorMessage(err));
                     if (!(err instanceof HttpError) && !(err instanceof ValidationError)) fail.put("ref", logUnexpected(err, req));
@@ -749,7 +863,12 @@ public final class LynApp {
 
         String fn = String.valueOf(payload.get("fn"));
         Object rawArgs = payload.get("args");
-        Object result = ComponentContext.withContext(ctx, () -> invokeRpcPayload(fn, rawArgs, activeUser, req));
+        Object result;
+        try {
+            result = ComponentContext.withContext(ctx, () -> invokeRpcPayload(fn, rawArgs, activeUser, req));
+        } catch (MiddlewareAnswer answered) {
+            return answered.response;
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", true);
         out.put("result", result);
@@ -758,16 +877,34 @@ public final class LynApp {
 
     @SuppressWarnings("unchecked")
     private Object invokeRpcPayload(String fn, Object rawArgs, Object activeUser, LynRequest req) {
+        ServerRegistry.Entry entry = project.serverRegistry().get(fn);
+        // Only what browser code calls is an RPC; any other public function answers signed mesh calls only
+        if (entry == null || (!entry.browser() && !Boolean.TRUE.equals(req.serviceVerified))) {
+            throw new HttpError("Unknown server function: " + fn, 404);
+        }
+        // A forwarded call ends here: two nodes that name each other for a service would pass it back and forth
+        if (!req.forwarded && dev.lyn.service.LynService.isRemote(entry.service())) {
+            if (rawArgs != null && !(rawArgs instanceof List<?>) && !(rawArgs instanceof Map<?, ?>)) throw badArgs();
+            // Guards, rate limit and middleware run here, where the visitor is known; the node checks the guards again
+            return invokeWithMiddleware(entry, req, activeUser, () -> {
+                project.serverRegistry().checkGuards(entry, activeUser, req.clientIp(), req);
+                return dev.lyn.service.LynService.forward(entry.service(), fn, rawArgs, activeUser);
+            });
+        }
         if (rawArgs instanceof Map<?, ?>) {
-            ServerRegistry.Entry entry = project.serverRegistry().get(fn);
-            if (entry == null) throw new HttpError("Unknown server function: " + fn, 404);
-            return project.serverRegistry().invokeNamed(entry, (Map<String, Object>) rawArgs, activeUser, req.clientIp(), req);
+            return invokeWithMiddleware(entry, req, activeUser,
+                () -> project.serverRegistry().invokeNamed(entry, (Map<String, Object>) rawArgs, activeUser, req.clientIp(), req));
         }
         if (rawArgs != null && !(rawArgs instanceof List<?>)) {
-            throw new HttpError("Invalid RPC call: \"args\" must be a list of arguments or an object of named arguments", 400);
+            throw badArgs();
         }
         List<Object> positional = rawArgs instanceof List<?> ? (List<Object>) rawArgs : Collections.<Object>emptyList();
-        return project.serverRegistry().invoke(fn, positional, activeUser, req.clientIp(), req);
+        return invokeWithMiddleware(entry, req, activeUser,
+            () -> project.serverRegistry().invoke(fn, positional, activeUser, req.clientIp(), req));
+    }
+
+    private static HttpError badArgs() {
+        return new HttpError("Invalid RPC call: \"args\" must be a list of arguments or an object of named arguments", 400);
     }
 
     private LynResponse handleLive(LynRequest req, Object activeUser) {
@@ -832,6 +969,10 @@ public final class LynApp {
         // A JSON body that doesn't parse is a 400 before the endpoint runs, whether it binds parameters or reads
         // req.json() itself; it must never look like an empty body
         if (req.isJson()) req.json();
+        return withRouteMiddleware(ep.middleware(), req, r -> runEndpoint(ep, params, r, activeUser));
+    }
+
+    private LynResponse runEndpoint(EndpointRoute ep, Map<String, String> params, LynRequest req, Object activeUser) {
         ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), activeUser);
         Object res = ComponentContext.withContext(ctx, () -> {
             Class<?>[] pTypes = ep.method().getParameterTypes();
@@ -871,6 +1012,31 @@ public final class LynApp {
 
         if (res instanceof LynResponse) return (LynResponse) res;
         return LynResponse.json(res);
+    }
+
+    /** A file behind a LynStorage.signedUrl link: 403 when the signature is wrong or expired, 404 when gone. */
+    private LynResponse serveSignedFile(LynRequest req) {
+        String diskName = req.path.substring("/_lyn/storage/".length());
+        String[] target = { diskName, req.query("key") };
+        if (!dev.lyn.storage.LynStorage.verifySignedUrl(diskName, target[1], req.query("expires"), req.query("signature"))) {
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", "Invalid or expired link"), 403);
+        }
+        byte[] bytes;
+        try {
+            bytes = dev.lyn.storage.LynStorage.disk(target[0]).get(target[1]);
+        } catch (RuntimeException e) {
+            bytes = null;
+        }
+        if (bytes == null) return LynResponse.json(Java8.linkedMap("ok", false, "error", "Not found"), 404);
+        String fn = target[1].substring(target[1].lastIndexOf('/') + 1);
+        int dot = fn.lastIndexOf('.');
+        String ext = dot > 0 ? fn.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+        String safeName = fn.replaceAll("[^A-Za-z0-9._-]", "_");
+        LynResponse res = new LynResponse(200, Java8.mapOf("Content-Type", MIME.getOrDefault(ext, "application/octet-stream"),
+            "Content-Disposition", "attachment; filename=\"" + safeName + "\"", "Cache-Control", "private, no-store"), bytes);
+        res.headers.put("Content-Security-Policy", "default-src 'none'; sandbox");
+        res.headers.put("X-Content-Type-Options", "nosniff");
+        return res;
     }
 
     private LynResponse serveStatic(String path) {
