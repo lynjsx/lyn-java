@@ -105,9 +105,15 @@ public LynResponse github(LynRequest req) { return GITHUB.redirect(req); }
 @Route("/auth/github/callback")
 public LynResponse githubBack(LynRequest req) {
     Map<String, Object> p = GITHUB.callback(req);               // provider, id, email, name, avatar, raw
-    return LynAuth.startSession(LynResponse.redirect("/", 303), p, req);
+    LynDb.table("users").upsert(mapOf("github_id", p.get("id"), "name", p.get("name")), "github_id");
+    Map<String, Object> user = LynDb.table("users").where("github_id", p.get("id")).select("id", "name", "role").first();
+    return LynAuth.startSession(LynResponse.redirect("/", 303), user, req);
 }
 ```
+
+Sign in your own user, as above, not the profile: its `id` is an account number at the provider.
+
+`p.get("email")` is only an address that the provider confirmed. Any other is in `p.get("unverifiedEmail")`, always so for Microsoft: show it, but don't look up an account with it.
 
 `redirect` keeps the state and PKCE verifier in a signed 10-minute cookie; `callback` refuses a mismatched or expired state (400) before exchanging the code.
 
