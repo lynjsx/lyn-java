@@ -481,7 +481,7 @@ public final class JavaEmitter {
                 String def = args.size() > 1 ? args.get(1) : "null";
                 String type = var ? inferJava8Type(def) : declType;
                 types.put(vn, type);
-                added(s.from, type + " " + vn + " = _contextGet(" + args.get(0) + ", " + def + ");");
+                added(s.from, type + " " + vn + " = _contextGet(" + args.get(0) + ", " + def + ", " + LynJson.quote(comp.name) + ");");
                 return true;
             }
             if (Analyzer.isWholeCall(rhs, "live")) {

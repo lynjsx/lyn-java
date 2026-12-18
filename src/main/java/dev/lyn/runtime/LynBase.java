@@ -228,9 +228,16 @@ public abstract class LynBase {
 
     @SuppressWarnings("unchecked")
     protected static <T> T _contextGet(String key, T defVal) {
+        return _contextGet(key, defVal, null);
+    }
+
+    /** context(key, def) in component comp: starts from LynContext's value for key, if AppSetup gave one. */
+    protected static <T> T _contextGet(String key, T defVal, String comp) {
+        boolean server = LynContext.has(key);
+        if (server) LynContext.checkBind(key, comp);
         ComponentContext ctx = ComponentContext.current();
-        if (ctx == null) return defVal;
-        if (!ctx.contextStore().has(key)) ctx.contextStore().set(key, defVal);
+        if (ctx == null) return server ? (T) LynContext.get(key, defVal) : defVal;
+        if (!ctx.contextStore().has(key)) ctx.contextStore().set(key, server ? LynContext.get(key, defVal) : defVal);
         return (T) ctx.contextStore().get(key, defVal);
     }
 

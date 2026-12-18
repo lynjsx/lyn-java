@@ -45,6 +45,7 @@ public final class AlignTest {
         runIsolated(AlignTest::scheduleLocksAndCommands);
         runIsolated(AlignTest::signInTokensAndOAuth);
         runIsolated(AlignTest::storageLinksAndDiskOperations);
+        runIsolated(AlignTest::serverContextAndPolicies);
         return assertions;
     }
 
@@ -67,6 +68,7 @@ public final class AlignTest {
         LynEnv.clear();
         LynService.reset();
         dev.lyn.storage.LynStorage.reset();
+        dev.lyn.runtime.LynContext.reset();
         LynQueue.reset();
         LynSchedule.reset();
         LiveHub.resetGlobal();
@@ -677,6 +679,43 @@ public final class AlignTest {
         disk.delete("reports/q 4.html");
         t.get(url).assertStatus(404);
         assertions++;
+    }
+
+    private static void serverContextAndPolicies() throws Exception {
+        Path dir = project(
+            "src/AppSetup.java", String.join("\n",
+                "package dev.lyn.compiled;",
+                "import dev.lyn.http.LynApp;",
+                "import dev.lyn.cache.LynCache;",
+                "import dev.lyn.runtime.LynContext;",
+                "public final class AppSetup {",
+                "    public static void configure(LynApp app) {",
+                "        LynContext.set(\"locale\", \"fr\");",
+                "        LynContext.define(\"plan\", () -> { LynCache.increment(\"plan-calls\", 1, null); return \"pro\"; });",
+                "        LynContext.set(\"apiKey\", \"sk-SECRET\").serverOnly();",
+                "        LynContext.set(\"metrics\", 42).allow(\"Admin*\");",
+                "    }",
+                "}"),
+            "ui/pages/index.lynj", "public LynNode Home() {\n"
+                + "    String loc = context(\"locale\", \"en\");\n"
+                + "    String plan = String.valueOf(LynContext.get(\"plan\", \"free\")) + String.valueOf(LynContext.get(\"plan\", \"free\"));\n"
+                + "    String key = String.valueOf(LynContext.get(\"apiKey\", \"\")).substring(0, 3);\n"
+                + "    return (<div><p id=\"l\">{loc}</p><p id=\"p\">{plan}</p><p id=\"k\">{key}</p><button onClick={() -> { loc = \"de\"; }}>de</button></div>);\n"
+                + "}",
+            "ui/pages/leak.lynj", "public LynNode Leak() { String k = context(\"apiKey\", \"\"); return (<p>{k}</p>); }",
+            "ui/pages/admin.lynj", "public LynNode AdminStats() { int m = context(\"metrics\", 0); return (<p id=\"m\">{m}</p>); }",
+            "ui/pages/other.lynj", "public LynNode Other() { int m = context(\"metrics\", 0); return (<p>{m}</p>); }");
+        LynApp app = LynApp.fromDir(dir);
+        LynAppTester t = new LynAppTester(app);
+        String home = t.get("/").assertOk().body();
+        ok(home.contains("<p id=\"l\">") && home.contains("fr") && home.contains("propro") && home.contains("sk-"), "Context from AppSetup: " + home);
+        t.get("/").assertOk();
+        eq(2L, ((Number) dev.lyn.cache.LynCache.get("plan-calls")).longValue(), "A defined value is computed once per request");
+        LynAppTester.Result leak = t.get("/leak");
+        ok(leak.status() == 403 && !leak.body().contains("SECRET"), "A server-only key can't be bound to the browser: " + leak.status());
+        ok(t.get("/admin").assertOk().body().contains("42"), "An allowed component binds it");
+        ok(t.get("/other").status() == 403, "Another component can't");
+        eq("fr", dev.lyn.runtime.LynContext.get("locale", "en"), "Server code reads it directly");
     }
 
     private static void serveRunsAQueueWorker() throws Exception {
