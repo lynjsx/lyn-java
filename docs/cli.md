@@ -1,6 +1,6 @@
 # CLI Reference (`lynj`)
 
-Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or `java -cp lyn-java-0.4.1.jar dev.lyn.cli.LynCli`).
+Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or `java -cp lyn-java-0.4.2.jar dev.lyn.cli.LynCli`).
 
 ## Commands
 

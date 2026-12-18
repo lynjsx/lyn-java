@@ -111,6 +111,8 @@
   "javaTrim": [],
   "parseDouble": [
    "toStr",
+   "javaTrim",
+   "parseDouble",
    "javaError"
   ],
   "toNum": [
