@@ -176,9 +176,16 @@ public final class LynService {
         return res.status < 200 || res.status >= 300 || Boolean.FALSE.equals(parsed.get("ok"));
     }
 
+    private static final java.security.SecureRandom NONCES = new java.security.SecureRandom();
+
     private static Java8.HttpResult send(String serviceName, Map<String, Object> payload) {
         Target t = REGISTRY.get(serviceName);
         if (t == null) throw new IllegalArgumentException("Unknown Lyn service '" + serviceName + "'");
+        // Each signature is accepted once, and the time in it is in seconds: without this, the same call made twice within
+        // a second would be refused as a replay
+        byte[] nonce = new byte[16];
+        NONCES.nextBytes(nonce);
+        payload.put("nonce", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(nonce));
         String body = LynJson.stringify(payload);
 
         Map<String, String> hdrs = new LinkedHashMap<>();

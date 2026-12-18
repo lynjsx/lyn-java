@@ -1096,6 +1096,10 @@ public final class AlignTest {
             new LynAppTester(gateway).actingAs(Java8.mapOf("name", "Ann", "role", "admin")).rpc("whoami").assertOk().assertJsonPath("result", "Ann");
             new LynAppTester(gateway).actingAs(Java8.mapOf("name", "Ann", "role", "admin")).rpc("refund", 7).assertOk().assertJsonPath("result", "refunded 7");
             eq("SECRET-audit", LynService.call("billing", "audit", null), "LynService.call reaches one browser code doesn't call");
+            for (int i = 0; i < 4; i++) { // the same call again within a second is a new call, not a replay of the first
+                eq("SECRET-audit", LynService.call("billing", "audit", null), "Identical call " + (i + 2));
+                new LynAppTester(gateway).actingAs(Java8.mapOf("name", "Ann", "role", "admin")).rpc("whoami").assertOk();
+            }
 
             // The node trusts a user only inside a signed body
             String claim = "{\"fn\":\"whoami\",\"args\":[],\"forwarded\":true,\"user\":{\"name\":\"Mallory\"}}";
