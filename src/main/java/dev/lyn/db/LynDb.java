@@ -133,7 +133,7 @@ public final class LynDb {
         }
 
         /** sqlite3 echoes the failing input on later lines; keep the first line only, with quoted literals masked. */
-        private static String redactStderr(String stderr) {
+        static String redactStderr(String stderr) {
             String first = stderr.split("\\r?\\n", 2)[0].trim();
             first = first.replaceAll("'(?:[^']|'')*'", "'…'");
             return first.length() > 300 ? first.substring(0, 300) + "…" : first;
@@ -188,41 +188,76 @@ public final class LynDb {
             return sb.toString();
         }
 
-        private String interpolate(String sql, List<Object> params) {
-            if (params == null || params.isEmpty()) return sql;
-            StringBuilder out = new StringBuilder();
-            int idx = 0;
-            for (int i = 0; i < sql.length(); i++) {
-                char c = sql.charAt(i);
-                if (c == '?') {
-                    if (idx >= params.size()) throw new IllegalArgumentException("Not enough bind params for SQL: " + sql);
-                    out.append(quoteVal(params.get(idx++)));
-                } else {
-                    out.append(c);
-                }
+        /**
+         * A bound value as the literal the sqlite3 CLI stores in its parameter table: text always goes as hex
+         * (CAST(X'..' AS TEXT)), so no quote, backslash or control character in a value is ever read as SQL.
+         */
+        static String bindLiteral(Object val) {
+            if (val == null) return "NULL";
+            if (val instanceof Boolean) return ((Boolean) val).booleanValue() ? "1" : "0";
+            if (val instanceof Integer || val instanceof Long || val instanceof Short || val instanceof Byte
+                || val instanceof java.util.concurrent.atomic.AtomicInteger || val instanceof java.util.concurrent.atomic.AtomicLong) {
+                return Long.toString(((Number) val).longValue());
             }
-            return out.toString();
+            if (val instanceof java.math.BigInteger) return val.toString();
+            if (val instanceof Double || val instanceof Float) {
+                double d = ((Number) val).doubleValue();
+                return (Double.isNaN(d) || Double.isInfinite(d)) ? "NULL" : Double.toString(d);
+            }
+            if (val instanceof java.math.BigDecimal) return ((java.math.BigDecimal) val).toPlainString();
+            if (val instanceof byte[]) return "X'" + hex((byte[]) val) + "'";
+            String str = String.valueOf(val);
+            if (str.indexOf('\0') >= 0) {
+                throw new IllegalArgumentException("Text with a NUL character (\\0) can't pass through the sqlite3 CLI driver "
+                    + "(it would be cut at the NUL): bind it as byte[], or use a JDBC connection (LynDb.connectJdbc)");
+            }
+            return "CAST(X'" + hex(str.getBytes(StandardCharsets.UTF_8)) + "' AS TEXT)";
+        }
+
+        /**
+         * The CLI's own parameter binding: values go into temp.sqlite_parameters and SQLite binds them to the
+         * statement's ? placeholders itself (?1, ?2... per statement), so a ? inside a string literal or comment of
+         * the SQL stays text, and no value is ever spliced into the SQL.
+         */
+        static String bindScript(List<Object> params, boolean clear) {
+            if (params == null || params.isEmpty()) return clear ? ".parameter clear\n" : "";
+            // .parameter clear drops the table (the previous statement's values); init creates it again
+            StringBuilder sb = new StringBuilder(clear ? ".parameter clear\n.parameter init\n" : ".parameter init\n");
+            sb.append("INSERT INTO temp.sqlite_parameters(key, value) VALUES ");
+            for (int i = 0; i < params.size(); i++) {
+                if (i > 0) sb.append(", ");
+                sb.append("('?").append(i + 1).append("', ").append(bindLiteral(params.get(i))).append(')');
+            }
+            return sb.append(";\n").toString();
         }
 
         private synchronized void ensureWal() {
             if (wal && !walApplied && !":memory:".equals(path)) {
                 walApplied = true;
-                runSqliteCli("PRAGMA journal_mode = WAL;", "PRAGMA journal_mode = WAL;", false);
+                runSqliteCli("PRAGMA journal_mode = WAL;", null, "PRAGMA journal_mode = WAL;", false);
             }
         }
 
-        /** @param sql the SQL to run; @param template the parameterized SQL, the only text that may appear in errors. */
-        private String runSqliteCli(String sql, String template, boolean asJson) {
+        private List<String> cliCommand(boolean bail, boolean asJson) {
+            List<String> cmd = new ArrayList<>();
+            cmd.add("sqlite3");
+            if (bail) cmd.add("-bail");
+            if (sqliteSafeSupported()) cmd.add("-safe");
+            if (asJson) cmd.add("-json");
+            cmd.add(path.startsWith("-") ? "./" + path : path);
+            return cmd;
+        }
+
+        /** Waits this long for another process's write lock (a transaction() open elsewhere) before "database is locked". */
+        private static final int BUSY_TIMEOUT_MS = 5000;
+
+        /** @param sql the SQL to run; @param params its bound values; @param template the only SQL text errors may show. */
+        private String runSqliteCli(String sql, List<Object> params, String template, boolean asJson) {
+            String script = ".timeout " + BUSY_TIMEOUT_MS + "\n" + bindScript(params, false) + sql;
             try {
-                List<String> cmd = new ArrayList<>();
-                cmd.add("sqlite3");
-                cmd.add("-bail");
-                if (sqliteSafeSupported()) cmd.add("-safe");
-                if (asJson) cmd.add("-json");
-                cmd.add(path.startsWith("-") ? "./" + path : path);
-                Process p = new ProcessBuilder(cmd).start();
+                Process p = new ProcessBuilder(cliCommand(true, asJson)).start();
                 try (OutputStream os = p.getOutputStream()) {
-                    os.write((sql + "\n").getBytes(StandardCharsets.UTF_8));
+                    os.write((script + "\n").getBytes(StandardCharsets.UTF_8));
                 }
                 String stdout = new String(Java8.readAllBytes(p.getInputStream()), StandardCharsets.UTF_8);
                 String stderr = new String(Java8.readAllBytes(p.getErrorStream()), StandardCharsets.UTF_8);
@@ -249,8 +284,13 @@ public final class LynDb {
                     jdbcLock.unlock();
                 }
             }
+            CliSession session = cliSessionFor();
+            if (session != null) {
+                session.run(bindScript(params, true) + sql, sql);
+                return true;
+            }
             ensureWal();
-            runSqliteCli(interpolate(sql, params), sql, false);
+            waitForOtherTransaction(() -> runSqliteCli(sql, params, sql, false));
             return true;
         }
 
@@ -279,8 +319,14 @@ public final class LynDb {
                     jdbcLock.unlock();
                 }
             }
-            ensureWal();
-            String raw = runSqliteCli(interpolate(sql, params), sql, true).trim();
+            CliSession session = cliSessionFor();
+            String raw;
+            if (session != null) {
+                raw = session.run(bindScript(params, true) + sql, sql).trim();
+            } else {
+                ensureWal();
+                raw = waitForOtherTransaction(() -> runSqliteCli(sql, params, sql, true)).trim();
+            }
             if (raw.isEmpty()) return new ArrayList<>();
             List<Object> arr = LynJson.parseArray(raw);
             List<Map<String, Object>> out = new ArrayList<>();
@@ -411,14 +457,11 @@ public final class LynDb {
          * (the exception is rethrown). A nested call, or a call inside a transaction begun on the JDBC connection
          * itself, uses a SAVEPOINT. Calls on one connection are serialized, since all threads share it.
          *
-         * <p>Needs a JDBC connection: the sqlite3 CLI driver runs every statement in its own process, so no
-         * transaction can span two statements there.
+         * <p>On the sqlite3 CLI driver, the transaction runs in one sqlite3 process kept open from BEGIN IMMEDIATE to
+         * COMMIT; the thread that opened it sends its statements there, and other threads wait for it to end.
          */
         public <T> T transaction(Supplier<T> work) {
-            if (jdbc == null) {
-                throw new UnsupportedOperationException("LynDb transactions need a JDBC connection (LynDb.connectJdbc): "
-                    + "the sqlite3 CLI driver runs each statement in its own process");
-            }
+            if (jdbc == null) return cliTransaction(work);
             List<Runnable> committed;
             T result;
             lockJdbc();
@@ -469,10 +512,83 @@ public final class LynDb {
             transaction(() -> { work.run(); return null; });
         }
 
+        // ---- Transactions on the sqlite3 CLI driver: one long-lived sqlite3 process per transaction ----
+
+        /** The open transaction's sqlite3 process (null: none); used only by the thread holding jdbcLock. */
+        private volatile CliSession cliSession;
+
+        private CliSession cliSessionFor() {
+            CliSession s = cliSession;
+            return s != null && jdbcLock.isHeldByCurrentThread() ? s : null;
+        }
+
+        /** A statement from another thread while a transaction is open waits for it, as on a JDBC connection. */
+        private <R> R waitForOtherTransaction(Supplier<R> run) {
+            if (cliSession == null) return run.get();
+            lockJdbc();
+            try {
+                return run.get();
+            } finally {
+                jdbcLock.unlock();
+            }
+        }
+
+        private <T> T cliTransaction(Supplier<T> work) {
+            List<Runnable> committed;
+            T result;
+            lockJdbc();
+            try {
+                boolean outermost = txDepth == 0;
+                String savepoint = outermost ? null : "lyn_sp_" + (txDepth + 1);
+                if (outermost) {
+                    ensureWal();
+                    cliSession = new CliSession(cliCommand(false, true), BUSY_TIMEOUT_MS);
+                    try {
+                        cliSession.run("BEGIN IMMEDIATE;", "BEGIN IMMEDIATE;");
+                    } catch (RuntimeException e) {
+                        cliSession.close();
+                        cliSession = null;
+                        throw e;
+                    }
+                } else {
+                    cliSession.run("SAVEPOINT " + savepoint + ";", "SAVEPOINT");
+                }
+                txDepth++;
+                afterCommitLevels.add(new ArrayList<Runnable>());
+                try {
+                    result = work.get();
+                    if (outermost) cliSession.run("COMMIT;", "COMMIT;");
+                    else cliSession.run("RELEASE SAVEPOINT " + savepoint + ";", "RELEASE SAVEPOINT");
+                } catch (RuntimeException | Error e) {
+                    try {
+                        if (outermost) cliSession.run("ROLLBACK;", "ROLLBACK;");
+                        else cliSession.run("ROLLBACK TO SAVEPOINT " + savepoint + "; RELEASE SAVEPOINT " + savepoint + ";", "ROLLBACK TO SAVEPOINT");
+                    } catch (RuntimeException re) {
+                        e.addSuppressed(re); // closing the process rolls back what is still open
+                    }
+                    endLevel(outermost);
+                    throw e;
+                }
+                committed = endLevel(outermost);
+                if (txDepth > 0) {
+                    afterCommitLevels.get(afterCommitLevels.size() - 1).addAll(committed);
+                    return result;
+                }
+            } finally {
+                jdbcLock.unlock();
+            }
+            for (Runnable r : committed) afterCommit(r);
+            return result;
+        }
+
         private List<Runnable> endLevel(boolean outermost) {
             List<Runnable> level = afterCommitLevels.remove(afterCommitLevels.size() - 1);
             txDepth--;
-            if (outermost) {
+            if (outermost && jdbc == null) {
+                CliSession s = cliSession;
+                cliSession = null;
+                if (s != null) s.close();
+            } else if (outermost) {
                 try {
                     jdbc.setAutoCommit(true);
                 } catch (SQLException e) {
@@ -493,7 +609,7 @@ public final class LynDb {
         /**
          * Whether a transaction is open on this connection: one begun by {@link #transaction(Supplier)} (checked
          * first: Lyn's own depth doesn't depend on what the driver reports) or on the JDBC connection directly
-         * ({@code setAutoCommit(false)}). Always false on the sqlite3 CLI driver, where none can stay open.
+         * ({@code setAutoCommit(false)}). On the sqlite3 CLI driver, only transaction() opens one.
          */
         public boolean inTransaction() {
             if (txDepth > 0) return true;
@@ -549,6 +665,68 @@ public final class LynDb {
             } catch (RuntimeException e) {
                 // The data is committed: a failing listener mustn't look like a failed write
                 System.err.println("[lyn] afterCommit work failed: " + dev.lyn.util.LogText.line(String.valueOf(e)));
+            }
+        }
+    }
+
+    /**
+     * One sqlite3 process kept open for a transaction: statements are written to its stdin, and each ends with a
+     * marker query whose row tells where its output stops. Without -bail an error doesn't end the process, so the
+     * transaction can still roll back.
+     */
+    static final class CliSession implements Closeable {
+        private final Process process;
+        private final BufferedReader out;
+        private final Writer in;
+        private final String marker = "lyn_end_" + Long.toHexString(new java.security.SecureRandom().nextLong());
+        private int seq;
+
+        CliSession(List<String> cmd, int busyTimeoutMs) {
+            try {
+                process = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            } catch (IOException e) {
+                throw new RuntimeException("SQLite execution failed: " + e.getMessage(), e);
+            }
+            out = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+            in = new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8);
+            run(".timeout " + busyTimeoutMs, ".timeout");
+        }
+
+        /** Runs a script; returns its JSON output, or throws the first error it printed. */
+        synchronized String run(String script, String template) {
+            String end = marker + "_" + (++seq);
+            String endRow = "[{\"__lyn_end\":\"" + end + "\"}]";
+            try {
+                // The lone ';' ends a statement written without one, so the marker query is a statement of its own
+                in.write(script + "\n;\nSELECT '" + end + "' AS __lyn_end;\n");
+                in.flush();
+                StringBuilder rows = new StringBuilder();
+                String error = null;
+                String line;
+                while ((line = out.readLine()) != null) {
+                    if (line.equals(endRow)) {
+                        if (error != null) {
+                            throw new RuntimeException("SQLite error: " + Conn.redactStderr(error) + " (SQL: " + template + ")");
+                        }
+                        return rows.toString();
+                    }
+                    if (error == null && !line.startsWith("[") && !line.startsWith("{")) error = line;
+                    else if (error == null) rows.append(line).append('\n');
+                }
+                throw new RuntimeException("SQLite process ended in a transaction" + (error != null ? ": " + Conn.redactStderr(error) : ""));
+            } catch (IOException e) {
+                throw new RuntimeException("SQLite execution failed: " + e.getMessage(), e);
+            }
+        }
+
+        @Override
+        public void close() {
+            try { in.close(); } catch (IOException ignored) {}
+            try {
+                if (!process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)) process.destroyForcibly();
+            } catch (InterruptedException e) {
+                process.destroyForcibly();
+                Thread.currentThread().interrupt();
             }
         }
     }
