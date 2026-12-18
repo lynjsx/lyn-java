@@ -37,6 +37,7 @@ public final class AlignTest {
         assertions = 0;
         runIsolated(AlignTest::rpcServesOnlyWhatBrowserCodeCalls);
         runIsolated(AlignTest::oneNamePerServerFunctionAndComponent);
+        runIsolated(AlignTest::browserHelpersBringWhatTheyUse);
         runIsolated(AlignTest::sqliteCliBindsValues);
         runIsolated(AlignTest::sqliteCliTransactions);
         runIsolated(AlignTest::queueWorkLoadsTheApp);
@@ -136,6 +137,30 @@ public final class AlignTest {
         new LynAppTester(app).get("/api/a").assertOk().assertSee("a");
         new LynAppTester(app).get("/api/b").assertOk().assertSee("b");
         assertions += 2;
+    }
+
+    /**
+     * A page gets only the browser helpers its code uses, with what those use themselves. Each function is emitted alone
+     * here: one that calls a helper the page wasn't given would throw a ReferenceError (Double.parseDouble did).
+     */
+    private static void browserHelpersBringWhatTheyUse() throws Exception {
+        Map<String, Object> spec = LynJson.parseObject(new String(Files.readAllBytes(Paths.get("runtime/dist/java.json")), StandardCharsets.UTF_8));
+        Set<String> helpers = ((Map<?, ?>) spec.get("helpers")).keySet().stream().map(String::valueOf).collect(java.util.stream.Collectors.toCollection(TreeSet::new));
+        for (Object fn : ((Map<?, ?>) spec.get("functions")).keySet()) {
+            String code = dev.lyn.runtime.BrowserRuntime.emitJavaHelpers(Collections.singletonList(String.valueOf(fn)));
+            for (String helper : helpers) {
+                // In jv's object literal a method is written name(...){: that is no call
+                boolean called = java.util.regex.Pattern.compile("(?<![.\\w$,{]|function )" + helper + "\\(").matcher(code).find();
+                if (called) ok(code.contains("function " + helper + "("), "jv." + fn + " comes with the helper " + helper + "()");
+            }
+        }
+        Path script = Files.createTempFile("lynj-align-helpers-", ".js");
+        Java8.writeString(script, "globalThis.window = globalThis; globalThis.__pe = { php: {} };\n"
+            + dev.lyn.runtime.BrowserRuntime.emitJavaHelpers(Collections.singletonList("parseDouble"))
+            + "console.log(__pe.jv.parseDouble(' 12.50 ') + '|' + __pe.jv.parseDouble('1e3'));\n");
+        Process proc = new ProcessBuilder("node", script.toString()).redirectErrorStream(true).start();
+        String out = new String(Java8.readAllBytes(proc.getInputStream()), StandardCharsets.UTF_8).trim();
+        ok(proc.waitFor() == 0 && out.equals("12.5|1000"), "Double.parseDouble alone works in the browser: " + out);
     }
 
     private static void rpcServesOnlyWhatBrowserCodeCalls() throws Exception {

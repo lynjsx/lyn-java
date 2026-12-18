@@ -56,20 +56,22 @@ function parseJv(source) {
   return { params: params[1], helpers, functions };
 }
 
+// What each helper and function needs. A name can be both (parseDouble: jv.parseDouble calls the helper of that name),
+// and "needs" has one entry per name, so that entry lists what either of them uses.
 function needsOf(helpers, functions) {
   const needs = {};
-  const all = { ...helpers, ...functions };
-  for (const [name, code] of Object.entries(all)) {
-    const deps = new Set();
+  const add = (name, code, isFunction) => {
+    const deps = (needs[name] ??= new Set());
     for (const m of code.matchAll(/\bjv\.([A-Za-z_]\w*)/g)) {
       if (m[1] !== name && m[1] in functions) deps.add(m[1]);
     }
     for (const helper of Object.keys(helpers)) {
-      if (helper !== name && new RegExp('(?<![\\w$.])' + helper + '\\b').test(code)) deps.add(helper);
+      if ((isFunction || helper !== name) && new RegExp('(?<![\\w$.])' + helper + '\\b').test(isFunction ? code.replace(/^\s*\w+/, '') : code)) deps.add(helper);
     }
-    needs[name] = [...deps];
-  }
-  return needs;
+  };
+  for (const [name, code] of Object.entries(helpers)) add(name, code, false);
+  for (const [name, code] of Object.entries(functions)) add(name, code, true);
+  return Object.fromEntries(Object.entries(needs).map(([name, deps]) => [name, [...deps]]));
 }
 
 async function buildJv(source) {
