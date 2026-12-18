@@ -615,7 +615,10 @@ public final class LynProject {
             }
 
             checkComponentReferences(newCompiledFiles);
-            checkGuardsCanRun(newCompiledFiles);
+            // What browser code calls: only these are reachable on /_lyn/rpc (as in Lyn PHP)
+            Set<String> browserCalls = new HashSet<>();
+            for (CompiledFile cf : newCompiledFiles.values()) browserCalls.addAll(cf.serverCalls());
+            checkGuardsCanRun(newCompiledFiles, browserCalls);
             checkRouteFunctionsNotCalled(newCompiledFiles);
 
             Set<Path> helperJava = new TreeSet<>();
@@ -634,10 +637,6 @@ public final class LynProject {
 
             try {
                 nextLoader = new URLClassLoader(new URL[] { workDir.toUri().toURL() }, LynProject.class.getClassLoader());
-
-                // What browser code calls: only these are reachable on /_lyn/rpc (as in Lyn PHP)
-                Set<String> browserCalls = new HashSet<>();
-                for (CompiledFile cf : newCompiledFiles.values()) browserCalls.addAll(cf.serverCalls());
 
                 for (Map.Entry<Path, CompiledFile> e : newCompiledFiles.entrySet()) {
                     Path path = e.getKey();
@@ -905,12 +904,17 @@ public final class LynProject {
      * server code calls it directly), @RateLimit on a component that is no page or layout, and names used twice where
      * which of the two guards runs would depend on chance.
      */
-    private void checkGuardsCanRun(Map<Path, CompiledFile> compiled) {
+    private void checkGuardsCanRun(Map<Path, CompiledFile> compiled, Set<String> browserCalls) {
         List<CompileError> errors = new ArrayList<>();
         List<Path> files = new ArrayList<>(compiled.keySet());
         Collections.sort(files);
         Path pagesDir = config.uiDir.resolve("pages").normalize();
         Map<String, CompDef> comps = new HashMap<>();
+        Map<String, String> places = new HashMap<>(); // "<Name>" or "name()" -> file:line of the first one
+        Set<String> byName = new HashSet<>(browserCalls); // functions looked up by name: browsers, services, the Admin Console
+        for (CompiledFile cf : compiled.values()) for (FnDef fn : cf.analysis().functions()) {
+            if (fn.route == null && !fn.isPrivate && (fn.service != null || fn.admin != null || !guardsOf(fn.auth, fn.permissions, fn.rateLimit).isEmpty())) byName.add(fn.name);
+        }
         for (Path p : files) {
             CompiledFile cf = compiled.get(p);
             List<CompDef> cds = cf.analysis().components();
@@ -921,7 +925,10 @@ public final class LynProject {
                 CompDef other = comps.put(cd.name, cd);
                 if (other != null && !guardsOf(other.auth, other.permissions, other.rateLimit).equals(guardsOf(cd.auth, cd.permissions, cd.rateLimit))) {
                     errors.add(new CompileError("Two components are called " + cd.name + " and have different guards. Component names are shared by all files, so only one of them is used: rename one", cf.file(), cd.line, 1));
+                } else if (other != null) {
+                    errors.add(sameName("<" + cd.name + ">", "component", "", places, cf.file(), cd.line));
                 }
+                places.putIfAbsent("<" + cd.name + ">", displayPath(p) + ":" + cd.line);
                 boolean routed = cd.route != null || (p.startsWith(pagesDir) && i == cds.size() - 1 && (!anyRoute || p.endsWith("layout.lynj")));
                 if (!cd.middleware.isEmpty() && !routed) {
                     errors.add(new CompileError("@Middleware has no effect on " + cd.name + ", which is neither a page nor a layout: put it on the page", cf.file(), cd.line, 1));
@@ -942,10 +949,19 @@ public final class LynProject {
                 FnDef other = fns.put(fn.name + "/" + fn.params.size(), fn);
                 if (other != null && (other.isPrivate != fn.isPrivate || !guards.equals(guardsOf(other.auth, other.permissions, other.rateLimit)))) {
                     errors.add(new CompileError("Two functions are called " + fn.name + "() with " + fn.params.size() + " parameter(s) and have different guards: rename one", cf.file(), fn.line, 1));
+                } else if (fn.route == null && !fn.isPrivate && byName.contains(fn.name) && places.containsKey(fn.name + "()")) {
+                    errors.add(sameName(fn.name + "()", "server function", ", or make it private", places, cf.file(), fn.line));
                 }
+                // Endpoints are known by their URL, and a file's own code calls its own functions: those may share a name
+                if (fn.route == null && !fn.isPrivate) places.putIfAbsent(fn.name + "()", displayPath(p) + ":" + fn.line);
             }
         }
         if (!errors.isEmpty()) throw errors.size() == 1 ? errors.get(0) : new LynErrors.CompileErrors(errors);
+    }
+
+    /** Of two with one name, the one loaded last would replace the other, with its guards (a @Permission on one, none on the other). */
+    private static CompileError sameName(String what, String kind, String hint, Map<String, String> places, String file, int line) {
+        return new CompileError(what + " is also defined at " + places.get(what) + ". A " + kind + " is known by its name in the whole app, so one would replace the other (and its guards). Give one of them another name" + hint, file, line, 1);
     }
 
     private static Method findMethodByName(Class<?> cls, String name, int arity) {
