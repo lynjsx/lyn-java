@@ -141,6 +141,8 @@ public final class Analyzer {
         public boolean usesNav;
         public boolean isInteractive;
         public boolean usesServer;
+        /** @Middleware names on this component (a page or layout), outermost first. */
+        public List<String> middleware = new ArrayList<>();
 
         public CompDef(String name, List<Param> params, String body, List<String> stmts, int line,
                        RouteAnn route, AuthAnn auth, RateLimitAnn rateLimit) {
@@ -178,6 +180,8 @@ public final class Analyzer {
         public boolean calledFromHandlers;
         /** Declared private/protected: callable from server code only, never registered as an RPC. */
         public boolean isPrivate;
+        /** @Middleware names on this function (an endpoint or server function), outermost first. */
+        public List<String> middleware = new ArrayList<>();
 
         public FnDef(String returnType, String name, List<Param> params, String body, int line,
                      RouteAnn route, AuthAnn auth, RateLimitAnn rateLimit) {
@@ -263,6 +267,7 @@ public final class Analyzer {
         RateLimitAnn pendingRate = null;
         AdminMeta pendingAdmin = null;
         List<PermissionAnn> pendingPerms = new ArrayList<>();
+        List<String> pendingMw = new ArrayList<>();
         String pendingDoc = "";
         String guardName = null; // the last guard seen and its line, until a method takes it
         int guardLine = 0;
@@ -288,12 +293,12 @@ public final class Analyzer {
             }
 
             if (rest.startsWith("@Route") || rest.startsWith("@Auth") || rest.startsWith("@RateLimit")
-                || rest.startsWith("@Permission") || rest.startsWith("@Admin")) {
+                || rest.startsWith("@Permission") || rest.startsWith("@Admin") || rest.startsWith("@Middleware")) {
                 int nameEnd = pos + 1;
                 while (nameEnd < len && Character.isJavaIdentifierPart(src.charAt(nameEnd))) nameEnd++;
                 String annName = src.substring(pos + 1, nameEnd);
                 if (annName.equals("Route") || annName.equals("Auth") || annName.equals("RateLimit")
-                    || annName.equals("Permission") || annName.equals("Admin")) {
+                    || annName.equals("Permission") || annName.equals("Admin") || annName.equals("Middleware")) {
                     int cur = skipWsAndComments(src, nameEnd);
                     String inner = "";
                     if (cur < len && src.charAt(cur) == '(') {
@@ -312,6 +317,7 @@ public final class Analyzer {
                         }
                         else if (annName.equals("Permission")) pendingPerms.add(parsePermissionAnn(inner));
                         else if (annName.equals("Admin")) pendingAdmin = parseAdminAnn(inner);
+                        else if (annName.equals("Middleware")) pendingMw.addAll(parseMiddlewareAnn(inner));
                     } catch (IllegalArgumentException iae) {
                         throw new CompileError(iae.getMessage(), file, line, 1);
                     }
@@ -349,12 +355,14 @@ public final class Analyzer {
                         }
                         CompDef cd = analyzeComponent(name, params, body, line, pendingRoute, pendingAuth, pendingRate, pendingPerms, jsx);
                         cd.bodyLine = bodyLine;
+                        cd.middleware = pendingMw;
                         components.add(cd);
                     } else {
                         FnDef fd = new FnDef(retType, name, params, body, line, pendingRoute, pendingAuth, pendingRate,
                             pendingPerms, pendingAdmin, pendingDoc);
                         fd.bodyLine = bodyLine;
                         fd.isPrivate = PRIVATE_HEAD.matcher(rest).find();
+                        fd.middleware = pendingMw;
                         functions.add(fd);
                     }
                     pendingRoute = null;
@@ -362,6 +370,7 @@ public final class Analyzer {
                     pendingRate = null;
                     pendingAdmin = null;
                     pendingPerms = new ArrayList<>();
+                    pendingMw = new ArrayList<>();
                     pendingDoc = "";
                     guardName = null;
                     pos = bEnd + 1;
@@ -375,6 +384,7 @@ public final class Analyzer {
             pendingRate = null;
             pendingAdmin = null;
             pendingPerms = new ArrayList<>();
+            pendingMw = new ArrayList<>();
             pendingDoc = "";
             int[] end = new int[1];
             String stmt = readStatement(src, pos, end).trim();
@@ -580,6 +590,36 @@ public final class Analyzer {
     private CompileError looseGuard(String name, int line) {
         return new CompileError("@" + name + " has no effect here: put it directly above the method it is for, "
             + "with only other Lyn annotations in between (no field, class, ';' or other annotation)", file, line, 1);
+    }
+
+    /**
+     * @Middleware("audit"), @Middleware({"audit", "tenant"}) or @Middleware(AuditLog.class): names registered with
+     * app.middleware(name, mw), or classes (in src/) that implement LynApp.Middleware. Written out, like guards.
+     */
+    static List<String> parseMiddlewareAnn(String inner) {
+        String v = inner.trim();
+        int eq = v.indexOf('=');
+        if (eq > 0 && v.substring(0, eq).trim().equals("value")) v = v.substring(eq + 1).trim();
+        if (v.startsWith("{") && v.endsWith("}")) v = v.substring(1, v.length() - 1);
+        List<String> out = new ArrayList<>();
+        for (String part : splitArgs(v)) {
+            String t = part.trim();
+            if (t.isEmpty()) continue;
+            if (t.startsWith("\"") && t.endsWith("\"") && t.length() >= 2) {
+                String name = unquote(t);
+                if (!name.matches("[A-Za-z_][A-Za-z0-9_.:-]*")) {
+                    throw new IllegalArgumentException("@Middleware takes names such as \"audit\", not " + t);
+                }
+                out.add(name);
+            } else if (t.matches("[A-Za-z_][A-Za-z0-9_.]*\\.class")) {
+                out.add(t);
+            } else {
+                throw new IllegalArgumentException("@Middleware takes a name written out, as in @Middleware(\"audit\"), "
+                    + "or a class, as in @Middleware(AuditLog.class), not " + t);
+            }
+        }
+        if (out.isEmpty()) throw new IllegalArgumentException("@Middleware needs a name or a class, as in @Middleware(\"audit\")");
+        return out;
     }
 
     private static RouteAnn parseRouteAnn(String inner) {

@@ -74,6 +74,10 @@ public final class ServerRegistry {
          */
         public boolean browser() { return browser; }
         public Entry browser(boolean called) { this.browser = called; return this; }
+        private List<String> middleware = Collections.emptyList();
+        /** @Middleware names on this function, outermost first: they run around its RPC and mesh calls. */
+        public List<String> middleware() { return middleware; }
+        public Entry middleware(List<String> names) { this.middleware = names == null ? Collections.<String>emptyList() : new ArrayList<>(names); return this; }
     }
 
     private final Map<String, Entry> fns = new LinkedHashMap<>();

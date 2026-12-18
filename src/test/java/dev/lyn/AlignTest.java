@@ -47,6 +47,7 @@ public final class AlignTest {
         runIsolated(AlignTest::storageLinksAndDiskOperations);
         runIsolated(AlignTest::serverContextAndPolicies);
         runIsolated(AlignTest::typedPageQueryValues);
+        runIsolated(AlignTest::perRouteMiddleware);
         return assertions;
     }
 
@@ -680,6 +681,75 @@ public final class AlignTest {
         disk.delete("reports/q 4.html");
         t.get(url).assertStatus(404);
         assertions++;
+    }
+
+    private static void perRouteMiddleware() throws Exception {
+        Path dir = project(
+            "src/AppSetup.java", String.join("\n",
+                "package dev.lyn.compiled;",
+                "import dev.lyn.http.LynApp;",
+                "import dev.lyn.http.LynResponse;",
+                "import dev.lyn.cache.LynCache;",
+                "public final class AppSetup {",
+                "    public static void configure(LynApp app) {",
+                "        app.middleware(\"audit\", (req, next) -> {",
+                "            LynCache.increment(\"audit:\" + req.path, 1, null);",
+                "            return next.apply(req).headerIfAbsent(\"X-Audit\", \"yes\");",
+                "        });",
+                "        app.middleware(\"tenant\", (req, next) -> req.header(\"x-tenant\") == null",
+                "            ? LynResponse.json(java.util.Collections.singletonMap(\"error\", \"tenant required\"), 400)",
+                "            : next.apply(req));",
+                "    }",
+                "}"),
+            "src/Timing.java", String.join("\n",
+                "package dev.lyn.compiled;",
+                "import dev.lyn.http.*;",
+                "import java.util.function.Function;",
+                "public final class Timing implements LynApp.Middleware {",
+                "    public LynResponse apply(LynRequest req, Function<LynRequest, LynResponse> next) {",
+                "        return next.apply(req).headerIfAbsent(\"X-Timing\", \"1\");",
+                "    }",
+                "}"),
+            "ui/pages/admin/layout.lynj", "@Middleware(\"audit\")\npublic LynNode AdminLayout(LynNode children) { return (<main>{children}</main>); }",
+            "ui/pages/admin/index.lynj", "@Middleware(Timing.class)\npublic LynNode AdminHome() { return (<h1>Admin</h1>); }",
+            "ui/pages/index.lynj", String.join("\n",
+                "@Middleware(\"tenant\")",
+                "public String save(String v) { return \"saved \" + v; }",
+                "public LynNode Home() {",
+                "    String out = state(\"\");",
+                "    return (<div><button onClick={() -> { out = save(\"x\"); }}>go</button>{out}</div>);",
+                "}"),
+            "ui/pages/broken.lynj", "@Middleware(\"nobody\")\npublic LynNode Broken() { return (<p>SECRET-broken</p>); }",
+            "ui/api/report.lynj", String.join("\n",
+                "@Route(\"/api/report\")",
+                "@Middleware({\"audit\", \"tenant\"})",
+                "public String report() { return \"report\"; }"));
+        LynAppTester t = new LynAppTester(LynApp.fromDir(dir));
+        LynAppTester.Result admin = t.get("/admin").assertOk().assertSee("Admin");
+        eq("yes", admin.header("X-Audit"), "The layout's middleware runs around its pages");
+        eq("1", admin.header("X-Timing"), "A class middleware on the page runs");
+        ok(t.get("/").assertOk().header("X-Audit") == null, "Other pages don't run it");
+
+        t.get("/api/report").assertStatus(400).assertSee("tenant required");
+        eq(1L, ((Number) dev.lyn.cache.LynCache.get("audit:/api/report")).longValue(), "Names run in order: audit, then tenant refuses");
+        new LynAppTester(t.app()).withHeader("X-Tenant", "acme").get("/api/report").assertOk().assertSee("report").assertHeader("X-Audit", "yes");
+
+        LynAppTester.Result refused = t.rpc("save", "x").assertStatus(400);
+        ok(!refused.body().contains("saved"), "A server function's middleware can refuse the call: " + refused.body());
+        new LynAppTester(t.app()).withHeader("X-Tenant", "acme").rpc("save", "x").assertOk().assertJsonPath("result", "saved x");
+        t.rpcBatch(Java8.listOf(Java8.<String, Object>mapOf("fn", "save", "args", Java8.listOf("x"))))
+            .assertJsonPath("results.0.ok", false).assertJsonPath("results.0.status", 400);
+
+        LynAppTester.Result broken = t.get("/broken");
+        ok(broken.status() == 500 && !broken.body().contains("SECRET-broken"), "An unknown middleware name fails closed: " + broken.status());
+
+        try {
+            LynApp.fromDir(project("ui/pages/index.lynj", "@Middleware(\"audit\")\nprivate String helper() { return \"\"; }\npublic LynNode Home() { return (<p>{helper()}</p>); }"));
+            ok(false, "@Middleware on a private function is a compile error");
+        } catch (RuntimeException expected) {
+            ok(String.valueOf(expected.getMessage()).contains("@Middleware on helper()"), "Compile error names it: " + expected.getMessage());
+        }
+        assertions += 4;
     }
 
     private static void typedPageQueryValues() throws Exception {

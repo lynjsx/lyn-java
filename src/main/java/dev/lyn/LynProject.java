@@ -76,6 +76,10 @@ public final class LynProject {
         /** @RateLimit on a page component (null: none); enforced like on RPCs and endpoints. */
         public RateLimitAnn rateLimit() { return rateLimit; }
         public CompEntry rateLimit(RateLimitAnn limit) { this.rateLimit = limit; return this; }
+        private List<String> middleware = Collections.emptyList();
+        /** @Middleware names on this page or layout, outermost first. */
+        public List<String> middleware() { return middleware; }
+        public CompEntry middleware(List<String> names) { this.middleware = names == null ? Collections.<String>emptyList() : new ArrayList<>(names); return this; }
     }
 
     public static final class PageRoute {
@@ -152,6 +156,10 @@ public final class LynProject {
         public String docSummary() { return docSummary; }
         public String file() { return file; }
         public int line() { return line; }
+        private List<String> middleware = Collections.emptyList();
+        /** @Middleware names on this endpoint, outermost first. */
+        public List<String> middleware() { return middleware; }
+        public EndpointRoute middleware(List<String> names) { this.middleware = names == null ? Collections.<String>emptyList() : new ArrayList<>(names); return this; }
     }
 
     /** Admin-only .lynj function annotated with @Admin (no @Route, never exposed on public /_lyn/rpc). */
@@ -613,7 +621,7 @@ public final class LynProject {
                         newComponents.put(cd.name, new CompEntry(
                             cd.name, instance, m, cf.jsComponents().getOrDefault(cd.name, ""),
                             cf.meta().get(cd.name), path.toString(), cd.line, cd.route, cd.auth, cd.permissions, cd.params
-                        ).rateLimit(cd.rateLimit));
+                        ).rateLimit(cd.rateLimit).middleware(cd.middleware));
                         if (cd.route != null) {
                             CompiledPattern pat = compilePattern(cd.route.path());
                             newPageRoutes.add(new PageRoute(
@@ -631,7 +639,7 @@ public final class LynProject {
                                 fn.route.path(), pat.regex, pat.names, fn.route.methods(),
                                 fn.name, instance, m, fn.params, fn.auth, fn.rateLimit,
                                 fn.permissions, fn.admin, fn.docSummary, path.toString(), fn.line
-                            ));
+                            ).middleware(fn.middleware));
                             continue; // an endpoint is reached at its route only, never through /_lyn/rpc
                         }
                         boolean called = browserCalls.contains(fn.name) && !fn.isPrivate;
@@ -649,7 +657,7 @@ public final class LynProject {
                         newServerReg.register(new ServerRegistry.Entry(
                             fn.name, instance, m, path.toString(), fn.line, fn.params, fn.auth, fn.rateLimit,
                             fn.permissions, fn.admin, fn.docSummary
-                        ).browser(called));
+                        ).browser(called).middleware(fn.middleware));
                     }
                 }
 
@@ -886,6 +894,9 @@ public final class LynProject {
                     errors.add(new CompileError("Two components are called " + cd.name + " and have different guards. Component names are shared by all files, so only one of them is used: rename one", cf.file(), cd.line, 1));
                 }
                 boolean routed = cd.route != null || (p.startsWith(pagesDir) && i == cds.size() - 1 && (!anyRoute || p.endsWith("layout.lynj")));
+                if (!cd.middleware.isEmpty() && !routed) {
+                    errors.add(new CompileError("@Middleware has no effect on " + cd.name + ", which is neither a page nor a layout: put it on the page", cf.file(), cd.line, 1));
+                }
                 if (cd.rateLimit != null && !routed) {
                     errors.add(new CompileError("@RateLimit has no effect on " + cd.name + ", which is neither a page nor a layout: put it on the page", cf.file(), cd.line, 1));
                 }
@@ -893,6 +904,9 @@ public final class LynProject {
             Map<String, FnDef> fns = new HashMap<>();
             for (FnDef fn : cf.analysis().functions()) {
                 String guards = guardsOf(fn.auth, fn.permissions, fn.rateLimit);
+                if (fn.isPrivate && !fn.middleware.isEmpty() && fn.route == null) {
+                    errors.add(new CompileError("@Middleware on " + fn.name + "() never runs: it is private, so only your server code calls it, and middleware runs on requests", cf.file(), fn.line, 1));
+                }
                 if (fn.isPrivate && !guards.isEmpty() && fn.route == null && fn.admin == null) {
                     errors.add(new CompileError("The guard on " + fn.name + "() never runs: it is private, so only your server code calls it, and guards apply to requests. Put it on the public function, or check LynAuth.can(...) inside", cf.file(), fn.line, 1));
                 }

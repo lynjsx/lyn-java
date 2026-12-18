@@ -138,6 +138,28 @@ app.use((req, next) -> {
 });
 ```
 
+## Per-route Middleware (`@Middleware`)
+
+```java
+// src/AppSetup.java
+app.middleware("tenant", (req, next) -> req.header("x-tenant") == null
+    ? LynResponse.json(mapOf("error", "tenant required"), 400)
+    : next.apply(req));
+```
+
+```java
+// ui/api/reports.lynj
+@Route("/api/report")
+@Middleware({"audit", "tenant"})          // runs in this order, after @Auth/@Permission
+public String report() { return "report"; }
+
+@Middleware(Timing.class)                 // src/Timing.java implements LynApp.Middleware
+public String save(String v) { return "saved " + v; }
+```
+
+Put it on a page, a layout (it then wraps every page inside), an endpoint or a server function (RPC and mesh calls).
+A name nobody registered fails closed with a 500, and `@Middleware` on a private function is a compile error.
+
 ## Protecting RPCs & Endpoints with `@Auth`
 
 ```java
