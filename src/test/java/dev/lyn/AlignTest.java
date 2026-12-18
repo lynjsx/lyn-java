@@ -40,6 +40,7 @@ public final class AlignTest {
         runIsolated(AlignTest::sqliteCliTransactions);
         runIsolated(AlignTest::queueWorkLoadsTheApp);
         runIsolated(AlignTest::serveRunsAQueueWorker);
+        runIsolated(AlignTest::queueUniqueKeysAndLeases);
         return assertions;
     }
 
@@ -352,6 +353,55 @@ public final class AlignTest {
         eq("completed", p.get("status"), "The job record says completed: " + p);
         eq("report for 7", p.get("result"), "...with the handler's result");
         ok(p.get("error") == null, "...and no 'No job handler defined' error");
+    }
+
+    private static void queueUniqueKeysAndLeases() throws Exception {
+        Path q = Files.createTempDirectory("lynj-align-q-");
+        LynQueue.useDirectory(q);
+        LynQueue.define("sync", (p, job) -> "synced " + p.get("c"));
+        String a = LynQueue.dispatchUnique("stripe:9", "sync", Java8.<String, Object>mapOf("c", 9));
+        eq(a, LynQueue.dispatchUnique("stripe:9", "sync", Java8.<String, Object>mapOf("c", 9)), "Same key while queued: same job");
+        eq(a, new LynQueue.Manager(q).dispatch("sync", Java8.<String, Object>mapOf("c", 9), 0, "stripe:9"), "...from another process too");
+        ok(!a.equals(LynQueue.dispatchUnique("stripe:10", "sync", Java8.<String, Object>mapOf("c", 10))), "Another key: another job");
+        eq(2, LynQueue.workOnce(), "Two jobs ran");
+        ok(!a.equals(LynQueue.dispatchUnique("stripe:9", "sync", Java8.<String, Object>mapOf("c", 9))), "Once finished, the key is free");
+        LynQueue.workOnce();
+
+        // A worker that dies: once its lease runs out, another worker runs the job (one more attempt)
+        String dead = LynQueue.dispatch("sync", Java8.<String, Object>mapOf("c", 1));
+        Path file = q.resolve(dead + ".json");
+        Map<String, Object> rec = LynJson.parseObject(Java8.readString(file));
+        rec.put("status", "running");
+        rec.put("attempts", 1);
+        rec.put("reservation", "crashed-worker");
+        rec.put("lease_until", System.currentTimeMillis() - 1000);
+        Java8.writeString(file, LynJson.stringify(rec));
+        LynQueue.Manager other = new LynQueue.Manager(q);
+        other.define("sync", 3, (p, job) -> "rescued");
+        other.workNext();
+        Map<String, Object> after = LynJson.parseObject(Java8.readString(file));
+        eq("completed", after.get("status"), "A job whose lease ran out is run again: " + after);
+        eq(2L, ((Number) after.get("attempts")).longValue(), "...as its second attempt");
+
+        // A slow worker past its lease: another takes over, the slow one's extendLease() says so and its result is dropped
+        LynQueue.Manager slow = new LynQueue.Manager(q), fast = new LynQueue.Manager(q);
+        slow.leaseSeconds(1);
+        boolean[] stillMine = { true };
+        slow.define("long", 3, (p, job) -> {
+            try { Thread.sleep(1400); } catch (InterruptedException ignored) {}
+            stillMine[0] = job.extendLease();
+            return "slow";
+        });
+        fast.define("long", 3, (p, job) -> "fast");
+        String lid = slow.dispatch("long", Java8.<String, Object>mapOf(), 0);
+        Thread t = new Thread(slow::workNext);
+        t.start();
+        Thread.sleep(1150);
+        fast.workNext();
+        t.join(5000);
+        ok(!stillMine[0], "extendLease() is false once another worker has the job");
+        Map<String, Object> lrec = LynJson.parseObject(Java8.readString(q.resolve(lid + ".json")));
+        eq("fast", lrec.get("result"), "The worker holding the lease decides the result: " + lrec);
     }
 
     private static void serveRunsAQueueWorker() throws Exception {

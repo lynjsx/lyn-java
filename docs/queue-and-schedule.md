@@ -64,7 +64,22 @@ public static void configure(LynApp app) {
 ./bin/lynj queue:work .                  # keep polling; --dir overrides the app's directory
 ```
 
-Several workers, and the web process, can share one directory: each job is taken by one worker. Set `"queue_worker": false` in `lyn.json` to keep `serve` from working jobs. A job whose worker is killed stays `running`.
+Several workers, and the web process, can share one directory: each job is taken by one worker. Set `"queue_worker": false` in `lyn.json` to keep `serve` from working jobs.
+
+```java
+String id = LynQueue.dispatchUnique("invoice:42", "send_invoice", mapOf("id", 42)); // same id while one is queued or running
+
+LynQueue.leaseSeconds(120);                       // default 60
+LynQueue.define("export", (payload, job) -> {
+    for (Map<String, Object> chunk : chunks) {
+        if (!job.extendLease()) return null;       // another worker took it over: stop
+        write(chunk);                              // job.progress(...) renews the lease too
+    }
+    return null;
+});
+```
+
+A worker holds a job for its lease. When a worker dies, another one runs the job again once the lease has run out (it counts as an attempt); a late result from the first worker is logged and dropped.
 
 In production `LynQueue.progress(id)` and the `job:<id>` channel don't include the exception text of a failed job (it can name tables, hosts and paths, and progress goes to browsers): `error` is `"The job failed"`. `LynQueue.failedJobs()` has the full text. For a message meant for the user, report it as progress from the handler.
 
