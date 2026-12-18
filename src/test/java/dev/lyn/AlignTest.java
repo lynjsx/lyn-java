@@ -42,6 +42,7 @@ public final class AlignTest {
         runIsolated(AlignTest::serveRunsAQueueWorker);
         runIsolated(AlignTest::queueUniqueKeysAndLeases);
         runIsolated(AlignTest::mailApisAndQueuedMail);
+        runIsolated(AlignTest::scheduleLocksAndCommands);
         return assertions;
     }
 
@@ -57,6 +58,7 @@ public final class AlignTest {
     }
 
     private static void resetAll() {
+        dev.lyn.cache.LynCache.reset();
         LynDb.reset();
         LynEnv.clear();
         LynService.reset();
@@ -475,6 +477,70 @@ public final class AlignTest {
         eq("Welcome", sent.sent().get(0).subject(), "Subject");
         eq("completed", LynQueue.progress(id).get("status"), "Job completed");
         dev.lyn.mail.LynMail.reset();
+    }
+
+    private static void scheduleLocksAndCommands() throws Exception {
+        java.time.ZonedDateTime t0 = java.time.ZonedDateTime.of(2026, 12, 18, 9, 30, 0, 0, java.time.ZoneId.of("UTC"));
+
+        // withoutOverlapping: skipped while the previous run is still going
+        java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1), release = new java.util.concurrent.CountDownLatch(1);
+        int[] runs = { 0 };
+        LynSchedule.everyMinute("report", () -> {
+            runs[0]++;
+            started.countDown();
+            try { release.await(); } catch (InterruptedException ignored) {}
+        }).withoutOverlapping();
+        Thread first = new Thread(() -> LynSchedule.runDue(t0));
+        first.start();
+        started.await();
+        eq(Java8.listOf(), LynSchedule.runDue(t0.plusMinutes(1)), "A run while the previous one is going is skipped");
+        release.countDown();
+        first.join(5000);
+        eq(Java8.listOf("report"), LynSchedule.runDue(t0.plusMinutes(2)), "Once it ended, the task runs again");
+        eq(2, runs[0], "Two runs in all");
+        LynSchedule.reset();
+
+        // onOneServer: two servers sharing a store, one run per minute between them
+        Path shared = Files.createTempDirectory("lynj-align-cache-");
+        dev.lyn.cache.LynCache.use(new dev.lyn.cache.LynCache.FileStore(shared));
+        int[] ticks = { 0 };
+        LynSchedule.everyMinute("digest", () -> ticks[0]++).onOneServer();
+        eq(Java8.listOf("digest"), LynSchedule.runDue(t0), "Server A runs it");
+        eq(Java8.listOf(), LynSchedule.runDue(t0.withSecond(30)), "Server B, same minute: skipped");
+        eq(Java8.listOf("digest"), LynSchedule.runDue(t0.plusMinutes(1)), "Next minute: runs again");
+        eq(2, ticks[0], "Twice in two minutes");
+        LynSchedule.reset();
+        dev.lyn.cache.LynCache.reset();
+
+        // schedule:run loads the app's tasks; schedule:work starts and stops
+        Path marker = Files.createTempDirectory("lynj-align-sched-").resolve("ran.txt");
+        Path dir = project("src/AppSetup.java", String.join("\n",
+            "package dev.lyn.compiled;",
+            "import dev.lyn.http.LynApp;",
+            "import dev.lyn.schedule.LynSchedule;",
+            "public final class AppSetup {",
+            "    public static void configure(LynApp app) {",
+            "        LynSchedule.everyMinute(\"heartbeat\", () -> {",
+            "            try { java.nio.file.Files.write(java.nio.file.Paths.get(" + LynJson.quote(marker.toString()) + "), new byte[] { 1 }); }",
+            "            catch (java.io.IOException e) { throw new RuntimeException(e); }",
+            "        });",
+            "    }",
+            "}"),
+            "ui/pages/index.lynj", "public LynNode Home() { return (<p>hi</p>); }");
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        PrintStream ps = new PrintStream(buf, true, "UTF-8");
+        eq(0, LynCli.run(new String[] { "schedule:run", dir.toString() }, ps, ps), "schedule:run exits 0");
+        ok(buf.toString("UTF-8").contains("Ran 1 due scheduled task(s)") && Files.exists(marker), "schedule:run ran the app's task: " + buf.toString("UTF-8"));
+        LynSchedule.reset();
+        buf.reset();
+        Thread work = new Thread(() -> LynCli.run(new String[] { "schedule:work", dir.toString() }, ps, ps));
+        work.start();
+        long deadline = System.currentTimeMillis() + 15000;
+        while (System.currentTimeMillis() < deadline && !buf.toString("UTF-8").contains("every minute")) Thread.sleep(25);
+        ok(buf.toString("UTF-8").contains("Running 1 scheduled task(s) every minute"), "schedule:work loads the app: " + buf.toString("UTF-8"));
+        work.interrupt();
+        work.join(3000);
+        ok(!work.isAlive(), "schedule:work stops on interrupt");
     }
 
     private static void serveRunsAQueueWorker() throws Exception {

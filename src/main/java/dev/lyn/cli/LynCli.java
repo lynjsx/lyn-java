@@ -49,6 +49,7 @@ public final class LynCli {
             if ("clear".equals(cmd)) return cmdClear(rest, out, err);
             if ("queue:work".equals(cmd)) return cmdQueueWork(rest, out, err);
             if ("schedule:run".equals(cmd)) return cmdScheduleRun(rest, out, err);
+            if ("schedule:work".equals(cmd)) return cmdScheduleWork(rest, out, err);
             if ("ui:list".equals(cmd)) return cmdUiList(rest, out, err);
             if ("ui:add".equals(cmd)) return cmdUiAdd(rest, out, err);
             if ("ui:export".equals(cmd)) return cmdUiExport(rest, out, err);
@@ -433,6 +434,30 @@ public final class LynCli {
         return 0;
     }
 
+    /** Loads the app once, then runs its due tasks at the start of every minute (each minute in its own thread). */
+    private static int cmdScheduleWork(String[] args, PrintStream out, PrintStream err) {
+        Path dir = Paths.get(".");
+        for (String a : args) if (!a.startsWith("-")) dir = Paths.get(a);
+        loadApp(dir, err);
+        out.println("Running " + LynSchedule.tasks().size() + " scheduled task(s) every minute (Ctrl+C to stop)");
+        while (!Thread.currentThread().isInterrupted()) {
+            long now = System.currentTimeMillis();
+            try { Thread.sleep(60_000L - now % 60_000L + 50); } catch (InterruptedException ie) { break; }
+            java.time.ZonedDateTime tick = java.time.ZonedDateTime.now();
+            Thread t = new Thread(() -> {
+                try {
+                    List<String> ran = LynSchedule.runDue(tick);
+                    if (!ran.isEmpty()) out.println("[" + tick.toLocalTime().withNano(0) + "] ran " + String.join(", ", ran));
+                } catch (Throwable e) {
+                    err.println("[lyn] scheduled task failed: " + dev.lyn.util.LogText.line(String.valueOf(e)));
+                }
+            }, "lyn-schedule-" + tick.toLocalTime().withNano(0));
+            t.setDaemon(true);
+            t.start();
+        }
+        return 0;
+    }
+
     // --- Pre-built UI components (dev.lyn.ui.UiKit) ---
 
     /** Splits arguments into positionals and --flag / --key=value options. */
@@ -542,6 +567,7 @@ public final class LynCli {
             "  lynj clear [dir]                      Remove compiled cache",
             "  lynj queue:work [dir] [--dir .lyn-queue] [--once]   Run the app's queued jobs (loads src/AppSetup)",
             "  lynj schedule:run [dir]               Run the app's due LynSchedule tasks once (loads src/AppSetup)",
+            "  lynj schedule:work [dir]              Keep running the app's tasks every minute",
             "  lynj ui:list                          List the pre-built UI components",
             "  lynj ui:add <Component>|--all [dir] [--force]   Copy one into ui/components/",
             "  lynj ui:export <file.lynj> [--out=..]  Package a component as a .lyn-ui.json bundle",

@@ -109,4 +109,16 @@ Trigger due jobs from system cron every minute:
 * * * * * cd /path/to/app && /path/to/bin/lynj schedule:run .
 ```
 
-`schedule:run` loads the app first, so the tasks `src/AppSetup` defines are the ones it runs.
+`schedule:run` loads the app first, so the tasks `src/AppSetup` defines are the ones it runs. Or keep one process running them:
+
+```bash
+./bin/lynj schedule:work .              # runs due tasks at the start of every minute
+```
+
+```java
+LynCache.use(new LynCache.RedisStore("redis.internal", 6379, null, "app:")); // shared by every server
+LynSchedule.hourly("reindex", 0, () -> search.reindex()).withoutOverlapping();  // skipped while the last run goes on
+LynSchedule.dailyAt("invoices", "06:00", () -> billing.run()).onOneServer();   // one server per day takes it
+```
+
+Both locks live in the `LynCache` store; with the default in-memory store they hold within one process only.

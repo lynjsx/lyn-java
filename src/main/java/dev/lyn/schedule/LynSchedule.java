@@ -11,6 +11,8 @@ public final class LynSchedule {
         private final String name;
         private final String expression;
         private final Runnable action;
+        private volatile int overlapMinutes = 0;
+        private volatile boolean oneServer = false;
 
         public Task(String name, String expression, Runnable action) {
             this.name = name;
@@ -21,6 +23,19 @@ public final class LynSchedule {
         public String name() { return name; }
         public String expression() { return expression; }
         public Runnable action() { return action; }
+
+        /**
+         * Skips a run while the previous one is still going (in any process sharing the LynCache store). The lock
+         * expires after 24 hours, in case a process died holding it.
+         */
+        public Task withoutOverlapping() { return withoutOverlapping(1440); }
+        public Task withoutOverlapping(int expiresAfterMinutes) { this.overlapMinutes = Math.max(1, expiresAfterMinutes); return this; }
+
+        /** Runs on one server only each time it is due: the first to take the LynCache lock (needs a shared store). */
+        public Task onOneServer() { this.oneServer = true; return this; }
+
+        public boolean overlaps() { return overlapMinutes == 0; }
+        public boolean runsOnOneServer() { return oneServer; }
     }
 
     private static final List<Task> TASKS = new CopyOnWriteArrayList<>();
@@ -28,19 +43,23 @@ public final class LynSchedule {
     private LynSchedule() {}
 
     public static List<Task> tasks() { return Collections.unmodifiableList(new ArrayList<>(TASKS)); }
-    public static void cron(String name, String expr, Runnable action) { TASKS.add(new Task(name, expr, action)); }
-    public static void everyMinute(String name, Runnable action) { cron(name, "* * * * *", action); }
-    public static void everyFiveMinutes(String name, Runnable action) { cron(name, "*/5 * * * *", action); }
-    public static void hourly(String name, int minute, Runnable action) { cron(name, minute + " * * * *", action); }
+    public static Task cron(String name, String expr, Runnable action) {
+        Task t = new Task(name, expr, action);
+        TASKS.add(t);
+        return t;
+    }
+    public static Task everyMinute(String name, Runnable action) { return cron(name, "* * * * *", action); }
+    public static Task everyFiveMinutes(String name, Runnable action) { return cron(name, "*/5 * * * *", action); }
+    public static Task hourly(String name, int minute, Runnable action) { return cron(name, minute + " * * * *", action); }
 
-    public static void dailyAt(String name, String hhmm, Runnable action) {
+    public static Task dailyAt(String name, String hhmm, Runnable action) {
         String[] p = hhmm.split(":", 2);
-        cron(name, Integer.parseInt(p[1]) + " " + Integer.parseInt(p[0]) + " * * *", action);
+        return cron(name, Integer.parseInt(p[1]) + " " + Integer.parseInt(p[0]) + " * * *", action);
     }
 
-    public static void weekly(String name, int dayOfWeek, String hhmm, Runnable action) {
+    public static Task weekly(String name, int dayOfWeek, String hhmm, Runnable action) {
         String[] p = hhmm.split(":", 2);
-        cron(name, Integer.parseInt(p[1]) + " " + Integer.parseInt(p[0]) + " * * " + dayOfWeek, action);
+        return cron(name, Integer.parseInt(p[1]) + " " + Integer.parseInt(p[0]) + " * * " + dayOfWeek, action);
     }
 
     /**
@@ -125,10 +144,33 @@ public final class LynSchedule {
     public static List<String> runDue(ZonedDateTime time) {
         List<String> ran = new ArrayList<>();
         for (Task t : dueTasks(time)) {
-            t.action().run();
-            ran.add(t.name());
+            if (runLocked(t, time)) ran.add(t.name());
         }
         return ran;
+    }
+
+    private static volatile boolean warnedUnshared;
+
+    /** Runs t unless one of its locks (LynCache.store().add) is taken; true when it ran. */
+    private static boolean runLocked(Task t, ZonedDateTime time) {
+        dev.lyn.cache.LynCache.Store store = dev.lyn.cache.LynCache.store();
+        if (t.runsOnOneServer() && !store.shared() && !warnedUnshared) {
+            warnedUnshared = true;
+            System.err.println("[lyn] onOneServer() needs a shared LynCache store (FileStore on a shared disk, or RedisStore): "
+                + "with the in-memory store each process decides alone");
+        }
+        if (t.runsOnOneServer()) {
+            String minute = time.withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime().withSecond(0).withNano(0).toString();
+            if (!store.add("lyn:schedule:ran:" + t.name() + ":" + minute, 1, 3600)) return false;
+        }
+        String running = "lyn:schedule:running:" + t.name();
+        if (!t.overlaps() && !store.add(running, 1, t.overlapMinutes * 60)) return false;
+        try {
+            t.action().run();
+        } finally {
+            if (!t.overlaps()) store.forget(running);
+        }
+        return true;
     }
 
     public static void reset() { TASKS.clear(); }
