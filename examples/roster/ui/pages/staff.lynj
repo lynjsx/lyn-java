@@ -1,3 +1,5 @@
+package roster.ui.pages;
+
 public LynNode StaffDirectory() {
     String initDept = Page.query("dept") != null ? upper(Page.query("dept")) : "ALL";
 
@@ -146,6 +148,7 @@ public LynNode StaffDirectory() {
                     </article>
                 ))}
             </div>
+            <ShiftCheck />
         </div>
     );
 }

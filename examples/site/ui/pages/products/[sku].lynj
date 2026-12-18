@@ -1,3 +1,5 @@
+package site.ui.pages.products;
+
 public List<Map<String, Object>> siteAddProduct(String sku, int qty) {
     List<Map<String, Object>> items = SiteStore.addToCart(sku, qty);
     liveNotify("site_cart", mapOf("action", "add", "sku", sku, "qty", qty));

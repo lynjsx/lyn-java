@@ -1,3 +1,5 @@
+package taskboard.ui.api;
+
 @Route("/api/stats")
 public Map<String, Object> statsEndpoint() {
     return TaskBoardStore.stats();

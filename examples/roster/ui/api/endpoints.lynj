@@ -1,3 +1,5 @@
+package roster.ui.api;
+
 @Route("/api/roster")
 public Map<String, Object> apiRosterSummary() {
     return RosterStore.apiSummary();

@@ -37,6 +37,7 @@ public final class AlignTest {
         assertions = 0;
         runIsolated(AlignTest::rpcServesOnlyWhatBrowserCodeCalls);
         runIsolated(AlignTest::oneNamePerServerFunctionAndComponent);
+        runIsolated(AlignTest::packageInEveryFile);
         runIsolated(AlignTest::browserHelpersBringWhatTheyUse);
         runIsolated(AlignTest::sqliteCliBindsValues);
         runIsolated(AlignTest::sqliteCliTransactions);
@@ -111,6 +112,38 @@ public final class AlignTest {
 
     // ---------------------------------------------------------------------------------------------
     // /_lyn/rpc serves only what browser code calls (as Lyn PHP)
+
+    /** `package shop.ui.pages;` at the top of a .lynj file is the file's namespace. */
+    private static void packageInEveryFile() throws Exception {
+        String card = "public LynNode Card(String title) {\n    return (<b class=\"card\">{title}</b>);\n}\n";
+        String home = "public LynNode Home() {\n    boolean open = state(false);\n    String msg = state(\"\");\n"
+            + "    return (<main><Card title=\"Tea\" /><button onClick={() -> { msg = saveNote(\"x\"); open = true; }}>Save</button>{msg}{open ? <p class=\"open\">open</p> : null}</main>);\n}\n";
+        LynApp app = LynApp.fromDir(project(
+            "ui/pages/index.lynj", "// The home page\npackage shop.ui.pages;\n\nimport java.util.*;\n\n" + home,
+            "ui/components/card.lynj", "package shop.ui.components;\n\n" + card,
+            "ui/api/notes.lynj", "package shop.ui.api;\n\npublic String saveNote(String text) {\n    return \"saved \" + text;\n}\n"));
+        LynResponse res = app.handle(new LynRequest("GET", "/", "", new HashMap<>(), new byte[0], "127.0.0.1"));
+        eq(200, res.status, "a page in a package renders");
+        ok(new String(res.bodyBytes, StandardCharsets.UTF_8).contains("<b class=\"card\">Tea</b>"), "with a component of another package");
+
+        String bad = "public LynNode Home() {\n    return (<p onclick={() -> { }}>x</p>);\n}\n";
+        eq(compileError("\n\n" + bad).line, compileError("package shop.ui;\n\n" + bad).line, "line numbers stay those of the file");
+
+        String[][] refused = {
+            { "package goes first", card + "package shop.ui;\n" },
+            { "package goes first", "import java.util.*;\npackage shop.ui;\n" + card },
+            { "package goes first", "@Auth\npackage shop.ui;\n" + card },
+            { "in shop.ui already", "package shop.ui;\npackage shop.api;\n" + card },
+            { "Write the namespace as package", "package shop.ui {\n" + card + "}\n" },
+            { "give the file your own", "package dev.lyn.runtime;\n" + card },
+        };
+        for (String[] r : refused) ok(String.valueOf(compileError(r[1]).getMessage()).contains(r[0]), r[0] + " for: " + r[1]);
+    }
+
+    private static LynErrors.CompileError compileError(String source) {
+        try { dev.lyn.compiler.FileCompiler.compileSource(source, "a.lynj", "A"); } catch (LynErrors.CompileError e) { return e; }
+        throw new AssertionError("AlignTest: compiled, but should not: " + source);
+    }
 
     /** The browser and other files know a server function or component by its name: an open one must not replace a guarded one. */
     private static void oneNamePerServerFunctionAndComponent() throws Exception {

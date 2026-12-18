@@ -1,3 +1,5 @@
+package coop.ui.pages;
+
 public Map<String, Object> coopDashSwitch(String memberId) {
     Map<String, Object> next = CoopStore.switchPersona(memberId);
     liveNotify("coop_state", mapOf("action", "switch", "memberId", memberId));

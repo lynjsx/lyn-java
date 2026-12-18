@@ -1,3 +1,5 @@
+package roster.ui.pages;
+
 public Map<String, Object> rosterSwitchPersona(String empId) {
     Map<String, Object> next = RosterStore.switchPersona(empId);
     liveNotify("roster_persona", next);

@@ -242,6 +242,8 @@ public final class Analyzer {
     private static final Pattern METHOD_HEAD = Pattern.compile(
         "\\A(?:public|private|protected)?\\s*(?:static\\s+)?([A-Za-z_][A-Za-z0-9_.<>?,\\[\\]\\s]*?)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\("
     );
+    private static final Pattern PACKAGE_WORD = Pattern.compile("\\Apackage\\b");
+    private static final Pattern PACKAGE_LINE = Pattern.compile("\\Apackage\\s+([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)\\s*;");
     private static final Pattern PRIVATE_HEAD = Pattern.compile("\\A(?:private|protected)\\b");
     private static final Pattern JSX_REF = Pattern.compile("__lyn_jsx__\\((\\d+)\\)");
     private static final Pattern CALL_RE = Pattern.compile("\\b([a-z_][A-Za-z0-9_]*)\\s*\\(");
@@ -274,6 +276,7 @@ public final class Analyzer {
         String pendingDoc = "";
         String guardName = null; // the last guard seen and its line, until a method takes it
         int guardLine = 0;
+        String filePackage = null;
 
         int pos = 0;
         int len = src.length();
@@ -285,6 +288,24 @@ public final class Analyzer {
             if (pos >= len) break;
             int line = lineAt(src, pos);
             String rest = src.substring(pos);
+
+            // The file's namespace, `package shop.ui.pages;`. The generated class stays in dev.lyn.compiled, where methods
+            // are found by name.
+            if (PACKAGE_WORD.matcher(rest).find()) {
+                if (filePackage != null) throw new CompileError("A file has one package: this one is in " + filePackage + " already", file, line, 1);
+                if (!imports.isEmpty() || !fields.isEmpty() || !components.isEmpty() || !functions.isEmpty() || pendingRoute != null
+                    || pendingAuth != null || pendingRate != null || pendingAdmin != null || !pendingPerms.isEmpty()
+                    || !pendingMw.isEmpty() || pendingService != null)
+                    throw new CompileError("package goes first in a .lynj file, above everything but comments", file, line, 1);
+                java.util.regex.Matcher pkg = PACKAGE_LINE.matcher(rest);
+                if (!pkg.find()) throw new CompileError("Write the namespace as package shop.ui.pages;", file, line, 1);
+                filePackage = pkg.group(1);
+                if (filePackage.equals("dev.lyn") || filePackage.startsWith("dev.lyn."))
+                    throw new CompileError("dev.lyn is the framework's package: give the file your own", file, line, 1);
+                pendingDoc = "";
+                pos += pkg.end();
+                continue;
+            }
 
             if (rest.startsWith("import ") || rest.startsWith("import\t")) {
                 int[] end = new int[1];

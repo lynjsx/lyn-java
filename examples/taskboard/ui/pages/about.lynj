@@ -1,3 +1,5 @@
+package taskboard.ui.pages;
+
 public LynNode About() {
     Page.title("About — Lyn Java (0 B JS)");
     Page.meta("description", "Static server-rendered .lynj page shipping zero bytes of JavaScript.");

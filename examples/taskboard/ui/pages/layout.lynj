@@ -1,3 +1,5 @@
+package taskboard.ui.pages;
+
 public LynNode Layout(Map<String, Object> props) {
     Object children = props.get("children");
     return (

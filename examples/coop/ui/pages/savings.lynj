@@ -1,3 +1,5 @@
+package coop.ui.pages;
+
 public Map<String, Object> coopRecordSavingsTx(String account, String txType, double amount, String note) {
     Map<String, Object> updated = CoopStore.recordSavingsTx(account, txType, amount, note);
     liveNotify("coop_state", mapOf("action", "savings_tx", "account", account, "type", txType));

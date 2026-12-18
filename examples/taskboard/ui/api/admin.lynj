@@ -1,3 +1,5 @@
+package taskboard.ui.api;
+
 /** Board KPI summary for the TaskBoard Admin Dashboard. */
 @Route("/api/admin/stats")
 @Admin(group = "Dashboard", type = Admin.STATS, title = "Board KPIs", order = 1)

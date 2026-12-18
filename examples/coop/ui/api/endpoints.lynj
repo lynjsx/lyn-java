@@ -1,3 +1,5 @@
+package coop.ui.api;
+
 @Route("/api/dashboard")
 public Map<String, Object> apiCoopDashboard() {
     return CoopStore.apiDashboard();

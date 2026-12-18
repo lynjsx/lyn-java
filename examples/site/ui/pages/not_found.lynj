@@ -1,3 +1,5 @@
+package site.ui.pages;
+
 public LynNode NotFound(String path) {
     Page.status(404);
     Page.title("Page Not Found — Koto Tea & Craft");
