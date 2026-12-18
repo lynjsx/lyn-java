@@ -695,6 +695,7 @@ public final class AlignTest {
 
         // OAuth: redirect, callback, code exchange with PKCE, profile
         List<String> tokenForms = Collections.synchronizedList(new ArrayList<String>());
+        String[] claims = { ",\"email_verified\":true" };
         com.sun.net.httpserver.HttpServer fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", OAUTH_PORT), 0);
         fake.createContext("/token", ex -> {
             tokenForms.add(new String(Java8.readAllBytes(ex.getRequestBody()), StandardCharsets.UTF_8));
@@ -704,7 +705,7 @@ public final class AlignTest {
         });
         fake.createContext("/userinfo", ex -> {
             boolean authed = "Bearer at-123".equals(ex.getRequestHeaders().getFirst("Authorization"));
-            byte[] r = (authed ? "{\"sub\":\"u-9\",\"email\":\"ada@example.com\",\"name\":\"Ada\"}" : "{}").getBytes(StandardCharsets.UTF_8);
+            byte[] r = (authed ? "{\"sub\":\"u-9\",\"email\":\"ada@example.com\",\"name\":\"Ada\"" + claims[0] + "}" : "{}").getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(authed ? 200 : 401, r.length);
             try (OutputStream os = ex.getResponseBody()) { os.write(r); }
         });
@@ -738,6 +739,21 @@ public final class AlignTest {
                 }
             }
             eq(1, tokenForms.size(), "No code exchange for a refused callback");
+
+            // email is only an address the provider verified
+            for (String[] c : new String[][] { { "acme", ",\"email_verified\":true", "yes" }, { "acme", ",\"email_verified\":false", "no" }, { "acme", "", "no" },
+                                               { "microsoft", "", "no" }, { "microsoft", ",\"email_verified\":true", "no" }, { "google", ",\"email_verified\":\"true\"", "yes" } }) {
+                claims[0] = c[1];
+                dev.lyn.auth.LynOAuth.Provider q = dev.lyn.auth.LynOAuth.custom(c[0], base + "/authorize", base + "/token", base + "/userinfo",
+                    "openid email", "client-1", "secret-1", "https://app.example/cb");
+                LynResponse out = q.redirect(null);
+                String st = java.net.URLDecoder.decode(out.headers.get("Location").replaceAll(".*[?&]state=([^&]+).*", "$1"), "UTF-8");
+                String sc = out.headers.get("Set-Cookie");
+                Map<String, Object> who = q.callback(new LynRequest("GET", "/cb", "code=abc&state=" + java.net.URLEncoder.encode(st, "UTF-8"),
+                    Java8.mapOf("Cookie", sc.substring(0, sc.indexOf(';'))), null, "1.2.3.4"));
+                eq(c[2].equals("yes") ? "ada@example.com" : null, who.get("email"), c[0] + c[1] + ": email");
+                eq(c[2].equals("yes") ? null : "ada@example.com", who.get("unverifiedEmail"), c[0] + c[1] + ": unverifiedEmail");
+            }
         } finally {
             fake.stop(0);
         }
