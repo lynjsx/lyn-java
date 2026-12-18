@@ -43,6 +43,7 @@ public final class AlignTest {
         runIsolated(AlignTest::queueUniqueKeysAndLeases);
         runIsolated(AlignTest::mailApisAndQueuedMail);
         runIsolated(AlignTest::scheduleLocksAndCommands);
+        runIsolated(AlignTest::signInTokensAndOAuth);
         return assertions;
     }
 
@@ -60,6 +61,8 @@ public final class AlignTest {
     private static void resetAll() {
         dev.lyn.cache.LynCache.reset();
         LynDb.reset();
+        dev.lyn.auth.LynAuth.reset();
+        dev.lyn.auth.LynAuth.setSecret("align-test-secret-0123456789abcdef0123");
         LynEnv.clear();
         LynService.reset();
         LynQueue.reset();
@@ -541,6 +544,97 @@ public final class AlignTest {
         work.interrupt();
         work.join(3000);
         ok(!work.isAlive(), "schedule:work stops on interrupt");
+    }
+
+    static final int OAUTH_PORT = 4723;
+
+    private static void signInTokensAndOAuth() throws Exception {
+        // attempt(): the users table, a rehash of an old hash, no hint for an unknown email
+        LynDb.Conn db = LynDb.connect(Files.createTempDirectory("lynj-align-auth-").resolve("app.sqlite").toString());
+        db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, password TEXT, name TEXT)");
+        db.table("users").insert(Java8.<String, Object>mapOf("email", "ada@example.com",
+            "password", dev.lyn.auth.LynAuth.hashPassword("correct horse", 100_000), "name", "Ada"));
+        ok(dev.lyn.auth.LynAuth.attempt("ada@example.com", "wrong") == null, "Wrong password: null");
+        ok(dev.lyn.auth.LynAuth.attempt("nobody@example.com", "correct horse") == null, "Unknown email: null");
+        ok(dev.lyn.auth.LynAuth.attempt("ada@example.com' OR '1'='1", "correct horse") == null, "No way around the lookup");
+        Map<String, Object> ada = dev.lyn.auth.LynAuth.attempt("ada@example.com", "correct horse");
+        ok(ada != null && "Ada".equals(ada.get("name")) && !ada.containsKey("password"), "Signed in, without the hash: " + ada);
+        eq(ada, dev.lyn.auth.LynAuth.user(), "...for this request");
+        ok(!dev.lyn.auth.LynAuth.needsRehash(String.valueOf(db.table("users").where("id", 1).first().get("password"))), "Old hash replaced");
+        dev.lyn.auth.LynAuth.logout();
+
+        // The cookie, and API tokens over Authorization: Bearer
+        Path dir = project("ui/pages/index.lynj", "@Auth\npublic String secret() { return \"s\"; }\n"
+            + "public LynNode Home() { String o = state(\"\"); return (<button onClick={() -> { o = secret(); }}>{o}</button>); }");
+        LynApp app = LynApp.fromDir(dir);
+        app.use(LynApp.sessionMiddleware(null));
+        LynResponse signedIn = dev.lyn.auth.LynAuth.startSession(LynResponse.redirect("/", 303), ada, null);
+        String setCookie = signedIn.headers.get("Set-Cookie");
+        ok(setCookie.startsWith("lyn_session=") && setCookie.contains("HttpOnly"), "Session cookie: " + setCookie);
+        String cookie = setCookie.substring(0, setCookie.indexOf(';'));
+        new LynAppTester(app).rpc("secret").assertStatus(401);
+        new LynAppTester(app).withHeader("Cookie", cookie).rpc("secret").assertOk();
+        String api = dev.lyn.auth.LynAuth.issueApiToken(ada, 600);
+        new LynAppTester(app).withHeader("Authorization", "Bearer " + api).rpc("secret").assertOk();
+        String sessionToken = cookie.substring(cookie.indexOf('=') + 1);
+        new LynAppTester(app).withHeader("Authorization", "Bearer " + sessionToken).rpc("secret").assertStatus(401);
+        assertions += 4;
+
+        // Audience and leeway
+        String invite = dev.lyn.auth.LynAuth.signToken("invite", Java8.<String, Object>mapOf("org", 7), -5, "billing");
+        ok(dev.lyn.auth.LynAuth.verifyToken("invite", invite, "billing", 0) == null, "Expired 5 s ago, no leeway: refused");
+        ok(dev.lyn.auth.LynAuth.verifyToken("invite", invite, "billing", 60) != null, "...accepted with 60 s leeway");
+        ok(dev.lyn.auth.LynAuth.verifyToken("invite", invite, "shop", 60) == null, "Another audience: refused");
+        ok(dev.lyn.auth.LynAuth.verifyToken("invite", invite) == null, "No audience asked: refused");
+
+        // OAuth: redirect, callback, code exchange with PKCE, profile
+        List<String> tokenForms = Collections.synchronizedList(new ArrayList<String>());
+        com.sun.net.httpserver.HttpServer fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", OAUTH_PORT), 0);
+        fake.createContext("/token", ex -> {
+            tokenForms.add(new String(Java8.readAllBytes(ex.getRequestBody()), StandardCharsets.UTF_8));
+            byte[] r = "{\"access_token\":\"at-123\",\"token_type\":\"bearer\"}".getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(200, r.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(r); }
+        });
+        fake.createContext("/userinfo", ex -> {
+            boolean authed = "Bearer at-123".equals(ex.getRequestHeaders().getFirst("Authorization"));
+            byte[] r = (authed ? "{\"sub\":\"u-9\",\"email\":\"ada@example.com\",\"name\":\"Ada\"}" : "{}").getBytes(StandardCharsets.UTF_8);
+            ex.sendResponseHeaders(authed ? 200 : 401, r.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(r); }
+        });
+        fake.start();
+        try {
+            String base = "http://127.0.0.1:" + OAUTH_PORT;
+            dev.lyn.auth.LynOAuth.Provider p = dev.lyn.auth.LynOAuth.custom("acme", base + "/authorize", base + "/token", base + "/userinfo",
+                "openid email", "client-1", "secret-1", "https://app.example/cb");
+            LynResponse go = p.redirect(null);
+            String loc = go.headers.get("Location");
+            ok(loc.startsWith(base + "/authorize?") && loc.contains("code_challenge=") && loc.contains("client_id=client-1"), "Redirect: " + loc);
+            String state = java.net.URLDecoder.decode(loc.replaceAll(".*[?&]state=([^&]+).*", "$1"), "UTF-8");
+            String stateCookie = go.headers.get("Set-Cookie");
+            stateCookie = stateCookie.substring(0, stateCookie.indexOf(';'));
+            Map<String, String> h = Java8.mapOf("Cookie", stateCookie);
+            Map<String, Object> profile = p.callback(new LynRequest("GET", "/cb", "code=abc&state=" + java.net.URLEncoder.encode(state, "UTF-8"), h, null, "1.2.3.4"));
+            eq("u-9", profile.get("id"), "Profile id");
+            eq("ada@example.com", profile.get("email"), "Profile email");
+            String form = tokenForms.get(0);
+            ok(form.contains("code=abc") && form.contains("client_secret=secret-1") && form.contains("code_verifier="), "Code exchange: " + form);
+            String verifier = java.net.URLDecoder.decode(form.replaceAll(".*code_verifier=([^&]+).*", "$1"), "UTF-8");
+            String challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                java.security.MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.UTF_8)));
+            ok(loc.contains("code_challenge=" + challenge), "The verifier sent matches the challenge");
+            for (String[] bad : new String[][] { { "code=abc&state=forged", stateCookie }, { "code=abc&state=" + state, "lyn_oauth=x" }, { "error=access_denied", stateCookie } }) {
+                try {
+                    p.callback(new LynRequest("GET", "/cb", bad[0], Java8.mapOf("Cookie", bad[1]), null, "1.2.3.4"));
+                    ok(false, "Must be refused: " + bad[0]);
+                } catch (dev.lyn.LynErrors.HttpError e) {
+                    eq(400, e.status, "Refused with 400: " + bad[0]);
+                }
+            }
+            eq(1, tokenForms.size(), "No code exchange for a refused callback");
+        } finally {
+            fake.stop(0);
+        }
     }
 
     private static void serveRunsAQueueWorker() throws Exception {

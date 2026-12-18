@@ -170,6 +170,12 @@ public final class LynApp {
                     if (data != null) req.user = data;
                 }
             }
+            String authz = req.header("authorization");
+            if (req.user == null && authz != null && authz.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                // API clients: a token from LynAuth.issueApiToken (no cookie, so no CSRF to fear)
+                Map<String, Object> data = LynAuth.verifyToken(LynAuth.PURPOSE_API, authz.substring(7).trim());
+                if (data != null) req.user = data;
+            }
             return next.apply(req);
         };
     }

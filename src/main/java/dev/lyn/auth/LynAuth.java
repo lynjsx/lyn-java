@@ -38,6 +38,7 @@ public final class LynAuth {
     private static volatile String tableName = "users";
     private static volatile String idColumn = "id";
     private static volatile String passwordColumn = "password";
+    private static volatile String emailColumn = "email";
     private static volatile String loginRedirectPath = "/login";
     private static volatile Supplier<Object> currentUserResolver;
     private static volatile Supplier<List<Map<String, Object>>> accountsResolver;
@@ -84,6 +85,90 @@ public final class LynAuth {
     public static String tableName() { return tableName; }
     public static String idColumn() { return idColumn; }
     public static String passwordColumn() { return passwordColumn; }
+    public static String emailColumn() { return emailColumn; }
+    /** The column attempt() looks a user up by (default "email"). */
+    public static void setEmailColumn(String col) { if (col != null && !col.trim().isEmpty()) emailColumn = col.trim(); }
+
+    // -------------------------------------------------------------------------
+    // Sign-in: attempt(), the session cookie, API tokens
+
+    /** The cookie startSession() sets and sessionMiddleware(null) reads. */
+    public static final String SESSION_COOKIE = "lyn_session";
+    /** The purpose of API tokens (issueApiToken), read from Authorization: Bearer by sessionMiddleware. */
+    public static final String PURPOSE_API = "api";
+    private static volatile String timingHash;
+
+    /**
+     * Checks an email and password against the users table (tableName/emailColumn/passwordColumn, when LynDb has the
+     * table) or the registered users. On success the user (password removed) is signed in for this request and
+     * returned; otherwise null. An unknown email costs as much time as a wrong password. A hash made with fewer
+     * iterations than today's is replaced in the table.
+     */
+    public static Map<String, Object> attempt(String email, String password) {
+        if (email == null || password == null || email.isEmpty() || email.length() > 320) return null;
+        Map<String, Object> row = null;
+        boolean fromDb = LynDb.hasConnection() && LynDb.hasTable(tableName);
+        if (fromDb) {
+            row = LynDb.table(tableName).where(emailColumn, email).first();
+        } else {
+            for (Map<String, Object> u : registeredUsersRaw()) {
+                if (email.equalsIgnoreCase(String.valueOf(u.get(emailColumn)))) { row = u; break; }
+            }
+        }
+        Object stored = row == null ? null : row.get(passwordColumn);
+        if (stored == null) {
+            verifyPassword(password, timingHash()); // same cost as a real check
+            return null;
+        }
+        if (!verifyPassword(password, String.valueOf(stored))) return null;
+        if (fromDb && needsRehash(String.valueOf(stored)) && row.get(idColumn) != null) {
+            LynDb.table(tableName).where(idColumn, row.get(idColumn)).update(Collections.<String, Object>singletonMap(passwordColumn, hashPassword(password)));
+        }
+        Map<String, Object> user = stripPassword(row);
+        login(user);
+        return user;
+    }
+
+    private static String timingHash() {
+        String h = timingHash;
+        if (h == null) {
+            synchronized (LynAuth.class) {
+                if (timingHash == null) timingHash = hashPassword("lyn-timing-guard-" + System.nanoTime());
+                h = timingHash;
+            }
+        }
+        return h;
+    }
+
+    /**
+     * Signs user in on the browser: res gets the session cookie (SESSION_COOKIE, HttpOnly, SameSite=Lax, Secure over
+     * HTTPS) holding the user without its password, valid 7 days unless ttlSeconds says otherwise.
+     */
+    public static dev.lyn.http.LynResponse startSession(dev.lyn.http.LynResponse res, Map<String, Object> user, dev.lyn.http.LynRequest req) {
+        return startSession(res, user, 7 * 86400L, req != null && req.secure);
+    }
+
+    public static dev.lyn.http.LynResponse startSession(dev.lyn.http.LynResponse res, Map<String, Object> user, long ttlSeconds, boolean secure) {
+        res.headers.put("Set-Cookie", sessionCookie(SESSION_COOKIE, encodeSession(stripPassword(user), ttlSeconds), ttlSeconds, secure));
+        return res;
+    }
+
+    /** Ends the browser's session: revokes the token it sent, and res clears the cookie. */
+    public static dev.lyn.http.LynResponse endSession(dev.lyn.http.LynResponse res, dev.lyn.http.LynRequest req) {
+        String cookie = req == null ? null : req.header("cookie");
+        if (cookie != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:^|;\\s*)" + SESSION_COOKIE + "=([^;]+)").matcher(cookie);
+            if (m.find()) revokeToken(m.group(1));
+        }
+        logout();
+        res.headers.put("Set-Cookie", clearSessionCookie(SESSION_COOKIE, req != null && req.secure));
+        return res;
+    }
+
+    /** A token for API clients: sent as Authorization: Bearer, sessionMiddleware signs its user in. */
+    public static String issueApiToken(Map<String, Object> user, long ttlSeconds) {
+        return signToken(PURPOSE_API, stripPassword(user), ttlSeconds);
+    }
     public static String loginRedirect() { return loginRedirectPath; }
 
     /** Registers in-memory user accounts (useful when no SQL DB is attached, e.g. demos/tests). */
@@ -255,6 +340,7 @@ public final class LynAuth {
         tableName = "users";
         idColumn = "id";
         passwordColumn = "password";
+        emailColumn = "email";
         loginRedirectPath = "/login";
         currentUserResolver = null;
         accountsResolver = null;
@@ -374,8 +460,14 @@ public final class LynAuth {
      * made for one purpose is refused by {@link #verifyToken} for any other, so a reset link can't sign anyone in.
      */
     public static String signToken(String purpose, Map<String, Object> payload, long ttlSeconds) {
+        return signToken(purpose, payload, ttlSeconds, null);
+    }
+
+    /** signToken for one audience ({@code _for}): only verifyToken(purpose, token, audience, ...) accepts it. */
+    public static String signToken(String purpose, Map<String, Object> payload, long ttlSeconds, String audience) {
         if (purpose == null || purpose.trim().isEmpty()) throw new IllegalArgumentException("Token purpose is required");
         Map<String, Object> data = new LinkedHashMap<>(payload != null ? payload : Collections.<String, Object>emptyMap());
+        if (audience != null) data.put("_for", audience);
         long now = System.currentTimeMillis() / 1000L;
         byte[] id = new byte[16];
         RNG.nextBytes(id);
@@ -392,6 +484,14 @@ public final class LynAuth {
 
     /** The payload of a valid token for {@code purpose} (signed, unexpired, not revoked), or null. */
     public static Map<String, Object> verifyToken(String purpose, String token) {
+        return verifyToken(purpose, token, null, 0);
+    }
+
+    /**
+     * A token made with {@link #signToken(String, Map, long, String)} for this audience (a service, an app: null
+     * accepts only tokens without one), accepted up to leewaySeconds after it expired (clock skew between nodes).
+     */
+    public static Map<String, Object> verifyToken(String purpose, String token, String audience, long leewaySeconds) {
         if (purpose == null || token == null || token.length() > 16_384) return null;
         int dot = token.indexOf('.');
         if (dot <= 0 || dot == token.length() - 1) return null;
@@ -403,7 +503,8 @@ public final class LynAuth {
             Map<String, Object> parsed = LynJson.parseObject(json);
             // Every token signToken() makes has _exp: one without it would never expire, so it isn't valid
             if (!(parsed.get("_exp") instanceof Number)) return null;
-            if ((System.currentTimeMillis() / 1000L) > ((Number) parsed.get("_exp")).longValue()) return null;
+            if ((System.currentTimeMillis() / 1000L) > ((Number) parsed.get("_exp")).longValue() + Math.max(0, leewaySeconds)) return null;
+            if (!Objects.equals(audience, parsed.get("_for"))) return null;
             // A token minted for another purpose (or before purposes existed) is not this kind of token
             if (!purpose.trim().equals(parsed.get("_aud"))) return null;
             Object jti = parsed.get("_jti");

@@ -70,7 +70,48 @@ String token = LynAuth.generateCsrfToken();
 boolean valid = LynAuth.verifyCsrf(sessionCsrf, req.header("x-csrf-token"));
 ```
 
-## OAuth 2.0 PKCE (`S256`)
+## Sign-in (`LynAuth.attempt`)
+
+```java
+@Route(value = "/login", methods = {"POST"})
+public LynResponse login(String email, String password, LynRequest req) {
+    Map<String, Object> user = LynAuth.attempt(email, password);   // users.email / users.password, or registerUsers(...)
+    if (user == null) return LynResponse.redirect("/login?failed=1", 303);
+    return LynAuth.startSession(LynResponse.redirect("/", 303), user, req);  // lyn_session cookie, 7 days
+}
+
+@Route(value = "/logout", methods = {"POST"})
+public LynResponse logout(LynRequest req) { return LynAuth.endSession(LynResponse.redirect("/", 303), req); }
+```
+
+`setTableConfig(table, idCol, pwCol)` and `setEmailColumn(col)` change where `attempt` looks. An unknown email takes as long as a wrong password, and an old hash is replaced on success.
+
+```java
+String apiToken = LynAuth.issueApiToken(user, 30 * 86400);          // for API clients
+// curl -H "Authorization: Bearer $TOKEN" ...  -> sessionMiddleware signs the user in
+String invite = LynAuth.signToken("invite", mapOf("org", 7), 3600, "billing");          // audience "billing"
+Map<String, Object> claims = LynAuth.verifyToken("invite", invite, "billing", 30);     // 30 s leeway for clock skew
+```
+
+## OAuth 2.0 sign-in (`LynOAuth`)
+
+```java
+static final LynOAuth.Provider GITHUB = LynOAuth.github(LynEnv.require("GITHUB_ID"), LynEnv.require("GITHUB_SECRET"),
+    "https://myapp.com/auth/github/callback");                  // also google(...), microsoft(...), custom(...)
+
+@Route("/auth/github")
+public LynResponse github(LynRequest req) { return GITHUB.redirect(req); }
+
+@Route("/auth/github/callback")
+public LynResponse githubBack(LynRequest req) {
+    Map<String, Object> p = GITHUB.callback(req);               // provider, id, email, name, avatar, raw
+    return LynAuth.startSession(LynResponse.redirect("/", 303), p, req);
+}
+```
+
+`redirect` keeps the state and PKCE verifier in a signed 10-minute cookie; `callback` refuses a mismatched or expired state (400) before exchanging the code.
+
+## OAuth 2.0 PKCE by hand (`S256`)
 
 ```java
 LynAuth.PkcePair pkce = LynAuth.pkcePair();
