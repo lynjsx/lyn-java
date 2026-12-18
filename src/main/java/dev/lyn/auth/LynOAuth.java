@@ -24,9 +24,12 @@ import java.util.*;
  * &#64;Route("/auth/github") public LynResponse github(LynRequest req) { return GITHUB.redirect(req); }
  * &#64;Route("/auth/github/callback") public LynResponse back(LynRequest req) {
  *     Map&lt;String, Object&gt; p = GITHUB.callback(req);       // id, email, name, avatar, raw
- *     return LynAuth.startSession(LynResponse.redirect("/", 303), p, req);
+ *     LynDb.table("users").upsert(Java8.mapOf("github_id", p.get("id"), "name", p.get("name")), "github_id");
+ *     Map&lt;String, Object&gt; user = LynDb.table("users").where("github_id", p.get("id")).select("id", "name").first();
+ *     return LynAuth.startSession(LynResponse.redirect("/", 303), user, req);
  * }
  * </pre>
+ * Sign in the app's own user: the profile's id is an account number at the provider.
  */
 public final class LynOAuth {
     private LynOAuth() {}
@@ -76,7 +79,9 @@ public final class LynOAuth {
         /**
          * Handles the provider's redirect back: checks state against the cookie, exchanges the code (with the PKCE
          * verifier and the client secret) and returns the profile: id, email, name, avatar, provider, raw. A
-         * mismatch, a denial or a failed exchange is an HttpError (400 or 502).
+         * mismatch, a denial or a failed exchange is an HttpError (400 or 502). {@code email} is an address the provider
+         * verified, else null; one it gave without verifying is {@code unverifiedEmail}: fine to show or prefill, never to
+         * find an account by.
          */
         public Map<String, Object> callback(LynRequest req) {
             if (req.query("error") != null) throw new HttpError("Sign-in was cancelled at " + name, 400);
@@ -104,7 +109,12 @@ public final class LynOAuth {
             Map<String, Object> p = new LinkedHashMap<>();
             p.put("provider", name);
             p.put("id", first(raw, "sub", "id"));
-            p.put("email", first(raw, "email"));
+            Object email = first(raw, "email");
+            // GitHub shows verified addresses only. Microsoft doesn't say whether somebody confirmed the address
+            boolean verified = email != null && (name.equals("github")
+                || (!name.equals("microsoft") && "true".equals(String.valueOf(first(raw, "email_verified", "verified")))));
+            p.put("email", verified ? email : null);
+            p.put("unverifiedEmail", verified ? null : email);
             p.put("name", first(raw, "name", "login", "username"));
             p.put("avatar", first(raw, "picture", "avatar_url"));
             p.put("raw", raw);
