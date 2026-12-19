@@ -44,5 +44,7 @@ jobs:
         run: |
           command -v sqlite3 >/dev/null || { sudo apt-get update && sudo apt-get install -y sqlite3; }
           sqlite3 --version
+      - name: live() in several tabs
+        run: node test/live_tabs.mjs
       - name: Tests
         run: bin/test
