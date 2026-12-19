@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
 
 /**
  * Built-in Developer Management UI at `/_lyn/studio` matching the unified Lyn Studio layout
- * across Lyn PHP, Lyn Rails, Lyn Go, Lyn Perl, and Lyn Java (Java 8+).
+ * across Lyn PHP, Lyn Ruby, Lyn Go, Lyn Perl, and Lyn Java (Java 8+).
  */
 public final class LynStudio {
     private static final Pattern SECRET_RE = Pattern.compile(
