@@ -17,7 +17,7 @@ Lyn Java compiles `.lynj` files directly inside the JVM using the built-in `java
 <dependency>
     <groupId>io.lynjsx</groupId>
     <artifactId>lyn-java</artifactId>
-    <version>0.5.0</version>
+    <version>0.5.1</version>
 </dependency>
 ```
 
@@ -25,7 +25,7 @@ Build the JAR locally from source:
 
 ```bash
 mvn package -DskipTests
-# Produces target/lyn-java-0.5.0.jar (Java 8 bytecode, includes runtime/dist/*)
+# Produces target/lyn-java-0.5.1.jar (Java 8 bytecode, includes runtime/dist/*)
 ```
 
 ### Option 2: Direct CLI Launcher (`bin/lynj`)

@@ -21,7 +21,7 @@ Full interactive documentation is built directly into `/_lyn/admin` with crisp S
 In development (`lynj serve` or `new LynApp(config)` with `config.dev = true`), `/_lyn/admin` is **enabled automatically** and prints its URL on startup:
 
 ```text
-Lyn Java 0.5.0 serving /path/to/app (Java 17.0.19)
+Lyn Java 0.5.1 serving /path/to/app (Java 17.0.19)
   App:           http://127.0.0.1:8084/
   Studio:        http://127.0.0.1:8084/_lyn/studio (loopback clients only)
   Lyn Admin UI:  http://127.0.0.1:8084/_lyn/admin

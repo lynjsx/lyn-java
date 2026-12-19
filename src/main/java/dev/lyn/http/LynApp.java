@@ -953,9 +953,11 @@ public final class LynApp {
             return new LynResponse(304, Java8.mapOf("ETag", etag, "Cache-Control", "private, no-cache"), new byte[0]);
         }
 
+        // The cursor first: an event that comes between the two reads is in the next answer too, not lost
+        long upTo = hub.cursor();
         List<Map<String, Object>> events = hub.since(cursor, channels);
         return LynResponse.json(
-            Java8.linkedMap("cursor", hub.cursor(), "events", events),
+            Java8.linkedMap("cursor", upTo, "events", events),
             200,
             Java8.mapOf("ETag", etag, "Cache-Control", "private, no-cache")
         );

@@ -1,14 +1,14 @@
-# Lyn Java (.lynj · v0.5.0)
+# Lyn Java (.lynj · v0.5.1)
 
-> Version: v0.5.0 · Canonical: https://lynjsx.com/java/llms.txt · Pinned: https://lynjsx.com/java/v0.5.0/llms.txt
+> Version: v0.5.1 · Canonical: https://lynjsx.com/java/llms.txt · Pinned: https://lynjsx.com/java/v0.5.1/llms.txt
 > Zero-dependency full-stack JSX-in-Java framework (`.lynj`, Java 8 through latest JDK - Java 8, 11, 17, 21, 27+). Compiles `.lynj` files in-process via `javax.tools.JavaCompiler` to Java 8 bytecode with zero Maven/Gradle runtime dependencies and no Node.js required. Components are capitalized methods returning `LynNode` (0 bytes of JS when static); reactive state and handlers compile to tree-shaken ES2020 JS (`__pe.jv`); public lowercase methods called from handlers become typed RPCs at `POST /_lyn/rpc`. Runs standalone (JDK `HttpServer`) or in Spring Boot 2/3 (`javax.servlet` & `jakarta.servlet`), with built-in Lyn Studio (`/_lyn/studio`), Application Admin Console (`/_lyn/admin`), and Granular RBAC.
 
 ## Install & Verification Loop
 
-Maven coordinate: `io.lynjsx:lyn-java:0.5.0` (requires a JDK for `ToolProvider.getSystemJavaCompiler()`). CLI via `./bin/lynj` or `java -cp lyn-java-0.5.0.jar dev.lyn.cli.LynCli`:
+Maven coordinate: `io.lynjsx:lyn-java:0.5.1` (requires a JDK for `ToolProvider.getSystemJavaCompiler()`). CLI via `./bin/lynj` or `java -cp lyn-java-0.5.1.jar dev.lyn.cli.LynCli`:
 
 ```bash
-mvn package -DskipTests                               # build target/lyn-java-0.5.0.jar (Java 8 bytecode)
+mvn package -DskipTests                               # build target/lyn-java-0.5.1.jar (Java 8 bytecode)
 ./bin/lynj new my-app && cd my-app                    # scaffold .lynj project
 ./bin/lynj check . --format json                      # verify .lynj JSX, javac types, tags & browser handlers (also --format github)
 ./bin/lynj list .                                     # list discovered pages, @Route endpoints, and RPC methods
