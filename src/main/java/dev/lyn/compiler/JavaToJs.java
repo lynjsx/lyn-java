@@ -966,8 +966,14 @@ public final class JavaToJs {
         return -1;
     }
 
-    /** Index just past the closing quote of the string or char literal that starts at i. */
+    /** Index just past the closing quote of the string, char literal or text block (Java 15+) that starts at i. */
     static int skipQuoted(String s, int i) {
+        if (s.startsWith("\"\"\"", i)) {
+            for (int j = i + 3; j < s.length(); j++) {
+                if (s.charAt(j) == '\\') j++;
+                else if (s.startsWith("\"\"\"", j)) return j + 3;
+            }
+        }
         char q = s.charAt(i);
         int j = i + 1;
         while (j < s.length()) {

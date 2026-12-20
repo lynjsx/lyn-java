@@ -1001,12 +1001,7 @@ public final class Analyzer {
                 continue;
             }
             if (c == '"' || c == '\'') {
-                i++;
-                while (i < len) {
-                    char cc = s.charAt(i++);
-                    if (cc == '\\' && i < len) { i++; continue; }
-                    if (cc == c) break;
-                }
+                i = JavaToJs.skipQuoted(s, i);
                 continue;
             }
             if (c == open) depth++;
@@ -1041,12 +1036,7 @@ public final class Analyzer {
                 continue;
             }
             if (c == '"' || c == '\'') {
-                i++;
-                while (i < len) {
-                    char cc = s.charAt(i++);
-                    if (cc == '\\' && i < len) { i++; continue; }
-                    if (cc == c) break;
-                }
+                i = JavaToJs.skipQuoted(s, i);
                 continue;
             }
             if (c == '(') pd++;
@@ -1085,13 +1075,7 @@ public final class Analyzer {
         for (int i = 0; i < len; i++) {
             char c = raw.charAt(i);
             if (c == '"' || c == '\'') {
-                i++;
-                while (i < len) {
-                    char cc = raw.charAt(i);
-                    if (cc == '\\') { i += 2; continue; }
-                    if (cc == c) break;
-                    i++;
-                }
+                i = JavaToJs.skipQuoted(raw, i) - 1;
                 continue;
             }
             if (c == '(') pd++;
@@ -1118,11 +1102,7 @@ public final class Analyzer {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c == '"' || c == '\'') {
-                i++;
-                while (i < s.length() && s.charAt(i) != c) {
-                    if (s.charAt(i) == '\\') i++;
-                    i++;
-                }
+                i = JavaToJs.skipQuoted(s, i) - 1;
                 continue;
             }
             if (c == '(') pd++;

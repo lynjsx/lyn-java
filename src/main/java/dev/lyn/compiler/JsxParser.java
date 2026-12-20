@@ -347,12 +347,7 @@ public final class JsxParser {
                 continue;
             }
             if (c == '"' || c == '\'') {
-                i++;
-                while (i < end) {
-                    char cc = src.charAt(i++);
-                    if (cc == '\\' && i < end) { i++; continue; }
-                    if (cc == c) break;
-                }
+                i = JavaToJs.skipQuoted(src, i);
                 continue;
             }
             if (c == '{') depth++;
