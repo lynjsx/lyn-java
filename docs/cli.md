@@ -87,10 +87,13 @@ lynj compile ui/pages/index.lynj --js
 
 ## Choosing a Specific JDK
 
-`bin/lynj` respects `JAVA_HOME` so you can switch between Java 8, 11, 17, 21, and 27+:
+`bin/lynj` respects `JAVA_HOME` so you can switch between Java 8, 11, 17, 21, 25 and 27+:
 
 ```bash
 JAVA_HOME=/path/to/jdk8  ./bin/lynj check examples/taskboard
-JAVA_HOME=/path/to/jdk17 ./bin/lynj serve examples/taskboard
+JAVA_HOME=/path/to/jdk17 ./bin/lynj serve examples/java17/taskboard
 JAVA_HOME=/path/to/jdk27 ./bin/lynj version
 ```
+
+An app is compiled by the JDK that runs it, so it may use all of that Java version. [Demo Apps](demo-apps.md) shows
+the same four apps written for Java 8, 11, 17, 21 and 25.

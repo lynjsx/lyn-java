@@ -1,0 +1,29 @@
+package taskboard.ui.pages;
+
+public LynNode Layout(Map<String, Object> props) {
+    Object children = props.get("children");
+    return (
+        <html lang="en">
+        <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1" />
+            <link rel="stylesheet" href="/style.css" />
+        </head>
+        <body>
+            <header class="tb-nav">
+                <div class="tb-brand">
+                    <a href="/">TaskBoard</a>
+                    <span class="tb-pill">Lyn on Java 17 &middot; 0 B hand-written JS</span>
+                </div>
+                <nav class="tb-links">
+                    <a href="/">Board</a>
+                    <a href="/about">About (0 B JS)</a>
+                    <a href="/_lyn/admin" target="_blank">Admin</a>
+                    <a href="/_lyn/studio" target="_blank">Studio</a>
+                </nav>
+            </header>
+            <main class="tb-wrap">{children}</main>
+        </body>
+        </html>
+    );
+}

@@ -183,7 +183,20 @@ when dev mode listens beyond loopback) at start; `true` (what tests use) keeps i
 
 ## Java 8 Through Latest Compatibility
 
-All `.lynj` base helpers (`mapOf(...)`, `stringMap(...)`, `listOf(...)`, `map(...)`, `filter(...)`, `get(...)`) work identically on **Java 8** and on **Java 11/17/21/27+**:
+All `.lynj` base helpers (`mapOf(...)`, `stringMap(...)`, `listOf(...)`, `map(...)`, `filter(...)`, `get(...)`) work identically on **Java 8** and on **Java 11/17/21/25/27+**:
 
 - On **Java 8**, write explicit types (`int count = state(0);`, `mapOf("a", 1)`) — or even use `var count = state(0);`, which `JavaEmitter` automatically resolves to concrete Java 8 types!
 - On **Java 11–27+**, you can freely mix modern Java features (`var`, `Map.of`, `List.of`, records) in your server functions alongside Java 8-compatible components.
+
+Newer Java works in two places: the classes in `src/` and the server functions in `.lynj` files. Code that runs in the
+browser (handlers, and markup that shows state) takes the Java listed in
+[Browser Stdlib](browser-stdlib.md).
+
+**Records** (Java 16+) can be state, props and the result of a server function:
+
+- Put the record in a file of its own in `src/`, with `package dev.lyn.compiled;`. A record declared in a `.lynj` file isn't supported.
+- The browser gets an object with the record's components, in their order.
+- Read a component in markup and handlers with `get(task, "title")`. `task.title()` works in server code only.
+- A record can't be the parameter of a function that the browser calls. Take the values, and make the record in the function.
+
+[Demo Apps](demo-apps.md) has the same four apps written for Java 8, 11, 17, 21 and 25.

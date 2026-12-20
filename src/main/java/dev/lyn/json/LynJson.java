@@ -1,6 +1,7 @@
 package dev.lyn.json;
 
 import dev.lyn.util.Java8;
+import dev.lyn.util.Records;
 
 import java.util.*;
 
@@ -93,6 +94,8 @@ public final class LynJson {
                 writeValue(java.lang.reflect.Array.get(val, i), sb);
             }
             sb.append(']');
+        } else if (Records.isRecord(val)) {
+            writeValue(Records.toMap(val), sb);
         } else {
             sb.append(quote(String.valueOf(val)));
         }

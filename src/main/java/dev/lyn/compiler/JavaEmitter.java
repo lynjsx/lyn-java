@@ -654,9 +654,7 @@ public final class JavaEmitter {
         while (i < code.length()) {
             char c = code.charAt(i);
             if (c == '"' || c == '\'') {
-                int end = i + 1;
-                while (end < code.length() && code.charAt(end) != c) end += code.charAt(end) == '\\' ? 2 : 1;
-                end = Math.min(code.length(), end + 1);
+                int end = JavaToJs.skipQuoted(code, i);
                 sb.append(code, i, end);
                 i = end;
                 continue;

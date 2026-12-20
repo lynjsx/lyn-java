@@ -418,7 +418,8 @@ public final class RosterStore {
         }
         Iterator<Map<String, Object>> it = SHIFTS.iterator();
         while (it.hasNext()) {
-            if (shiftId != null && shiftId.equals(it.next().get("id"))) {
+            Object id = it.next().get("id"); // next() on every turn, or a null shiftId would loop forever
+            if (shiftId != null && shiftId.equals(id)) {
                 it.remove();
                 return shifts();
             }

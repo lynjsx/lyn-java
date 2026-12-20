@@ -1,0 +1,4 @@
+.lyn-cache/
+data/*.sqlite*
+*.class
+.DS_Store

@@ -1,0 +1,23 @@
+package taskboard.ui.api;
+
+@Route("/api/stats")
+public BoardStats statsEndpoint() {
+    return TaskBoardStore.stats();
+}
+
+@Route(value = "/api/upload", methods = {"POST"})
+public Map<String, Object> uploadEndpoint(LynRequest req) {
+    var file = req.file("file");
+    if (file == null) {
+        return mapOf("ok", false, "error", "No file uploaded");
+    }
+    var upload = TaskBoardStore.recordUpload(file.filename, file.bytes.length, file.contentType);
+    liveNotify("uploads", upload);
+    return mapOf(
+        "ok", true,
+        "id", upload.id(),
+        "filename", file.filename,
+        "size", file.bytes.length,
+        "contentType", file.contentType
+    );
+}

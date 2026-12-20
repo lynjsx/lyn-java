@@ -1,0 +1,16 @@
+package coop.ui.api;
+
+@Route("/api/dashboard")
+public Dashboard apiCoopDashboard() {
+    return CoopStore.apiDashboard();
+}
+
+@Route("/api/approvals")
+public ApprovalQueue apiCoopApprovals() {
+    return CoopStore.approvalQueue();
+}
+
+@Route("/api/personas")
+public List<MemberAccount> apiCoopPersonas() {
+    return CoopStore.personas();
+}

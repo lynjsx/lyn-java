@@ -1,6 +1,6 @@
 # Lyn Java (`.lynj`)
 
-**Zero-dependency full-stack JSX-in-Java reactive web framework — supporting Java 8 through the latest JDK (Java 8, 11, 17, 21, 27+).**
+**Zero-dependency full-stack JSX-in-Java reactive web framework — supporting Java 8 through the latest JDK (Java 8, 11, 17, 21, 25, 27+).**
 
 Write server-rendered HTML, reactive browser state, HTML5 Drag-and-Drop, realtime `live()` subscriptions, file uploads with progress via `call()`, JSON endpoints, and durable background jobs in **pure Java `.lynj` files** — with **zero Maven/Gradle runtime dependencies**, **zero Node.js build step**, and **0 bytes of JavaScript** shipped for static components.
 
@@ -68,6 +68,9 @@ public LynNode TaskList() {
 
 # Or run the included zero-JS Drag-and-Drop TaskBoard showcase
 ./bin/lynj serve examples/taskboard --port 8084
+
+# The same app written for a newer Java (java11, java17, java21 or java25)
+JAVA_HOME=/path/to/jdk21 ./bin/lynj serve examples/java21/taskboard --port 8084
 ```
 
 Open `http://127.0.0.1:8084/` for the app, `http://127.0.0.1:8084/_lyn/studio` for **Lyn Studio**, and `http://127.0.0.1:8084/_lyn/admin` for **Lyn Admin**.
@@ -91,6 +94,7 @@ For AI coding assistants and LLMs, see [llms.txt](llms.txt).
 | Guide | Topic |
 |---|---|
 | [Getting Started](docs/getting-started.md) | Requirements (JDK 8–latest), Maven/JAR install, project layout |
+| [Demo Apps](docs/demo-apps.md) | The four apps in `examples/`, each written for Java 8, 11, 17, 21 and 25: how to run them, what differs |
 | [Common Snippets](docs/snippets.md) | Copy-pasteable `.lynj` & Java patterns |
 | [CLI Reference](docs/cli.md) | `lynj new`, `serve`, `check`, `list`, `compile`, `queue:work`, `lsp` |
 | [Components & State](docs/components.md) | `state()`, derived expressions, `call()`, HTML5 DnD, `zIndexNext()` |
@@ -117,4 +121,4 @@ For AI coding assistants and LLMs, see [llms.txt](llms.txt).
 bin/test
 ```
 
-It compiles `src/main/java` to Java 8 bytecode, compiles the tests, and runs `dev.lyn.LynJavaTestSuite`, which also runs the browser runtime's tests in Node. It needs a JDK 8 or newer (`$JAVA_HOME`, else `javac` on `PATH`), `node` and `sqlite3`. CI runs it on JDK 8, 17, 25 and 27 (`.github/workflows/tests.yml`).
+It compiles `src/main/java` to Java 8 bytecode, compiles the tests, and runs `dev.lyn.LynJavaTestSuite`, which also runs the browser runtime's tests in Node. It needs a JDK 8 or newer (`$JAVA_HOME`, else `javac` on `PATH`), `node` and `sqlite3`. CI runs it on JDK 8, 11, 17, 21, 25 and 27 (`.github/workflows/tests.yml`).

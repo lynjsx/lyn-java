@@ -91,6 +91,7 @@ line, so a page never gets JavaScript that doesn't run. This works:
   `(char) 66` gives `"B"` and `(int) 'A'` gives `65`. Reference casts (`(String) o`, `(List<Object>) get(rec, "tags")`)
   are there for javac and do nothing in the browser. `x instanceof String` (and `Integer`, `Double`, `Number`,
   `Boolean`, `List`, `Map`, `Set`, `Collection`) works.
+- **Java records** are plain objects in the browser: read a component with `get(task, "title")`, not `task.title()`.
 - **Lists inside records:** javac needs the cast and the browser accepts it, so a list held in a map is used as
   `map((List<Object>) get(item, "tags"), t -> (<em>{t}</em>))`.
 - **Java methods** on strings: `length`, `isEmpty`, `charAt`, `substring`, `indexOf`, `lastIndexOf`, `contains`,
@@ -115,7 +116,7 @@ line, so a page never gets JavaScript that doesn't run. This works:
 
 These don't translate and are compile errors at their line: `synchronized`, `assert`, try-with-resources, local and
 anonymous classes, method references (`String::valueOf`; write the lambda), streams (`list.stream()`; use `map`,
-`filter`, ...), `this`/`super`, switch expressions and text blocks, `String.format` (concatenate, or format on the
+`filter`, ...), `this`/`super`, switch expressions, text blocks and `instanceof` with a variable, `String.format` (concatenate, or format on the
 server), `new StringBuilder()` and other classes the browser doesn't have, server-only helpers (`rawHtml`, `validate`,
 `env`, `dispatchJob`, ...), and names the browser has no value for (a field of the file other than a `static final`
 constant, a method of a helper class in `src/`). Calling a server function from markup an island re-renders (not a
