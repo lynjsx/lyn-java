@@ -233,7 +233,9 @@ public final class JsxParser {
                     int exprEnd = findMatchingBrace(i, end);
                     if (exprEnd < 0) throw new CompileError("Unclosed '{' in attribute " + aName, file, lineAt(i), 1);
                     String inner = scanJava(i + 1, exprEnd, false).trim();
-                    attrs.add(new Attr(aName, "expr", inner));
+                    int from = i + 1;
+                    while (from < exprEnd && src.charAt(from) <= ' ') from++;
+                    attrs.add(new Attr(aName, "expr", inner, new int[] { from, exprEnd, lineAt(from) }));
                     i = exprEnd + 1;
                 } else {
                     throw new CompileError("Expected quoted string or {expr} for attribute " + aName, file, lineAt(i), 1);

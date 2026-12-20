@@ -6,7 +6,7 @@ Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or 
 
 | Command | Description |
 |---|---|
-| `lynj new <name>` | Scaffold a new `.lynj` project (`lyn.json`, `ui/pages/`, `public/`) |
+| `lynj new <name>` | Scaffold a new `.lynj` project (`lyn.json`, `ui/pages/`, `public/`, `.vscode/` for [debugging](studio-lsp-testing.md#debug-in-vs-code)). Existing files stay |
 | `lynj serve [dir]` | Start standalone JDK `HttpServer` + HMR + Lyn Studio (`/_lyn/studio`) |
 | `lynj check [dir]` | Compile and validate all `.lynj` files: Java errors, `<Component>` tags no file defines, and Java in event handlers the browser cannot run (`text`, `json`, or `github` format) |
 | `lynj list [dir]` | List discovered pages, HTTP endpoints, RPCs (functions browser code calls) and mesh-only functions |
@@ -37,7 +37,8 @@ lynj serve examples/taskboard \
 ```
 
 - `--host`: Bind interface (default `127.0.0.1`).
-- `--port`: TCP port (default `8084`).
+- `--port`: TCP port (default `8084`). When another server has it, the command says so and exits with 1.
+- `--reuse`: Exit with 0 when this project's dev server already runs on the port. VS Code's task uses it. Another project or program there is still an error.
 - `--prod`: Production mode: disables hot reload, `<meta name="lyn-hmr">`, `hmr.js`, `/_lyn/hmr` (returns `404`), and Studio; runtime assets are strictly tree-shaken (0 bytes JS on static MPA pages), and the process counts as production everywhere (`LYN_APP_SECRET` becomes required for sessions; a warning is printed at start-up when it is missing).
 - `--service`: Service-mesh node: every `/_lyn/rpc` call must carry a valid, unreplayed `X-Lyn-Service-Sig-V3`. Needs `LYN_SERVICE_SECRET` (the command exits otherwise). See [Microservices](microservices.md).
 - `--split`: Start a process for every `@Service` of the app; `--split=billing` starts only that one, `--split=billing=http://host:9001` uses one that runs elsewhere. `--split-port=9001` numbers their ports from there (free ones otherwise). See [Microservices](microservices.md).

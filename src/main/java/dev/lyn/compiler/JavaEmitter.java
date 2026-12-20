@@ -19,8 +19,10 @@ public final class JavaEmitter {
     static final List<String> CALL_SLOT_NAMES = Java8.listOf("data", "status", "error", "loading", "progress", "errorData", "code");
 
     public static final class EventBind {
-        private final int el; private final String event; private final String code;
-        public EventBind(int el, String event, String code) { this.el = el; this.event = event; this.code = code; }
+        private final int el; private final String event; private final String code; private final int[] at;
+        public EventBind(int el, String event, String code) { this(el, event, code, null); }
+        EventBind(int el, String event, String code, int[] at) { this.el = el; this.event = event; this.code = code; this.at = at; }
+        int[] at() { return at; }
         public int el() { return el; } public String event() { return event; } public String code() { return code; }
     }
 
@@ -794,7 +796,7 @@ public final class JavaEmitter {
                 parts.add(LynJson.quote(" data-pe-e=\"" + elId + "\""));
                 for (Attr ea : evAttrs) {
                     String evName = ea.name().substring(2).toLowerCase(Locale.ROOT);
-                    plan.events.add(new EventBind(elId, evName, ea.kind().equals("expr") ? flow.use(unit, ea.value(), env, true) : ea.value()));
+                    plan.events.add(new EventBind(elId, evName, ea.kind().equals("expr") ? flow.use(unit, ea.value(), env, true) : ea.value(), ea.at()));
                 }
                 for (Attr ra : reactAttrs) {
                     plan.attrs.add(new AttrBind(elId, ra.name(), flow.use(unit, ra.value(), env, false)));

@@ -26,6 +26,7 @@ public final class FileCompiler {
         private final Analysis analysis;
         private int[] lineMap = new int[0];
         private Set<String> serverCalls = Collections.emptySet();
+        private Map<String, String> debugJs = Collections.emptyMap();
 
         public CompiledFile(String file, String className, String fqcn, String hash, String javaCode,
                             Map<String, String> jsComponents, Map<String, CompMeta> meta, Analysis analysis) {
@@ -45,6 +46,8 @@ public final class FileCompiler {
         public String hash() { return hash; }
         public String javaCode() { return javaCode; }
         public Map<String, String> jsComponents() { return jsComponents; }
+        /** The code of interactive components with a source map to the .lynj file, when compiled for debugging. */
+        public Map<String, String> debugJs() { return debugJs; }
         public Map<String, CompMeta> meta() { return meta; }
         public Analysis analysis() { return analysis; }
 
@@ -77,6 +80,11 @@ public final class FileCompiler {
      * is a compile error rather than a ReferenceError.
      */
     public static CompiledFile compileAnalyzed(Analysis analysis, String className, Map<String, Analyzer.FnDef> projectFns) {
+        return compileAnalyzed(analysis, className, projectFns, false);
+    }
+
+    /** debug: also emit the browser code with source maps (CompiledFile.debugJs), for the dev server. */
+    public static CompiledFile compileAnalyzed(Analysis analysis, String className, Map<String, Analyzer.FnDef> projectFns, boolean debug) {
         String source = analysis.rawSource();
         String file = analysis.file();
         String hash = sha1Hex(source);
@@ -91,7 +99,8 @@ public final class FileCompiler {
             for (Analyzer.FnDef fn : projectFns.values()) if (!fn.isPrivate) publicFns.add(fn.name);
         }
         EmitResult emitted = new JavaEmitter(analysis, cls).emit();
-        JsResult js = new JsEmitter(analysis, emitted.plans(), publicFns).emit();
+        JsEmitter emitter = new JsEmitter(analysis, emitted.plans(), publicFns);
+        JsResult js = (debug ? emitter.forDebugging() : emitter).emit();
 
         String metaBlock = emitMetaMethods(js.meta());
         String javaCode = emitted.javaCode().replace("    // __LYN_META_SLOT__", metaBlock);
@@ -101,6 +110,7 @@ public final class FileCompiler {
         );
         cf.lineMap = buildLineMap(emitted.lineMarks(), javaCode);
         cf.serverCalls = js.serverCalls();
+        cf.debugJs = js.debug();
         return cf;
     }
 

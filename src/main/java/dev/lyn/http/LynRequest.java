@@ -23,6 +23,8 @@ public final class LynRequest {
     public String clientIp;
     /** Whether the client connected over HTTPS (the adapter says so, or a trusted proxy's X-Forwarded-Proto). */
     public boolean secure;
+    /** Set by LynApp: the request is the local developer's (the one who gets hot reload and Studio). */
+    public boolean localDeveloper;
     /** Outcome of LynService.verifyRequest for this request (null: not checked yet), so middleware and app agree. */
     public Boolean serviceVerified;
     /** An RPC of a visitor that the gateway forwarded to this service node: rate limits and middleware ran there. */

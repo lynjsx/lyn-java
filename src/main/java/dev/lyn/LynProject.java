@@ -76,6 +76,10 @@ public final class LynProject {
         /** @RateLimit on a page component (null: none); enforced like on RPCs and endpoints. */
         public RateLimitAnn rateLimit() { return rateLimit; }
         public CompEntry rateLimit(RateLimitAnn limit) { this.rateLimit = limit; return this; }
+        private String debugJs;
+        /** js() with a source map, which the dev server sends to the local developer (null: none). */
+        public String debugJs() { return debugJs; }
+        CompEntry debugJs(String js) { this.debugJs = js; return this; }
         private List<String> middleware = Collections.emptyList();
         /** @Middleware names on this page or layout, outermost first. */
         public List<String> middleware() { return middleware; }
@@ -420,6 +424,13 @@ public final class LynProject {
      *
      * @return map containing {@code code}, {@code css}, and {@code version} (equal to {@code code})
      */
+    /** Which project this is, for {@code lynj serve --reuse}: a hash, so the answer doesn't say where it is on disk. */
+    public static String projectId(Path root) {
+        Path dir = root.toAbsolutePath().normalize();
+        try { dir = dir.toRealPath(); } catch (IOException ignored) {}
+        return FileCompiler.sha1Hex("lyn-project:" + dir).substring(0, 16);
+    }
+
     public Map<String, String> hmrFingerprint() {
         String code = hmrCodeFingerprint();
         String css = hmrCssFingerprint();
@@ -603,7 +614,7 @@ public final class LynProject {
             for (Path p : paths) {
                 String cls = "F_" + buildId + "_" + (++seq) + "_" + FileCompiler.sha1Hex(p.toString()).substring(0, 8);
                 try {
-                    CompiledFile cf = FileCompiler.compileAnalyzed(analyses.get(p), cls, projectFns);
+                    CompiledFile cf = FileCompiler.compileAnalyzed(analyses.get(p), cls, projectFns, config.hmrEnabled());
                     newCompiledFiles.put(p, cf);
                     hashes.add(cf.hash());
                     Path srcOut = workDir.resolve("dev/lyn/compiled/" + cls + ".java");
@@ -649,7 +660,7 @@ public final class LynProject {
                         newComponents.put(cd.name, new CompEntry(
                             cd.name, instance, m, cf.jsComponents().getOrDefault(cd.name, ""),
                             cf.meta().get(cd.name), path.toString(), cd.line, cd.route, cd.auth, cd.permissions, cd.params
-                        ).rateLimit(cd.rateLimit).middleware(cd.middleware));
+                        ).rateLimit(cd.rateLimit).middleware(cd.middleware).debugJs(cf.debugJs().get(cd.name)));
                         if (cd.route != null) {
                             CompiledPattern pat = compilePattern(cd.route.path());
                             newPageRoutes.add(new PageRoute(
@@ -1123,9 +1134,11 @@ public final class LynProject {
 
     public String runtimeScriptsForCtx(ComponentContext ctx, Boolean spaOverride, Boolean devOverride) {
         List<String> compJs = new ArrayList<>();
+        dev.lyn.http.LynRequest req = Page.snapshot().request;
+        boolean debug = req != null && req.localDeveloper && config.hmrEnabled();
         for (String cname : ctx.usedComponents()) {
             CompEntry c = components.get(cname);
-            if (c != null && c.js() != null && !c.js().isEmpty()) compJs.add(c.js());
+            if (c != null && c.js() != null && !c.js().isEmpty()) compJs.add(debug && c.debugJs() != null ? c.debugJs() : c.js());
         }
         boolean dev = devOverride != null ? devOverride : config.hmrEnabled();
         boolean spa = spaOverride != null ? spaOverride : "spa".equals(config.navigation);

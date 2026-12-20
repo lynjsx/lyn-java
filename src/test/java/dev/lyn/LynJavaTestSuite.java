@@ -107,6 +107,9 @@ public final class LynJavaTestSuite {
             assertions += ConditionsTest.runAll();
         });
 
+        test("Debugging: handler statements in the dev server's source maps, no map in production or for others, lynj serve --reuse, .vscode files of lynj new", () -> {
+            assertions += DebugTest.runAll();
+        });
         test("Feature alignment 2026-12-18: /_lyn/rpc serves only what browser code calls, sqlite3 CLI binds values and runs transactions, queue:work and serve run the app's jobs", () -> {
             assertions += AlignTest.runAll();
         });

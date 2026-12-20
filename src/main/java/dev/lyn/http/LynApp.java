@@ -279,10 +279,11 @@ public final class LynApp {
 
         LynResponse res;
         try {
+            req.localDeveloper = hmrAllowed(req);
             if (req.path.equals("/_lyn/hmr")) {
                 // Handled BEFORE reloadIfChanged() so a broken .lynj still returns 200 with the updated code hash
                 if ((req.method.equals("GET") || req.method.equals("HEAD")) && hmrAllowed(req)) {
-                    res = LynResponse.json(project.hmrFingerprint(), 200, Java8.mapOf("Cache-Control", "no-store"));
+                    res = LynResponse.json(project.hmrFingerprint(), 200, Java8.mapOf("Cache-Control", "no-store", "X-Lyn-Project", LynProject.projectId(config.root)));
                 } else {
                     res = LynResponse.text("Not found", 404);
                 }
