@@ -1,0 +1,200 @@
+package taskboard.ui.pages;
+
+public List<Task> listTasks() {
+    return TaskBoardStore.list();
+}
+
+public Task createTask(String title, String priority) {
+    validate(
+        mapOf("title", title, "priority", priority),
+        stringMap("title", "required|min:2|max:120", "priority", "in:low,medium,high")
+    );
+    var task = TaskBoardStore.create(trim(title), priority);
+    liveNotify("tasks", mapOf("action", "create", "id", task.id()));
+    return task;
+}
+
+public Task moveTask(String id, String col) {
+    validate(
+        mapOf("id", id, "col", col),
+        stringMap("id", "required", "col", "required|in:todo,doing,done")
+    );
+    var task = TaskBoardStore.move(id, col);
+    liveNotify("tasks", mapOf("action", "move", "id", id, "col", col));
+    return task;
+}
+
+public Map<String, Object> deleteTask(String id) {
+    boolean ok = TaskBoardStore.remove(id);
+    liveNotify("tasks", mapOf("action", "delete", "id", id));
+    return mapOf("ok", ok, "id", id);
+}
+
+@Permission(value = "tasks.import", label = "Import Tasks (CSV)", group = "Tasks", enforce = false)
+public LynNode TaskAdminBadge() {
+    return (
+        <a class="btn" href="/_lyn/admin#tasks-audit">CSV Import</a>
+    );
+}
+
+public LynNode TaskBoard() {
+    TaskBoardStore.initAdminAndRbac();
+    List<Task> tasks = live("tasks", listTasks());
+    boolean canPurge = isAllowed("tasks.purge");
+    String filter = state("all");
+    String dragId = state("");
+    String dragOver = state("");
+    String newTitle = state("");
+    String newPrio = state("medium");
+    String formErr = state("");
+    boolean modalOpen = state(false);
+    int modalZ = state(1301);
+
+    LynCall uploader = call("/api/upload", mapOf("method", "POST", "lazy", true));
+
+    List<Task> visible = eq(filter, "all")
+        ? tasks
+        : filter(tasks, t -> eq(get(t, "priority"), filter));
+
+    Page.title("TaskBoard (" + size(visible) + ") — Lyn Java");
+
+    return (
+        <section>
+            <div class="tb-bar">
+                <div class="tb-filters">
+                    {map(listOf("all", "high", "medium", "low"), f -> (
+                        <button
+                            class={eq(filter, f) ? "btn active" : "btn"}
+                            onClick={() -> {
+                                filter = f;
+                                navigate(eq(f, "all") ? "/" : "/?priority=" + f, mapOf("shallow", true));
+                            }}
+                        >{upper(f)}</button>
+                    ))}
+                </div>
+                <div class="tb-actions">
+                    <TaskAdminBadge permission="tasks.import" />
+                    {is_allowed("audit.view") ? (
+                        <a class="btn" href="/_lyn/admin#tasks-audit">Audit Trail</a>
+                    ) : null}
+                    <span class="tb-pill" permission="admin.access">{canPurge ? "Admin Access" : "Console"}</span>
+                    <button class="btn primary" onClick={() -> {
+                        modalZ = zIndexNext("modal");
+                        formErr = "";
+                        modalOpen = true;
+                    }}>+ New Task</button>
+                </div>
+            </div>
+
+            <div class="board">
+                {map(listOf("todo", "doing", "done"), col -> (
+                    <div
+                        class={eq(dragOver, col) ? "col drag-over" : "col"}
+                        data-col={col}
+                        onDragOver={e -> { e.preventDefault(); dragOver = col; }}
+                        onDragLeave={() -> { if (eq(dragOver, col)) { dragOver = ""; } }}
+                        onDrop={e -> {
+                            e.preventDefault();
+                            String tid = dragId;
+                            dragId = "";
+                            dragOver = "";
+                            if (truthy(tid)) {
+                                moveTask(tid, col);
+                                tasks = listTasks();
+                            }
+                        }}
+                    >
+                        <div class="col-head">
+                            <span>{upper(col)}</span>
+                            <span class="col-count">{size(filter(visible, t -> eq(get(t, "col"), col)))}</span>
+                        </div>
+
+                        {map(filter(visible, t -> eq(get(t, "col"), col)), t -> (
+                            <article
+                                class="card"
+                                data-task-id={get(t, "id")}
+                                draggable="true"
+                                onDragStart={e -> { dragId = str(get(t, "id")); }}
+                                onDragEnd={() -> { dragId = ""; dragOver = ""; }}
+                            >
+                                <div class="card-top">
+                                    <span class="card-title">{get(t, "title")}</span>
+                                    <button class="btn danger" onClick={() -> {
+                                        deleteTask(str(get(t, "id")));
+                                        tasks = listTasks();
+                                    }}>&times;</button>
+                                </div>
+                                <div class="card-meta">
+                                    <span class={"prio prio-" + get(t, "priority")}>{get(t, "priority")}</span>
+                                    <span>#{get(t, "id")}</span>
+                                </div>
+                            </article>
+                        ))}
+                    </div>
+                ))}
+            </div>
+
+            <div class="panel">
+                <h3>Attachment Upload (Live Progress via call())</h3>
+                <input type="file" onChange={e -> {
+                    Object f = e.target.files[0];
+                    if (truthy(f)) {
+                        uploader.run(f);
+                    }
+                }} />
+                {uploader.loading ? (
+                    <div class="progress-track">
+                        <div class="progress-fill" style={"width:" + uploader.progress + "%"}></div>
+                    </div>
+                ) : null}
+                {truthy(uploader.data) ? (
+                    <p class="ok">Uploaded {get(uploader.data, "filename")} ({get(uploader.data, "size")} bytes)</p>
+                ) : null}
+                {truthy(uploader.error) ? <p class="err">{uploader.error}</p> : null}
+            </div>
+
+            {modalOpen ? (
+                <div class="modal-backdrop" style={"z-index:" + modalZ}>
+                    <div class="modal">
+                        <h3>Create Task</h3>
+                        <div class="field">
+                            <label>Title</label>
+                            <input
+                                value={newTitle}
+                                placeholder="Ship Java 8+ reactive UI"
+                                onInput={e -> { newTitle = e.target.value; }}
+                            />
+                        </div>
+                        <div class="field">
+                            <label>Priority</label>
+                            <select value={newPrio} onChange={e -> { newPrio = e.target.value; }}>
+                                <option value="high">High</option>
+                                <option value="medium">Medium</option>
+                                <option value="low">Low</option>
+                            </select>
+                        </div>
+                        {truthy(formErr) ? <p class="err">{formErr}</p> : null}
+                        <div class="tb-bar" style="margin-bottom:0">
+                            <button class="btn" onClick={() -> {
+                                zIndexRelease("modal", modalZ);
+                                modalOpen = false;
+                            }}>Cancel</button>
+                            <button class="btn primary" onClick={() -> {
+                                try {
+                                    createTask(newTitle, newPrio);
+                                    tasks = listTasks();
+                                    newTitle = "";
+                                    zIndexRelease("modal", modalZ);
+                                    modalOpen = false;
+                                } catch (Exception err) {
+                                    formErr = err.getMessage();
+                                }
+                            }}>Save Task</button>
+                        </div>
+                    </div>
+                </div>
+            ) : null}
+            <SizeCheck />
+        </section>
+    );
+}

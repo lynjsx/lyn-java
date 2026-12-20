@@ -1,0 +1,16 @@
+package site.ui.api;
+
+@Route("/api/products")
+public List<Product> apiProducts() {
+    return SiteStore.products();
+}
+
+@Route("/api/cart")
+public List<CartLine> apiCart() {
+    return SiteStore.cartItems();
+}
+
+@Route("/api/stats")
+public ShopStats apiStats() {
+    return SiteStore.stats();
+}
