@@ -7,6 +7,7 @@ import dev.lyn.events.LynEvents;
 import dev.lyn.queue.LynQueue;
 import dev.lyn.util.Java8;
 import dev.lyn.util.LogText;
+import dev.lyn.util.Records;
 
 import java.util.*;
 import java.util.function.*;
@@ -291,10 +292,18 @@ public abstract class LynBase {
             int idx = ((Number) key).intValue();
             return (idx >= 0 && idx < l.size()) ? l.get(idx) : fallback;
         }
+        if (key != null && Records.isRecord(obj)) {
+            Object v = Records.get(obj, String.valueOf(key));
+            return v != null ? v : fallback;
+        }
         return fallback;
     }
 
+    /** A record as the map the browser has in its place (its JSON); any other value as it is. */
+    private static Object recordAsMap(Object v) { return Records.isRecord(v) ? Records.toMap(v) : v; }
+
     protected static int size(Object v) {
+        v = recordAsMap(v);
         if (v instanceof Collection<?>) return ((Collection<?>) v).size();
         if (v instanceof Map<?, ?>) return ((Map<?, ?>) v).size();
         if (v instanceof String) return ((String) v).length();
@@ -429,12 +438,14 @@ public abstract class LynBase {
     }
 
     protected static List<String> keys(Object m) {
+        m = recordAsMap(m);
         List<String> out = new ArrayList<>();
         if (m instanceof Map<?, ?>) for (Object k : ((Map<?, ?>) m).keySet()) out.add(str(k));
         return out;
     }
 
     protected static List<Object> values(Object m) {
+        m = recordAsMap(m);
         return m instanceof Map<?, ?> ? new ArrayList<Object>(((Map<?, ?>) m).values()) : new ArrayList<Object>();
     }
 
@@ -504,6 +515,7 @@ public abstract class LynBase {
 
     /** A copy of the map with key set to value: state updates replace a map instead of changing it. */
     protected static Map<String, Object> withKey(Object m, Object key, Object value) {
+        m = recordAsMap(m);
         Map<String, Object> out = new LinkedHashMap<>();
         if (m instanceof Map<?, ?>) for (Map.Entry<?, ?> e : ((Map<?, ?>) m).entrySet()) out.put(str(e.getKey()), e.getValue());
         out.put(str(key), value);

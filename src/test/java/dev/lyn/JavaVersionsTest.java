@@ -9,7 +9,7 @@ import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
 
-/** The demo apps in examples/, and what newer Java needs of the framework: text blocks in server functions. */
+/** The demo apps in examples/, and what newer Java needs of the framework: records as data, text blocks in server functions. */
 public final class JavaVersionsTest {
     private static final int JDK = jdk();
     private static int assertions = 0;
@@ -31,6 +31,7 @@ public final class JavaVersionsTest {
         try {
             rosterDeletesNothingForNull();
             if (JDK >= 15) textBlocksInServerFunctions();
+            if (JDK >= 16) recordsAsData();
         } finally {
             resetAll();
         }
@@ -96,5 +97,30 @@ public final class JavaVersionsTest {
         app.get("/").assertOk();
         app.rpc("note", "Ann").assertOk()
             .assertJsonPath("result", "Say \"{ hi\", it's // not a comment\n/* nor this: \"\"\" ( [\nAnn");
+    }
+
+    /** A record is an object with its components, in their order, in JSON and for get(), size(), keys() and withKey(). */
+    private static void recordsAsData() throws IOException {
+        LynAppTester app = app(String.join("\n",
+            "public List<Point> points() { return List.of(new Point(\"b\", 2, null), new Point(\"a\", 1, new Tag(\"red\"))); }",
+            "public Map<String, Object> helpers() {",
+            "    var p = new Point(\"b\", 2, null);",
+            "    return mapOf(\"name\", get(p, \"name\"), \"none\", get(p, \"nope\", \"-\"), \"size\", size(p), \"keys\", keys(p),",
+            "        \"with\", withKey(p, \"x\", 5), \"sorted\", sortBy(points(), \"name\", false));",
+            "}",
+            "public LynNode Home() {",
+            "    List<Point> rows = state(points());",
+            "    return (<ul onClick={() -> { rows = points(); helpers(); }}>{map(rows, p -> (<li>{get(p, \"name\")}={get(p, \"x\")}</li>))}</ul>);",
+            "}"),
+            "Point.java", "package dev.lyn.compiled;\npublic record Point(String name, int x, Tag tag) {}\n",
+            "Tag.java", "package dev.lyn.compiled;\n/** Not public: its components are read all the same. */\nrecord Tag(String color) {}\n");
+        String b = "{\"name\":\"b\",\"x\":2,\"tag\":null}";
+        String a = "{\"name\":\"a\",\"x\":1,\"tag\":{\"color\":\"red\"}}";
+        app.rpc("points").assertOk().assertSee("[" + b + "," + a + "]");
+        app.rpc("helpers").assertOk()
+            .assertSee("{\"name\":\"b\",\"none\":\"-\",\"size\":3,\"keys\":[\"name\",\"x\",\"tag\"],")
+            .assertSee("\"with\":{\"name\":\"b\",\"x\":5,\"tag\":null},\"sorted\":[" + a + "," + b + "]");
+        app.get("/").assertOk().assertSee("color").assertDontSee("Point[");
+        ok(app.get("/").body().replaceAll("<!--.*?-->", "").contains("b=2"), "A record's components are rendered");
     }
 }

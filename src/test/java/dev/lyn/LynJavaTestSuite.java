@@ -110,7 +110,7 @@ public final class LynJavaTestSuite {
         test("Feature alignment 2026-12-18: /_lyn/rpc serves only what browser code calls, sqlite3 CLI binds values and runs transactions, queue:work and serve run the app's jobs", () -> {
             assertions += AlignTest.runAll();
         });
-        test("Demo apps per Java version: the roster answers a call that names no shift; text blocks in server functions", () -> {
+        test("Demo apps per Java version: the roster answers a call that names no shift; records as data, text blocks in server functions", () -> {
             assertions += JavaVersionsTest.runAll();
         });
 
