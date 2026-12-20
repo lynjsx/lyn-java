@@ -135,3 +135,28 @@ public LynNode ValParens(boolean admin) {
     String tail = "-" + (n > 0 && !admin ? "a" : "b");
     return (<p data-go="" onClick={() -> { n++; }}>{label}{tail}</p>);
 }
+
+// state() variables that the body assigns are computed, as plain locals are
+public LynNode CsIfElse() {
+    int n = state(0);
+    String level = state("low");
+    if (n > 1) { level = "high"; } else { level = "low"; }
+    return (<p data-go="" onClick={() -> { n++; }}>{level} {n}</p>);
+}
+
+public LynNode CsChain() {
+    int n = state(1);
+    long twice = state(0);
+    var shown = state("start");
+    twice = n * 2;
+    if (twice > 2) shown = "over " + twice;
+    return (<p data-go="" onClick={() -> { n++; }}>{shown}{map(listOf("a", "b"), x -> (<i>{x + twice}</i>))}</p>);
+}
+
+// ... once, on the server, when nothing they read is state
+public LynNode CsNone(boolean admin) {
+    int n = state(0);
+    String role = state("guest");
+    if (admin) role = "boss";
+    return (<p data-go="" onClick={() -> { n++; }}>{role} {n}</p>);
+}

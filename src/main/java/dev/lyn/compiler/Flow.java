@@ -85,6 +85,62 @@ final class Flow {
         return new Flow(body, file, comp);
     }
 
+    /**
+     * A component's body in which `String x = state(init);` is `String x = init;` when the body assigns x: such a variable is
+     * computed, so it is a local like any other from here on, which the browser recomputes if it depends on state. One that
+     * an event handler changes too is an error: the next state change would overwrite what the handler set.
+     */
+    static String computedStates(String name, String body, String file, int line, int bodyLine, List<JsxNode> jsx) {
+        if (!body.contains("state")) return body;
+        CompDef comp = new CompDef(name, Collections.<Param>emptyList(), body, Collections.<String>emptyList(), line, null, null, null);
+        comp.bodyLine = bodyLine;
+        Flow flow = new Flow(body, file, comp);
+        flow.jsx = jsx;
+        StringBuilder out = new StringBuilder(body);
+        for (Stmt d : flow.body) {
+            if (d.kind != Kind.DECL || d.inits.get(0) == null || !Analyzer.isWholeCall(d.inits.get(0), "state")) continue;
+            String var = d.names.get(0);
+            Stmt assigned = firstAssignment(flow.body.subList(d.index + 1, flow.body.size()), var, flow.src);
+            if (assigned == null) continue;
+            if (flow.browserChanges(var)) {
+                throw flow.err(assigned.from, "state variable \"" + var + "\" is computed in the component body and also changed in an event handler. "
+                    + "Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it");
+            }
+            // Spaces instead of `state(` and `)`, so every position stays where it was
+            int open = flow.src.indexOf('(', d.exprFrom), close = Analyzer.findMatchingDelim(flow.src, open, '(', ')');
+            boolean empty = Java8.isBlank(flow.src.substring(open + 1, close));
+            for (int i = d.exprFrom; i <= open; i++) if (out.charAt(i) != '\n') out.setCharAt(i, ' ');
+            out.setCharAt(close, ' ');
+            if (empty) out.replace(d.exprFrom, d.exprFrom + 4, "null");
+        }
+        return out.toString();
+    }
+
+    private static Stmt firstAssignment(List<Stmt> list, String var, String src) {
+        for (Stmt s : list) {
+            if (s.kind == Kind.ASSIGN && s.name.equals(var)) return s;
+            List<String> code = new ArrayList<>(s.headers);
+            if (s.kind != Kind.OTHER && s.exprTo > s.exprFrom) code.add(src.substring(s.exprFrom, s.exprTo));
+            for (String c : code) if (assignedIn(c).contains(var) && !c.contains("->")) return s;
+            Stmt inner = firstAssignment(s.kids, var, src);
+            if (inner != null) return inner;
+        }
+        return null;
+    }
+
+    /** Whether an event handler or a call() callback changes a variable: `x = ...`, `x[0]++`, `x.add(...)`. */
+    private boolean browserChanges(String var) {
+        Pattern part = Pattern.compile("(?<![\\w$.])" + Pattern.quote(var) + "(?:\\s*\\.\\s*(?:add|addAll|remove|removeIf|put|putAll|putIfAbsent|set|clear|sort)\\s*\\("
+            + "|(?:\\s*\\.\\s*[\\w$]+|\\s*\\[[^\\]]*\\])+\\s*(?:\\+\\+|--|(?:[-+*/%&|^]|<<|>>>?)?=(?!=)))");
+        Fragment2 changes = (code, handler) -> handler && !declaredIn(code).contains(var)
+            && (assignedIn(code).contains(var) || part.matcher(blankStrings(code)).find());
+        for (Stmt d : body) {
+            if (d.kind == Kind.DECL && d.inits.get(0) != null && Analyzer.isWholeCall(d.inits.get(0), "call")
+                && d.inits.get(0).contains("->") && changes.at(d.inits.get(0), true)) return true;
+        }
+        return eachFragment(src, false, changes);
+    }
+
     int line(int pos) {
         int l = comp.bodyLine > 0 ? comp.bodyLine : comp.line;
         for (int i = 0; i < pos && i < src.length(); i++) if (src.charAt(i) == '\n') l++;
@@ -788,8 +844,7 @@ final class Flow {
         if (isReactiveKind(before)) {
             if (c.mode == NO) {
                 throw err(s.from, "`" + s.name + "` is state, and the component's body runs once, on the server: an if that reads state can't "
-                    + "change it when the state changes. Change it in an event handler, or write the limit into its first value "
-                    + "(state(...))");
+                    + "change it when the state changes. Change it in an event handler, or compute a local of its own from it");
             }
             return; // its first value
         }
@@ -1677,7 +1732,7 @@ final class Flow {
             }
             String code = names(a.value(), h, mine, fn);
             changed |= !code.equals(a.value());
-            out.add(code.equals(a.value()) ? a : new Attr(a.name(), a.kind(), code));
+            out.add(code.equals(a.value()) ? a : new Attr(a.name(), a.kind(), code, a.at()));
         }
         return changed ? out : attrs;
     }
@@ -1712,6 +1767,17 @@ final class Flow {
 
     /** The names code assigns: x = ..., x += ..., x++, --x (not in strings). */
     static Set<String> assignedIn(String raw) {
+        String code = blankStrings(raw);
+        Set<String> out = new LinkedHashSet<>();
+        Matcher m = ASSIGNED.matcher(code);
+        while (m.find()) out.add(m.group(1));
+        m = PRE_STEP.matcher(code);
+        while (m.find()) out.add(m.group(1));
+        return out;
+    }
+
+    /** The code with spaces for its comments and the text of its strings. */
+    private static String blankStrings(String raw) {
         StringBuilder code = new StringBuilder(blankComments(raw));
         for (int i = 0; i < code.length(); i++) {
             char c = code.charAt(i);
@@ -1720,12 +1786,7 @@ final class Flow {
             for (int k = i + 1; k < e - 1; k++) code.setCharAt(k, ' ');
             i = e - 1;
         }
-        Set<String> out = new LinkedHashSet<>();
-        Matcher m = ASSIGNED.matcher(code);
-        while (m.find()) out.add(m.group(1));
-        m = PRE_STEP.matcher(code);
-        while (m.find()) out.add(m.group(1));
-        return out;
+        return code.toString();
     }
 
     // ---------------------------------------------------------------------------------------------------------------

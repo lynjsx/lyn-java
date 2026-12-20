@@ -144,9 +144,58 @@ public final class LynCli {
             ""
         ));
 
+        writeVsCode(out, dir.resolve(".vscode"));
+
         out.println("Created Lyn Java app in " + dir);
         out.println("Run: lynj serve " + args[0]);
         return 0;
+    }
+
+    /** Debugging in VS Code (docs/studio-lsp-testing.md, "Debug in VS Code"). */
+    private static void writeVsCode(PrintStream out, Path dir) throws IOException {
+        Files.createDirectories(dir);
+        writeNew(out, dir.resolve("launch.json"), String.join("\n",
+            "{",
+            "  \"version\": \"0.2.0\",",
+            "  \"configurations\": [",
+            "    {",
+            "      \"name\": \"Lyn: browser only\",",
+            "      \"type\": \"chrome\",",
+            "      \"request\": \"launch\",",
+            "      \"url\": \"http://127.0.0.1:8084\",",
+            "      \"webRoot\": \"${workspaceFolder}\",",
+            "      \"preLaunchTask\": \"lynj serve\",",
+            "      \"skipFiles\": [\"**/_lyn/**\"]",
+            "    }",
+            "  ]",
+            "}",
+            ""
+        ));
+        writeNew(out, dir.resolve("tasks.json"), String.join("\n",
+            "{",
+            "  \"version\": \"2.0.0\",",
+            "  \"tasks\": [",
+            "    {",
+            "      \"label\": \"lynj serve\",",
+            "      \"type\": \"shell\",",
+            "      \"command\": \"lynj serve --reuse\",",
+            "      \"options\": { \"cwd\": \"${workspaceFolder}\" },",
+            "      \"isBackground\": true,",
+            "      \"problemMatcher\": {",
+            "        \"owner\": \"lyn\",",
+            "        \"pattern\": { \"regexp\": \"^(__lyn_none__)(\\\\d+)(.*)$\", \"file\": 1, \"line\": 2, \"message\": 3 },",
+            "        \"background\": {",
+            "          \"activeOnStart\": true,",
+            "          \"beginsPattern\": \"^__lyn_none__$\",",
+            "          \"endsPattern\": \"^Lyn Java (\\\\S+ serving|dev server already running at) \"",
+            "        }",
+            "      }",
+            "    }",
+            "  ]",
+            "}",
+            ""
+        ));
+        writeNew(out, dir.resolve("settings.json"), "{\n  \"debug.allowBreakpointsEverywhere\": true\n}\n");
     }
 
     /** A scaffolded file, unless the directory already has one: "lynj new ." in an existing app must not replace it. */
@@ -392,6 +441,32 @@ public final class LynCli {
         return s.replaceAll("([a-z0-9])([A-Z])", "$1-$2").toLowerCase(Locale.ROOT);
     }
 
+    private static boolean portTaken(String host, int port) {
+        try (java.net.ServerSocket s = new java.net.ServerSocket()) {
+            s.bind(new java.net.InetSocketAddress(host, port));
+            return false;
+        } catch (java.net.BindException e) {
+            // (an address this computer doesn't have, or a port below 1024, says so itself when the server starts)
+            return String.valueOf(e.getMessage()).contains("in use");
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** Whether the server at host:port is the dev server of the project in root. */
+    private static boolean servesProject(String host, int port, Path root) {
+        String at = host.equals("0.0.0.0") || host.equals("::") ? "127.0.0.1" : host;
+        try {
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL("http", at, port, "/_lyn/hmr").openConnection(java.net.Proxy.NO_PROXY);
+            c.setConnectTimeout(3000);
+            c.setReadTimeout(3000);
+            c.setInstanceFollowRedirects(false);
+            return dev.lyn.LynProject.projectId(root).equals(c.getHeaderField("X-Lyn-Project"));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private static int cmdServe(String[] args, PrintStream out, PrintStream err) throws Exception {
         Path dir = Paths.get(".");
         String host = "127.0.0.1";
@@ -399,6 +474,7 @@ public final class LynCli {
         boolean forceProd = false;
         boolean serviceOnly = false;
         boolean noWorker = false;
+        boolean reuse = false;
         String splitSpec = null;
         int splitPort = 0;
 
@@ -411,6 +487,7 @@ public final class LynCli {
             else if (a.equals("--prod")) forceProd = true;
             else if (a.equals("--service")) serviceOnly = true;
             else if (a.equals("--no-worker")) noWorker = true;
+            else if (a.equals("--reuse")) reuse = true;
             else if (a.equals("--split")) {
                 boolean spec = i + 1 < args.length && !args[i + 1].startsWith("-") && (args[i + 1].contains("=") || !Files.isDirectory(Paths.get(args[i + 1])));
                 splitSpec = spec ? args[++i] : "*";
@@ -433,6 +510,17 @@ public final class LynCli {
         if (serviceOnly) cfg.serviceOnly = true;
         if (cfg.serviceOnly && LynService.serviceSecret() == null) {
             err.println("A service node (--service / \"service_only\": true) needs LYN_SERVICE_SECRET to verify callers.");
+            return 1;
+        }
+
+        // Before the app is built and its services start: they would do so for nothing
+        if (port > 0 && portTaken(host, port)) {
+            String addr = host + ":" + port;
+            if (reuse && servesProject(host, port, cfg.root)) {
+                out.println("Lyn Java dev server already running at http://" + addr);
+                return 0;
+            }
+            err.println(addr + " is already in use by another server: stop it, or choose another port with --port");
             return 1;
         }
 
@@ -953,7 +1041,7 @@ public final class LynCli {
             "",
             "Usage:",
             "  lynj new <name>                       Scaffold a new .lynj project",
-            "  lynj serve [dir] [--port 8084] [--host 127.0.0.1] [--prod] [--service] [--no-worker] [--split=svc=url,...]",
+            "  lynj serve [dir] [--port 8084] [--host 127.0.0.1] [--reuse] [--prod] [--service] [--no-worker] [--split=svc=url,...]",
             "  lynj check [dir] [--format text|json|github]",
             "  lynj list [dir] [--json]              List pages, endpoints & server RPCs",
             "  lynj compile <file.lynj> [--js]       Print compiled Java SSR or JS island code",

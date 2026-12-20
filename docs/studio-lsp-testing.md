@@ -52,6 +52,77 @@ Point VS Code, Neovim, Helix, IntelliJ LSP4IJ, or Emacs `eglot` at `./bin/lynj l
 - Autocompletion for `state`, `call`, `live`, `context`, `navigate`, `zIndexNext`, `Page.*`, `validate`, `@Route`, `@Auth`, `@Admin`, `isAllowed`, `is_allowed`, `@RateLimit`
 - Markdown hover documentation (`textDocument/hover`)
 
+## Debug in VS Code
+
+`lynj new` writes `.vscode/launch.json`, `tasks.json` and `settings.json`. Open the project folder, press F5 and pick:
+
+| Option | What it does | Port |
+|---|---|---|
+| **Lyn: browser only** | Starts `lynj serve --reuse` (or uses the one that already runs), then opens Chrome. Breakpoints in event handlers of `.lynj` files stop there | 8084 |
+
+Set the breakpoint on a statement inside a handler, such as `count = count + 1;` in `onClick={() -> { ... }}`. `lynj` must be
+on your `PATH`; otherwise write its full path in `tasks.json`.
+
+- There is no option for server code: VS Code's Java debugger takes breakpoints in `.java` files only, not in `.lynj` files.
+- A component's body, the expressions in its markup and `call(...)` callbacks have no breakpoints in the browser. Only event
+  handlers do.
+- If Chrome's DevTools are open too, both VS Code and DevTools stop. Close one of them.
+- Only the dev server sends source maps, and only to a browser on the same computer (as with hot reload). They name the
+  `.lynj` file on disk and contain the code of the event handlers, which the browser has anyway. `--prod` pages have none.
+
+For a project that has no `.vscode` folder, write the files yourself. `.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Lyn: browser only",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8084",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "lynj serve",
+      "skipFiles": ["**/_lyn/**"]
+    }
+  ]
+}
+```
+
+`.vscode/tasks.json`:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "lynj serve",
+      "type": "shell",
+      "command": "lynj serve --reuse",
+      "options": { "cwd": "${workspaceFolder}" },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": { "regexp": "^(__lyn_none__)(\\d+)(.*)$", "file": 1, "line": 2, "message": 3 },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "^Lyn Java (\\S+ serving|dev server already running at) "
+        }
+      }
+    }
+  ]
+}
+```
+
+`.vscode/settings.json`:
+
+```json
+{
+  "debug.allowBreakpointsEverywhere": true
+}
+```
+
 ## Errors Point at `.lynj` Lines
 
 `.lynj` files are compiled to Java classes named like `dev.lyn.compiled.F_1_1_6ca81547`. Lyn records which `.lynj` line every generated line comes from, so you never have to read the generated code:

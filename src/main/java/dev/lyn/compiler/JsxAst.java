@@ -13,11 +13,19 @@ public final class JsxAst {
         private final String kind; // "string", "expr", "bool"
         private final String value;
 
-        public Attr(String name, String kind, String value) {
+        /** {from, to, line}: where an "expr" value stands in the source (null: not known). */
+        private final int[] at;
+
+        public Attr(String name, String kind, String value) { this(name, kind, value, null); }
+
+        Attr(String name, String kind, String value, int[] at) {
             this.name = name;
             this.kind = kind;
             this.value = value;
+            this.at = at;
         }
+
+        int[] at() { return at; }
 
         public String name() { return name; }
         public String kind() { return kind; }

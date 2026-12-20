@@ -74,6 +74,10 @@ const CASES = {
   SgOther: each(['- one -', 'guest one two', 'guest two two', 'end two', '- one two'], ['- one -', '- one two', '- two two', 'end two', '- one two']),
   SfUnknown: each(['0 set set other true', '1 null null other other'], ['0 set set other true', '1 set null other other']),
   SfVar: same(['2 few false', '1 few true', '1 many false']),
+  CsIfElse: same(['low 0', 'low 1', 'high 2', 'high 3']),
+  CsChain: same(['starta2b2', 'over 4a4b4', 'over 6a6b6']),
+  CsNone: each(['guest 0', 'guest 1'], ['boss 0', 'boss 1']),
+  ShState: each(['guest 0', 'guest 1', 'many 2'], ['TOPSECRET 0', 'TOPSECRET 1', 'many 2']),
   SdCall: each(['guest 0', 'guest 1'], [/^\S+ 0$/, /^success 1$/]),
 };
 

@@ -189,7 +189,8 @@ public final class BrowserRuntime {
         }
         for (String c : compScripts) {
             if (c == null || c.isEmpty()) continue;
-            sb.append("<script data-lyn-components>\n").append(escapeInlineScript(c)).append("\n</script>\n");
+            // (the lines of a source map count from the tag)
+            sb.append("<script data-lyn-components>").append(c.contains("\n//# sourceMappingURL=") ? "" : "\n").append(escapeInlineScript(c)).append("\n</script>\n");
         }
         if (stateHtml != null && !stateHtml.isEmpty()) sb.append(stateHtml);
         return sb.toString();

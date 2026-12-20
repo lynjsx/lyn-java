@@ -41,7 +41,7 @@ public LynNode SearchBox() {
 - Initial values are evaluated in Java during SSR and serialized into `<script type="application/json" data-pe-state="i1">`.
 - Mutations inside `onClick`, `onInput`, `onChange`, `onSubmit`, `onDrop`, etc. compile to fine-grained DOM updates (text markers `<!--pe:t:N-->`, attribute bindings, and vnode blocks `<!--pe:b:N-->`).
 - Event handlers are always camelCase props (`onClick={...}`). An expression on a lowercase `on*` attribute (`onclick={user.bio}`) or on `srcdoc` is a compile error, because it would turn data into inline script or a same-origin document. Computed values for these attributes are also dropped at render time, on the server and in the browser. Literal values written in the source (`srcdoc="<p>Hi</p>"`) are unaffected.
-- **Effectively final in SSR**: Because event handlers only emit to JavaScript, state variables stay effectively final inside Java SSR lambdas (`filter(tasks, t -> ...)`).
+- **Effectively final in SSR**: Because event handlers only emit to JavaScript, state variables stay effectively final inside Java SSR lambdas (`filter(tasks, t -> ...)`). A variable that the body assigns can be read in a lambda in markup too: the compiler gives the lambda a copy.
 
 ## Derived Variables
 
@@ -56,7 +56,30 @@ List<Map<String, Object>> visible = eq(filter, "all")
 ```
 
 Whenever `tasks` or `filter` changes in the browser, `visible` recomputes automatically. A value that `if`s assign
-does too (see [Conditions: `if`](#conditions-if)).
+does too (see [Conditions: `if`](#conditions-if)). You may declare such a value with `state(...)`, to show readers that
+it changes on the page:
+
+```java
+public LynNode Level() {
+    int count = state(0);
+    String level = state("low");
+    if (count > 2) {
+        level = "high";
+    } else {
+        level = "low";
+    }
+    return (<button onClick={() -> { count++; }}>{level} {count}</button>);
+}
+```
+
+`level` starts at `"low"` and follows `count`. Because the body assigns it, it is a derived variable and works exactly
+like `String level = "low";`. If nothing it reads is state, it is computed once, on the server.
+
+Change a `state(...)` variable in one place: in the body, or in event handlers. The next state change would overwrite
+what a handler set, so both is a compile error (`state variable "level" is computed in the component body and also
+changed in an event handler`). Let handlers change one variable, and compute a second one from it. That also goes for
+a first value that depends on the visitor: write it into `state(...)` (`String tab = state(isAdmin ? "all" : "mine");`).
+`context()`, `live()` and `call()` variables can't be computed by an `if` on state: change them in handlers.
 
 A local that no state decides (`List<String> ids = loadIds();`, `String label = "Total";`, also one a loop or a
 `switch` on props fills) and that the markup or handlers of the rendered return use is computed once, on the server,

@@ -34,6 +34,10 @@ public final class JsEmitter {
         private final Map<String, String> components;
         private final Map<String, CompMeta> meta;
         private final Set<String> serverCalls;
+        private Map<String, String> debug = Collections.emptyMap();
+
+        /** Component -> its code with a source map, for the local developer's browser; only with JsEmitter.forDebugging(). */
+        public Map<String, String> debug() { return debug; }
 
         public JsResult(Map<String, String> components, Map<String, CompMeta> meta) {
             this(components, meta, Collections.<String>emptySet());
@@ -86,6 +90,14 @@ public final class JsEmitter {
         return out;
     }
 
+    private Map<String, String> debugJs;
+
+    /** Also emits each component's code with a source map (JsResult.debug). */
+    JsEmitter forDebugging() {
+        if (JsSourceMap.usable(analysis.rawSource())) debugJs = new LinkedHashMap<>();
+        return this;
+    }
+
     public JsResult emit() {
         Set<String> serverFns = new HashSet<>();
         for (FnDef fn : analysis.functions()) serverFns.add(fn.name);
@@ -102,11 +114,14 @@ public final class JsEmitter {
                 }
             }
             try {
+                boolean share = false;
                 try {
-                    emitComponent(comp, serverFns, compJs, compMeta, false);
+                    emitComponent(comp, serverFns, compJs, compMeta, false, false);
                 } catch (JavaToJs.TooManyExpansions e) {
-                    emitComponent(comp, serverFns, compJs, compMeta, true);
+                    share = true;
+                    emitComponent(comp, serverFns, compJs, compMeta, true, false);
                 }
+                if (debugJs != null && !compJs.get(comp.name).isEmpty()) emitComponent(comp, serverFns, compJs, compMeta, share, true);
             } catch (JavaToJs.UnsupportedCode u) {
                 throw unsupportedAt(comp, u);
             }
@@ -128,7 +143,7 @@ public final class JsEmitter {
         return new CompileError(u.getMessage(), analysis.file(), Math.max(1, comp.line), 1);
     }
 
-    private void emitComponent(CompDef comp, Set<String> serverFns, Map<String, String> compJs, Map<String, CompMeta> compMeta, boolean share) {
+    private void emitComponent(CompDef comp, Set<String> serverFns, Map<String, String> compJs, Map<String, CompMeta> compMeta, boolean share, boolean debug) {
         {
             BindingPlan plan = plans.get(comp.name);
             if (plan == null || !comp.isInteractive) {
@@ -146,6 +161,7 @@ public final class JsEmitter {
                 serverFns
             ).strict(projectFns, constants(analysis.fields())).with(plan.rawNames, plan.derivedHints);
             if (share) j2j.share();
+            if (debug) j2j.markLines();
 
             Set<String> modules = new LinkedHashSet<>();
             List<String> defParts = new ArrayList<>();
@@ -203,7 +219,7 @@ public final class JsEmitter {
             if (!plan.events.isEmpty()) {
                 List<String> evs = new ArrayList<>();
                 for (EventBind ev : plan.events) {
-                    JavaToJs.HandlerOut h = j2j.emitHandler(ev.code(), ev.event().equals("mount") ? "el" : "e");
+                    JavaToJs.HandlerOut h = j2j.emitHandler(ev.code(), ev.event().equals("mount") ? "el" : "e", false, ev.at());
                     evs.add("{ el: " + ev.el() + ", event: " + LynJson.quote(ev.event()) + ", fn: " + h.code() + " }");
                 }
                 defParts.add("events: [ " + String.join(", ", evs) + " ]");
@@ -254,6 +270,11 @@ public final class JsEmitter {
             String def = "{ " + String.join(", ", defParts) + " }", shared = j2j.sharedCode();
             if (!shared.isEmpty()) def = "(() => { " + shared + "return " + def + "; })()";
             String regJs = "__lyn.register(" + LynJson.quote(comp.name) + ", " + def + ");\n";
+            if (debug) {
+                String js = JsSourceMap.finish(regJs, compJs.get(comp.name), comp.name, analysis.file(), analysis.rawSource(), j2j.markedHandlers());
+                if (js != null) debugJs.put(comp.name, js);
+                return;
+            }
             List<String> modList = new ArrayList<>(modules);
             Collections.sort(modList);
             List<String> jvList = new ArrayList<>(j2j.usedJv());
@@ -268,6 +289,8 @@ public final class JsEmitter {
         "\\A([a-z_][A-Za-z0-9_]*)\\s*\\((.*)\\)\\z", java.util.regex.Pattern.DOTALL);
 
     private JsResult emitResult(Map<String, String> compJs, Map<String, CompMeta> compMeta) {
-        return new JsResult(compJs, compMeta, Collections.unmodifiableSet(new TreeSet<>(serverCalls)));
+        JsResult out = new JsResult(compJs, compMeta, Collections.unmodifiableSet(new TreeSet<>(serverCalls)));
+        if (debugJs != null) out.debug = debugJs;
+        return out;
     }
 }

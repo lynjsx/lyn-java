@@ -242,6 +242,18 @@ public final class JavaToJs {
      * is an expression returns it, as Java's lambda does.
      */
     public HandlerOut emitHandler(String rawCode, String defaultParam, boolean returnValue) {
+        return emitHandler(rawCode, defaultParam, returnValue, null);
+    }
+
+    /** The handlers translated so far, when their statements are marked for a source map (null: they aren't). */
+    private List<int[]> markedHandlers;
+    JavaToJs markLines() { markedHandlers = new ArrayList<>(); return this; }
+    List<int[]> markedHandlers() { return markedHandlers; }
+
+    /** at: where the handler stands in the source, {from, to, line} (null: not known). */
+    HandlerOut emitHandler(String rawCode, String defaultParam, boolean returnValue, int[] at) {
+        boolean marks = markedHandlers != null && at != null;
+        if (marks) markedHandlers.add(at);
         String code = rawCode == null ? "" : rawCode.trim();
         boolean prevAsync = needsAsync;
         needsAsync = false;
@@ -291,11 +303,14 @@ public final class JavaToJs {
         try {
             if (bodyRaw.startsWith("{") && bodyRaw.endsWith("}")) {
                 String inner = bodyRaw.substring(1, bodyRaw.length() - 1);
+                if (marks) inner = JsSourceMap.mark(inner, at[2] + JsSourceMap.newlines(code, code.length() - bodyRaw.length()));
                 bodyJs = emitBlockBody(inner, defaultParam.equals("el"));
             } else {
                 String exprJs = emitExpr(bodyRaw);
                 bodyJs = defaultParam.equals("el") || returnValue ? ("return " + exprJs + ";") : (exprJs + ";");
+                if (marks) bodyJs = JsSourceMap.lineMark(at[2] + JsSourceMap.newlines(code, code.length() - bodyRaw.length())) + bodyJs;
             }
+            if (marks) bodyJs += "\n";
         } finally {
             handlerDepth--;
             lambdaDepth = savedLambdaDepth;
@@ -352,6 +367,7 @@ public final class JavaToJs {
         "native", "transient", "volatile", "strictfp", "import", "package");
 
     private String emitStmt(String raw, boolean asReturn) {
+        if (JsSourceMap.isMark(raw)) return JsSourceMap.translated(raw);
         String st = stripComments(raw).trim();
         while (st.endsWith(";")) st = st.substring(0, st.length() - 1).trim();
         if (st.isEmpty()) return "";
@@ -1974,7 +1990,7 @@ public final class JavaToJs {
                 String v;
                 if (a.name().matches("on[A-Z].*")) {
                     v = a.kind().equals("expr")
-                        ? emitHandler(a.value(), a.name().equals("onMount") ? "el" : "e").code()
+                        ? emitHandler(a.value(), a.name().equals("onMount") ? "el" : "e", false, a.at()).code()
                         : "null";
                 } else if (a.kind().equals("string")) {
                     v = LynJson.quote(a.value());

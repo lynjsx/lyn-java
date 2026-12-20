@@ -1,5 +1,6 @@
 package dev.lyn;
 
+import dev.lyn.compiler.FileCompiler;
 import dev.lyn.http.DevServer;
 import dev.lyn.http.LynApp;
 import dev.lyn.testing.LynAppTester;
@@ -38,6 +39,7 @@ public final class ConditionsTest {
         fixtureInNode();
         compileErrors();
         keepsCompiling();
+        computedState();
         return assertions;
     }
 
@@ -51,7 +53,7 @@ public final class ConditionsTest {
         "SdMarkup", "SdHandler", "SdPage", "SdState", "SdCall",
         "SeLocal", "SeHide", "SeNot", "SeNested", "SeIf", "SeTernary", "SeInner", "SeShown", "SeBehind",
         "SfEquals", "SfAssign", "SfEager", "SfNull", "SfChosen", "SfParam",
-        "SgTwice", "SgElse", "SgValue", "SgNested", "SgLocal", "SgOpposite" };
+        "SgTwice", "SgElse", "SgValue", "SgNested", "SgLocal", "SgOpposite", "ShState" };
 
     private static void fixtureOverHttp() throws Exception {
         LynApp app = fixtureApp();
@@ -117,7 +119,10 @@ public final class ConditionsTest {
         { "computed after a return, read by a later one", "5", "before the first if that reads state", "String label;", "if (n > 1) return (<b onClick={() -> { n = 0; }}>x</b>);", "label = load(2);", SHOW },
         { "a condition the server decides from it", "5", "before the first if that reads state", "String label = \"\";", "if (n > 1) return (<b onClick={() -> { n = 0; }}>x</b>);",
             "int size = len(load(2));", "if (size > 3) return (<u>{n}</u>);", SHOW },
-        { "state changed by an if", "4", "is state, and the component's body runs once", "String label = \"\";", "if (n > 5) { n = 5; }", SHOW },
+        { "state changed by an if", "4", "state variable \"n\" is computed in the component body and also changed in an event handler", "String label = \"\";", "if (n > 5) { n = 5; }", SHOW },
+        { "state changed inside, by a handler", "4", "also changed in an event handler", "List<Object> xs = state(new ArrayList<Object>());", "if (n > 5) xs = listOf(1);", "return (<p onClick={() -> { n++; xs.add(n); }}>{size(xs)}</p>);" },
+        { "state changed by a call()", "4", "also changed in an event handler", "String label = state(\"\");", "if (n > 5) label = \"a\";", "var c = call(() -> { label = \"b\"; return load(1); });", SHOW },
+        { "a context changed by an if", "4", "is state, and the component's body runs once", "String label = context(\"label\", \"\");", "if (n > 5) { label = \"x\"; }", SHOW },
         { "a handler assigns a computed local", "4", "an event handler can't assign it", "String label = \"a\" + n;", "return (<p onClick={() -> { label = \"b\"; }}>{label}</p>);" },
         { "state() in an if", "3", "top level of a component", "if (n > 0) { int m = state(1); }", "String label = \"\";", SHOW },
         { "children in a return state chooses", "3", "`children` is markup the server rendered", "if (n > 0) return (<div>{children}</div>);", "return (<i onClick={() -> { n++; }}>0</i>);" },
@@ -186,6 +191,7 @@ public final class ConditionsTest {
         { "Map<String, Object> m = new LinkedHashMap<String, Object>(), o = new LinkedHashMap<>();", "m.put(\"a\", load(1));", "int[] xs = {1, 2}, ys[] = {};", "String label = str(get(m, \"a\")) + size(o) + xs.length;", SHOW },
         { "var size = n > 0 ? 1 : 2;", "Boolean some = n > 0 ? null : Boolean.TRUE;", "int mask = n & 3;", "String label = str(size) + mask;", "if (some != null & n < 9) label += \"!\";", SHOW },
         { "boolean first = load(1).isEmpty();", "if (n > 0) { first &= load(2).isEmpty() | n > 3; }", "String label = first ? \"first\" : \"not\";", SHOW },
+        { "String label = state(\"a\");", "label = \"b\";", "return (<p onClick={() -> { String label2 = \"label = 1\"; n++; }}>{map(listOf(1, 2), label3 -> (<i onClick={() -> { n = 2; }}>{label}{label3}</i>))}{n}</p>);" },
         { "long total = 0L;", "total += 5;", "double part = 1.5;", "boolean big = total > 3 && n > 0;", "String label = big ? \"big\" + part : \"small\" + total;", SHOW },
     };
 
@@ -194,6 +200,32 @@ public final class ConditionsTest {
             LynProject.CheckResult res = check(body);
             ok(res.ok(), String.join(" ", body) + "\n" + res.diagnostics());
         }
+    }
+
+    /** A state() variable that the body assigns compiles to what the plain local compiles to. */
+    private static void computedState() {
+        String[][] same = {
+            { "String level = state(\"low\");", "String level = \"low\";", "if (n > 2) { level = \"high\"; } else { level = \"low\"; }" },
+            { "var level = state(\"low\");", "var level = \"low\";", "if (n > 2) level = \"high\";" },
+            { "Object level = state();", "Object level = null;", "if (n > 2) level = \"high\";" },
+            { "long level = state( /* ( */ (1) );", "long level = (1);", "level += n;" },
+            { "int level = state(0); int more = state(0);", "int level = 0; int more = 0;", "level = n * 2; more = level + 1; level = more;" },
+            { "List<Object> level = state(new ArrayList<Object>());", "List<Object> level = new ArrayList<Object>();", "if (n > 2) level = listOf(1, 2);" },
+        };
+        String markup = "\n    return (<p onClick={() -> { n++; }}>{level}{n}</p>);\n}\n";
+        for (String[] c : same) {
+            String head = "public LynNode A() {\n    int n = state(0);\n    ";
+            FileCompiler.CompiledFile state = FileCompiler.compileSource(head + c[0] + "\n    " + c[2] + markup, "a.lynj", "A");
+            FileCompiler.CompiledFile plain = FileCompiler.compileSource(head + c[1] + "\n    " + c[2] + markup, "a.lynj", "A");
+            ok(state.jsComponents().get("A").equals(plain.jsComponents().get("A")), c[0] + " differs from the plain local:\n" + state.jsComponents().get("A"));
+            ok(state.jsComponents().get("A").contains("__pe.d("), c[0] + ": the browser recomputes it:\n" + state.jsComponents().get("A"));
+            ok(state.javaCode().replaceAll("\\s+", "").equals(plain.javaCode().replaceAll("\\s+", "")), c[0] + ": the server runs the same:\n" + state.javaCode());
+            ok(Arrays.equals(state.lineMap(), plain.lineMap()), c[0] + ": lines stay");
+        }
+        // Nothing it reads is state: the browser has no code for it
+        String js = FileCompiler.compileSource("public LynNode A(boolean admin) {\n    int n = state(0);\n    String level = state(\"user\");\n"
+            + "    if (admin) level = \"admin\";" + markup, "a.lynj", "A").jsComponents().get("A");
+        ok(!js.contains("__pe.d(") && !js.contains("\"admin\""), "computed once: " + js);
     }
 
     private static LynProject.CheckResult check(String... body) throws Exception {
