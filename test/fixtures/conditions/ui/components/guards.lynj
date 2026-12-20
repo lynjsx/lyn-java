@@ -412,3 +412,13 @@ public LynNode SgOther(boolean admin) {
     if (n == 0) return (<b data-go="" onClick={() -> { n++; said = word; }}>{a} {b} {said}</b>);
     return (<p data-go="" onClick={() -> { n++; }}>{a} {b} {said}</p>);
 }
+
+// A state() variable that the body computes keeps what only an admin's branch reads on the server, as a plain local does
+public LynNode ShState(boolean admin) {
+    int n = state(0);
+    String secret = secret();
+    String word = state("guest");
+    if (admin) word = secret;
+    if (n > 1) word = "many";
+    return (<p data-go="" onClick={() -> { n++; }}>{word} {n}</p>);
+}

@@ -383,8 +383,7 @@ public final class Analyzer {
                         if (pendingService != null) {
                             throw new CompileError("@Service has no effect on the component " + name + ": it names the service a server function runs in", file, line, 1);
                         }
-                        CompDef cd = analyzeComponent(name, params, body, line, pendingRoute, pendingAuth, pendingRate, pendingPerms, jsx);
-                        cd.bodyLine = bodyLine;
+                        CompDef cd = analyzeComponent(name, params, body, line, bodyLine, pendingRoute, pendingAuth, pendingRate, pendingPerms, jsx);
                         cd.middleware = pendingMw;
                         components.add(cd);
                     } else {
@@ -438,10 +437,12 @@ public final class Analyzer {
         return new Analysis(file, raw, src, jsx, imports, fields, components, functions);
     }
 
-    private CompDef analyzeComponent(String name, List<Param> params, String body, int line,
+    private CompDef analyzeComponent(String name, List<Param> params, String body, int line, int bodyLine,
                                      RouteAnn route, AuthAnn auth, RateLimitAnn rate, List<PermissionAnn> perms, List<JsxNode> jsx) {
+        body = Flow.computedStates(name, body, file, line, bodyLine, jsx);
         List<String> stmts = splitTopStatements(body);
         CompDef cd = new CompDef(name, params, body, stmts, line, route, auth, rate, perms);
+        cd.bodyLine = bodyLine;
 
         Pattern pVar = Pattern.compile("\\A(?:var|[A-Za-z_][A-Za-z0-9_.<>?,\\[\\]\\s]*?)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(.+)\\z", Pattern.DOTALL);
 
