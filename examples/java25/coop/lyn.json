@@ -1,0 +1,9 @@
+{
+  "title": "BayaniCoop — Member & Treasury Portal · Lyn Java",
+  "ui": "ui",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "dev": true,
+  "studio": true
+}
