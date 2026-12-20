@@ -1,0 +1,127 @@
+package taskboard.ui.api;
+
+/** Board KPI summary for the TaskBoard Admin Dashboard. */
+@Route("/api/admin/stats")
+@Admin(group = "Dashboard", type = Admin.STATS, title = "Board KPIs", order = 1)
+public Map<String, Object> adminBoardStats() {
+    TaskBoardStore.initAdminAndRbac();
+    return TaskBoardStore.stats();
+}
+
+/** Distribution of tasks by priority level. */
+@Route("/api/admin/priority-chart")
+@Admin(group = "Dashboard", type = Admin.CHART, title = "Tasks by Priority", order = 2)
+public Map<String, Object> adminPriorityChart() {
+    return mapOf("items", TaskBoardStore.priorityChart());
+}
+
+/** Searchable, sortable, CSV-exportable table of every task on the board. */
+@Route("/api/admin/tasks")
+@Admin(
+    group = "Tasks & Audit",
+    type = Admin.TABLE,
+    title = "All Tasks",
+    order = 1,
+    columns = {"id", "title", "col", "priority"}
+)
+public Map<String, Object> adminListTasks(String priority = "") {
+    var all = TaskBoardStore.list();
+    if (priority != null && !priority.isBlank()) {
+        var want = priority.trim().toLowerCase();
+        all = filter(all, t -> eq(get(t, "priority"), want));
+    }
+    return mapOf("items", all, "total", size(all));
+}
+
+/** Bulk import tasks from an uploaded CSV file (supports Dry Run validation). */
+@Route(value = "/api/admin/tasks/import", methods = {"POST"})
+@Permission(value = "tasks.import", label = "Import Tasks (CSV)", group = "Tasks", enforce = false)
+@Admin(
+    group = "Tasks & Audit",
+    type = Admin.IMPORT,
+    title = "Import Tasks (CSV)",
+    order = 2,
+    columns = {"title", "priority", "col"},
+    submitLabel = "Import Tasks"
+)
+public Map<String, Object> adminImportTasksCsv(UploadedFile file, boolean dryRun = false) {
+    if (file == null) {
+        return mapOf("ok", false, "error", "Upload a .csv file or paste CSV content");
+    }
+    var res = TaskBoardStore.importTasksCsv(file.text(), dryRun);
+    if (!dryRun && truthy(get(res, "ok"))) {
+        liveNotify("tasks", mapOf("action", "import", "imported", get(res, "imported")));
+    }
+    return res;
+}
+
+/** Chronological audit trail of task and team mutations. */
+@Route("/api/admin/audit")
+@Permission(value = "audit.view", label = "View Audit Log", group = "Audit", enforce = false)
+@Admin(group = "Tasks & Audit", type = Admin.LOG, title = "Audit Log", order = 3)
+public Map<String, Object> adminAuditLog() {
+    return mapOf("entries", TaskBoardStore.auditLog());
+}
+
+/** List of workspace accounts registered for TaskBoard. */
+@Route("/api/admin/users")
+@Admin(
+    group = "Team & Access",
+    type = Admin.TABLE,
+    title = "Workspace Users",
+    order = 1,
+    columns = {"id", "name", "email", "role"}
+)
+public Map<String, Object> adminListUsers() {
+    TaskBoardStore.initAdminAndRbac();
+    return mapOf("users", TaskBoardStore.listUsers());
+}
+
+/** Invite a new member to the TaskBoard workspace. */
+@Route(value = "/api/admin/users/invite", methods = {"POST"})
+@Permission(value = "team.manage", label = "Manage Team Members", group = "Team", enforce = false)
+@Admin(
+    group = "Team & Access",
+    type = Admin.FORM,
+    title = "Invite Team Member",
+    order = 2,
+    submitLabel = "Send Invite",
+    fields = {
+        @Admin.Field(name = "role", label = "Workspace Role", options = {"admin:Administrator", "lead:Sprint Lead", "viewer:Viewer"})
+    }
+)
+public Map<String, Object> adminInviteUser(String name, String email, String role = "viewer") {
+    validate(
+        mapOf("name", name, "email", email, "role", role),
+        stringMap("name", "required|min:2", "email", "required|email", "role", "in:admin,lead,viewer")
+    );
+    return mapOf("ok", true, "user", TaskBoardStore.inviteUser(name, email, role));
+}
+
+/** Server-only diagnostics card (never exposed on public /_lyn/rpc). */
+@Admin(group = "Operations", type = Admin.DETAIL, title = "Runtime Diagnostics", order = 1)
+public Map<String, Object> adminRuntimeDiagnostics() {
+    return mapOf(
+        "framework", "lyn-java",
+        "javaVersion", System.getProperty("java.version"),
+        "tasksCount", size(TaskBoardStore.list()),
+        "usersCount", size(TaskBoardStore.listUsers()),
+        "auditEvents", size(TaskBoardStore.auditLog())
+    );
+}
+
+/** Permanently remove all tasks in the Done column (admin-only action). */
+@Permission(value = "tasks.purge", label = "Purge Completed Tasks", group = "Tasks", enforce = false)
+@Admin(
+    group = "Operations",
+    type = Admin.ACTION,
+    title = "Purge Completed Tasks",
+    order = 2,
+    danger = true,
+    confirm = "Remove all completed (done) tasks from the board?"
+)
+public Map<String, Object> adminPurgeCompleted() {
+    var res = TaskBoardStore.purgeCompleted();
+    liveNotify("tasks", mapOf("action", "purge", "removed", get(res, "removed")));
+    return res;
+}
