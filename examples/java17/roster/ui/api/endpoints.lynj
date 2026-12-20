@@ -1,0 +1,16 @@
+package roster.ui.api;
+
+@Route("/api/roster")
+public RosterSummary apiRosterSummary() {
+    return RosterStore.apiSummary();
+}
+
+@Route("/api/shifts")
+public List<Shift> apiRosterShifts() {
+    return RosterStore.shifts();
+}
+
+@Route("/api/staff")
+public List<StaffWeek> apiRosterStaff() {
+    return RosterStore.employees();
+}
