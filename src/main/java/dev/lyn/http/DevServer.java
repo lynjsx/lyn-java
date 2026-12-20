@@ -202,11 +202,13 @@ public final class DevServer {
 
     /**
      * Closes the connection after this response: what follows a refused request must not be read as another one. The
-     * header is enough on current JDKs. JDK 8's server sends it and then reads on, unless its own flag is set too.
+     * header is enough on JDK 17 and later. The server of JDK 8 and 11 sends it and then reads on, unless its own flag
+     * is set too.
      */
     private static void endConnection(HttpExchange ex) {
         ex.getResponseHeaders().set("Connection", "close");
-        if (!System.getProperty("java.specification.version", "").startsWith("1.")) return;
+        String version = System.getProperty("java.specification.version", "");
+        if (!version.startsWith("1.") && Integer.parseInt(version) >= 17) return;
         try {
             java.lang.reflect.Field impl = ex.getClass().getDeclaredField("impl");
             impl.setAccessible(true);
