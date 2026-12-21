@@ -107,6 +107,10 @@ public final class LynJavaTestSuite {
             assertions += ConditionsTest.runAll();
         });
 
+        test("Studio .env view: the middle of secrets hidden by character, env/reveal behind Studio's guard and only for .env values", () -> {
+            assertions += StudioEnvTest.runAll();
+        });
+
         test("Feature alignment 2026-12-18: /_lyn/rpc serves only what browser code calls, sqlite3 CLI binds values and runs transactions, queue:work and serve run the app's jobs", () -> {
             assertions += AlignTest.runAll();
         });
