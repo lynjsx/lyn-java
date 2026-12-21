@@ -52,6 +52,7 @@ public final class LynStudio {
             return envReveal(req);
         }
         if ("GET".equals(m) && "/api/routes".equals(sub)) return LynResponse.json(routesPayload());
+        if ("GET".equals(m) && "/api/graph".equals(sub)) return graphPayload();
         if ("GET".equals(m) && "/api/live".equals(sub)) return LynResponse.json(project.liveHub().stats());
         if ("POST".equals(m) && "/api/live/notify".equals(sub)) {
             Map<String, Object> body = req.jsonMap();
@@ -201,6 +202,28 @@ public final class LynStudio {
         return Java8.linkedMap("pages", pages, "endpoints", eps, "rpcs", rpcs);
     }
 
+    /** Components, props, what renders what, and the contexts each component reads or writes. */
+    private LynResponse graphPayload() {
+        try {
+            return LynResponse.json(project.graph());
+        } catch (RuntimeException e) {
+            return LynResponse.json(Java8.linkedMap("error", "The component graph could not be built: " + e.getMessage()), 500);
+        }
+    }
+
+    /** The component graph view: one file, studio-graph.js, shared by every Lyn port. */
+    static String graphScript() {
+        try (java.io.InputStream in = LynStudio.class.getResourceAsStream("studio-graph.js")) {
+            if (in == null) return "";
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            return new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            return "";
+        }
+    }
+
     private Map<String, Object> diagnosticsPayload() {
         List<Map<String, Object>> files = new ArrayList<>();
         for (Map.Entry<Path, CompiledFile> e : project.compiledFiles().entrySet()) {
@@ -300,6 +323,7 @@ public final class LynStudio {
             "  <nav class=\"tb-center\">",
             "    <button class=\"top-nav active\" data-tab=\"overview\">Overview</button>",
             "    <button class=\"top-nav\" data-tab=\"routes\">Routes &amp; RPC</button>",
+            "    <button class=\"top-nav\" data-tab=\"graph\">Components</button>",
             "    <button class=\"top-nav\" data-tab=\"live\">Live Hub</button>",
             "    <button class=\"top-nav\" data-tab=\"queue\">Jobs &amp; Queue</button>",
             "    <button class=\"top-nav\" data-tab=\"profiler\">Profiler</button>",
@@ -359,6 +383,7 @@ public final class LynStudio {
             "  refreshChrome();",
             "  if (tab === 'overview') return renderOverview(sub || 'summary');",
             "  if (tab === 'routes') return renderRoutes(sub || 'pages');",
+            "  if (tab === 'graph') return renderGraph();",
             "  if (tab === 'live') return renderLive(sub || 'channels');",
             "  if (tab === 'queue') return renderQueue(sub || 'all');",
             "  if (tab === 'profiler') return renderProfiler(sub || 'all');",
@@ -474,6 +499,18 @@ public final class LynStudio {
             "  }",
             "  setMain(`<h1>.lynj Pages</h1><div class=\"card\"><table><thead><tr><th>Path</th><th>Component</th><th>JS</th></tr></thead><tbody>${d.pages.map(p=>`<tr><td><a href=\"${esc(p.pattern)}\"><code>${esc(p.pattern)}</code></a></td><td><code>&lt;${esc(p.component)} /&gt;</code></td><td><span class=\"badge ${p.interactive?'b-post':'b-get'}\">${p.interactive?'Interactive':'Static (0 B JS)'}</span></td></tr>`).join('')}</tbody></table></div>`);",
             "}",
+            "// The component graph: the same view in every Lyn port (studio-graph.js)",
+            "async function renderGraph() {",
+            "  activeSub = null;",
+            "  setSidebar(`<div class=\"side-group\">Components</div><div class=\"muted\" style=\"padding:8px 10px;font-size:12px\">Props, what renders what, and who reads or writes each context. Click a box to see its details; scroll to zoom, drag to move.</div>`);",
+            "  setMain('<h1>Component graph <button class=\"btn sec\" onclick=\"renderGraph()\">Refresh</button></h1><div id=\"lyn-graph\"><p class=\"muted\">Reading the project…</p></div>');",
+            "  let data;",
+            "  try { data = await api('graph'); } catch (e) { data = { error: String(e && e.message || e) }; }",
+            "  const box = document.getElementById('lyn-graph');",
+            "  if (!box) return;",
+            "  if (data.error) { box.innerHTML = `<div class=\"card pad\"><span class=\"badge b-err\">Error</span> ${esc(data.error)}</div>`; return; }",
+            "  LynGraph.mount(box, data);",
+            "}",
             "async function renderLive(sub) {",
             "  activeSub = sub;",
             "  const d = await api('live');",
@@ -513,7 +550,8 @@ public final class LynStudio {
         return html
             .replace("__JAVA_VER__", javaVer)
             .replace("__BASE_JSON__", LynJson.quote(base))
-            .replace("__RPC_JSON__", LynJson.quote(project.config().rpcPath));
+            .replace("__RPC_JSON__", LynJson.quote(project.config().rpcPath))
+            .replace("</body>", "<script>\n" + graphScript() + "</script>\n</body>");
     }
 
     public static final class RequestProfiler {

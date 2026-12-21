@@ -533,7 +533,8 @@ public final class LynProject {
         return true;
     }
 
-    private List<Path> discoverFiles() {
+    /** The project's .lynj files under ui/, sorted. */
+    List<Path> discoverFiles() {
         if (!Files.isDirectory(config.uiDir)) return Collections.emptyList();
         try (Stream<Path> s = Files.walk(config.uiDir)) {
             return s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".lynj"))
@@ -995,19 +996,31 @@ public final class LynProject {
             }
             if (explicitFiles.contains(p.toString())) continue;
 
-            String rel = pagesDir.relativize(p).toString().replace('\\', '/');
-            String url = "/" + rel.substring(0, rel.length() - 5);
-            if (url.endsWith("/index")) url = url.substring(0, url.length() - 6);
-            if (url.isEmpty()) url = "/";
-            url = url.replaceAll("\\[\\.\\.\\.([A-Za-z_]\\w*)\\]", "*$1");
-            url = url.replaceAll("\\[([A-Za-z_]\\w*)\\]", ":$1");
-
+            String url = fileRouteUrl(pagesDir, p);
             CompiledPattern pat = compilePattern(url);
             outRoutes.add(new PageRoute(url, pat.regex, pat.names, lastComp.name, layoutsForFile(p, compiled), p.toString(), false));
         }
     }
 
+    /** The URL a page file under ui/pages answers at: index is its folder, [id] a parameter, [...rest] the rest. */
+    static String fileRouteUrl(Path pagesDir, Path p) {
+        String rel = pagesDir.relativize(p).toString().replace('\\', '/');
+        String url = "/" + rel.substring(0, rel.length() - 5);
+        if (url.endsWith("/index")) url = url.substring(0, url.length() - 6);
+        if (url.isEmpty()) url = "/";
+        url = url.replaceAll("\\[\\.\\.\\.([A-Za-z_]\\w*)\\]", "*$1");
+        return url.replaceAll("\\[([A-Za-z_]\\w*)\\]", ":$1");
+    }
+
     private List<String> layoutsForFile(Path file, Map<Path, CompiledFile> compiled) {
+        return layoutsForFile(file, lf -> {
+            CompiledFile cf = compiled.get(lf);
+            return cf == null ? null : cf.analysis().components();
+        });
+    }
+
+    /** The layouts around a page file, outermost first: the last component of each layout.lynj from ui/pages down. */
+    List<String> layoutsForFile(Path file, java.util.function.Function<Path, List<CompDef>> componentsOf) {
         Path pagesDir = config.uiDir.resolve("pages").normalize();
         Path dir = file.getParent().normalize();
         List<String> out = new ArrayList<>();
@@ -1024,12 +1037,8 @@ public final class LynProject {
             }
         }
         for (Path d : checkDirs) {
-            Path lf = d.resolve("layout.lynj").normalize();
-            CompiledFile cf = compiled.get(lf);
-            if (cf != null && !cf.analysis().components().isEmpty()) {
-                List<CompDef> cs = cf.analysis().components();
-                out.add(cs.get(cs.size() - 1).name);
-            }
+            List<CompDef> cs = componentsOf.apply(d.resolve("layout.lynj").normalize());
+            if (cs != null && !cs.isEmpty()) out.add(cs.get(cs.size() - 1).name);
         }
         return out;
     }
@@ -1205,6 +1214,15 @@ public final class LynProject {
                 try { Files.deleteIfExists(p); } catch (IOException ignored) {}
             });
         } catch (IOException ignored) {}
+    }
+
+    /**
+     * The component graph Lyn Studio draws: every component with its props, the components it renders (and the props
+     * it passes them), the pages and layouts, and the contexts each component reads or writes. Built from the
+     * compiler's own analysis of each file, so it works while the project doesn't build; see {@link ComponentGraph}.
+     */
+    public Map<String, Object> graph() {
+        return ComponentGraph.build(this);
     }
 
     public CheckResult checkAll() {
