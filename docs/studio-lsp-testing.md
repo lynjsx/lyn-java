@@ -15,7 +15,7 @@ Enabled automatically in development (`"dev": true` in `lyn.json` and not in pro
 
 ## Lyn Studio (`/_lyn/studio`)
 
-Enabled automatically in development (`"studio": true` in `lyn.json`), Lyn Studio gives you 6 live inspection tabs.
+Enabled automatically in development (`"studio": true` in `lyn.json`), Lyn Studio gives you 7 live inspection tabs.
 
 Studio is a development tool and exposes your routes, environment and RPC playground, so it is locked down:
 - it is served only in dev mode. `LYN_ENV=production` and `lynj serve --prod` turn it off, whatever `lyn.json` says;
@@ -26,10 +26,21 @@ The tabs:
 
 1. **Overview**: Host Java version, `.lynj` counts, static vs interactive component breakdown, live cursor, and **redacted environment variables** (names containing `SECRET`, `TOKEN`, `PASS`, `PWD`, `KEY`, `AUTH`, `DSN`, `SALT`, `SESSION`, … are masked, and so are credentials inside any URL value, such as `postgres://user:••••@db`).
 2. **Routes & RPC**: Inspect every file-based & `@Route` page, JSON endpoint, and test server functions live inside the **RPC Playground**.
-3. **Live Hub**: Monitor channels/events and broadcast test notifications directly to open browser tabs.
-4. **Jobs & Queue**: Inspect `LynQueue` counts (`queued`, `running`, `completed`, `failed`), live percentages, and recent job messages.
-5. **Profiler**: View recent HTTP/RPC request durations (ms) and clear logs.
-6. **Diagnostics**: View exact emitted JS byte size, tree-shaken runtime modules, and `__pe.jv` helpers per `.lynj` file.
+3. **Components**: the component graph (see [below](#components-the-component-graph)).
+4. **Live Hub**: Monitor channels/events and broadcast test notifications directly to open browser tabs.
+5. **Jobs & Queue**: Inspect `LynQueue` counts (`queued`, `running`, `completed`, `failed`), live percentages, and recent job messages.
+6. **Profiler**: View recent HTTP/RPC request durations (ms) and clear logs.
+7. **Diagnostics**: View exact emitted JS byte size, tree-shaken runtime modules, and `__pe.jv` helpers per `.lynj` file.
+
+### Components: the component graph
+
+- Every component of the project as a box: pages (with their route), layouts (`layout.lynj`) and components, in columns from the pages to what they render.
+- **Renders**: an arrow from a component to each component it uses, labelled with the props it passes (`title, count, children`). Tags inside `{...}` count too (`{map(items, i -> (<Card title={i} />))}`). A layout's dashed arrow points to the pages it wraps.
+- **Contexts**: shared browser state (`int cart = context("cart", 0);`) and request values on the server (`LynContext.get("plan", "free")`) as round boxes. An orange arrow goes from each component that writes a context (a handler assigns to its variable: `cart = cart + 1`, `cart++`; or `LynContext.set`/`define`, also in `src/AppSetup.java` and other helper classes, which appear by their file name), a dotted one to each component that only reads it.
+- Click a box for its details: the props with their types and defaults (`String tone = "info"`), what it renders and with which props, who renders it, the layouts around it, and its contexts. Clicking a context lists who writes and who reads it.
+- The list on the left filters by name, route or file; scroll to zoom and drag to move. Components that nothing renders, and files that couldn't be read, are listed when nothing is selected.
+- It is built from the compiler's own analysis of each `.lynj` file, without compiling, so it still draws while the project doesn't build: a file that doesn't parse is listed with the compiler's message, and a tag no file defines shows as unresolved.
+- `GET /_lyn/studio/api/graph` answers the same data as JSON: `{components: [{id, name, file, line, kind, route, layouts, props: [{name, type, required, default}], renders: [{component, tag, props, line}], contexts: [{id, key, kind, access, variable}]}], contexts: [{id, key, kind, default, readers, writers}], problems: [{file, line, message}]}`. In Lyn Java a component's id is its name (components are found by name), and a prop is required when it has no default. Every Lyn port answers it in this shape and draws it with the same view.
 
 The Studio topbar also includes an **Admin** link that jumps straight to `/_lyn/admin` (the Application Admin Console).
 
