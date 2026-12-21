@@ -107,6 +107,10 @@ public final class LynJavaTestSuite {
             assertions += ConditionsTest.runAll();
         });
 
+        test("Studio component graph: props, what renders what, pages and layouts, context() and LynContext readers and writers, files that don't parse, /_lyn/studio/api/graph", () -> {
+            assertions += ComponentGraphTest.runAll();
+        });
+
         test("Feature alignment 2026-12-18: /_lyn/rpc serves only what browser code calls, sqlite3 CLI binds values and runs transactions, queue:work and serve run the app's jobs", () -> {
             assertions += AlignTest.runAll();
         });
@@ -278,6 +282,7 @@ public final class LynJavaTestSuite {
         app.get("/_lyn/studio").assertOk().assertSee("Lyn Studio").assertSee("Jobs &amp; Queue");
         app.get("/_lyn/studio/api/overview").assertOk().assertJsonPath("framework", "lyn-java");
         app.get("/_lyn/studio/api/routes").assertOk().assertSee("TaskBoard");
+        app.get("/_lyn/studio/api/graph").assertOk().assertSee("\"id\":\"TaskBoard\"").assertSee("\"problems\":[]");
         app.get("/_lyn/studio/api/live").assertOk().assertSee("tasks");
         app.studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "tasks", "payload", Java8.linkedMap("ping", true)))
            .assertOk().assertJsonPath("ok", true);
