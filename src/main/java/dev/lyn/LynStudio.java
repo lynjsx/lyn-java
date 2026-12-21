@@ -46,6 +46,11 @@ public final class LynStudio {
             return LynResponse.html(renderHtml(base), 200, Java8.mapOf("Cache-Control", "no-store"));
         }
         if ("GET".equals(m) && "/api/overview".equals(sub)) return LynResponse.json(overviewPayload());
+        if ("/api/env/reveal".equals(sub)) {
+            // A secret's full value: a POST from Studio's own page only (LynApp checks X-Lyn-Studio and the site)
+            if (!"POST".equals(m)) return LynResponse.json(Java8.linkedMap("ok", false, "error", "POST required"), 405);
+            return envReveal(req);
+        }
         if ("GET".equals(m) && "/api/routes".equals(sub)) return LynResponse.json(routesPayload());
         if ("GET".equals(m) && "/api/graph".equals(sub)) return graphPayload();
         if ("GET".equals(m) && "/api/live".equals(sub)) return LynResponse.json(project.liveHub().stats());
@@ -66,18 +71,59 @@ public final class LynStudio {
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Studio endpoint not found"), 404);
     }
 
-    private Map<String, String> redactedEnv() {
+    /** The variables Studio lists: Lyn's, Spring's, Java's and a few common server settings. */
+    private static boolean listedEnvKey(String k) {
+        return k.startsWith("LYN_") || k.startsWith("SPRING_") || k.startsWith("JAVA") || k.equals("PORT") || k.equals("HOST") || k.equals("APP_ENV");
+    }
+
+    /**
+     * The listed variables for Studio's .env view, sorted by key: {@code key}, the {@code value} shown, {@code masked}
+     * (the value shown is not the full value) and {@code fromEnvFile} (the full value can be fetched from
+     * {@code env/reveal}). A secret's value has its middle hidden ({@link #maskMiddle}); a URL password in another
+     * value is hidden as in {@link #redactValue}. The full value of a masked variable is never in the result.
+     */
+    private List<Map<String, Object>> partlyMaskedEnv() {
         Map<String, String> all = new TreeMap<>(System.getenv());
         all.putAll(LynEnv.allLoaded());
-        Map<String, String> out = new LinkedHashMap<>();
+        List<Map<String, Object>> out = new ArrayList<>();
         for (Map.Entry<String, String> e : all.entrySet()) {
             String k = e.getKey();
-            if (!(k.startsWith("LYN_") || k.startsWith("SPRING_") || k.startsWith("JAVA") || k.equals("PORT") || k.equals("HOST") || k.equals("APP_ENV"))) {
-                continue;
-            }
-            out.put(k, SECRET_RE.matcher(k).find() ? "•••••••• (redacted)" : redactValue(e.getValue()));
+            if (!listedEnvKey(k)) continue;
+            String v = e.getValue() == null ? "" : e.getValue();
+            boolean secret = SECRET_RE.matcher(k).find();
+            String shown = secret ? (v.isEmpty() ? "•••••••• (redacted)" : maskMiddle(v)) : redactValue(v);
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("key", k);
+            m.put("value", shown);
+            m.put("masked", secret || !shown.equals(v));
+            m.put("fromEnvFile", LynEnv.loadedFromFile(k) != null);
+            out.add(m);
         }
         return out;
+    }
+
+    /**
+     * Hides the middle of a value and keeps a few characters at each end, so two values can be told apart: under 8
+     * characters it is hidden whole, 8 to 15 keep 2 at each end, 16 or more keep 4. It counts characters (code
+     * points), so a character outside the BMP is never cut in half.
+     */
+    public static String maskMiddle(String value) {
+        String v = value == null ? "" : value;
+        int n = v.codePointCount(0, v.length());
+        if (n < 8) return "••••••••";
+        int keep = n >= 16 ? 4 : 2;
+        int headEnd = v.offsetByCodePoints(0, keep);
+        int tailStart = v.offsetByCodePoints(v.length(), -keep);
+        return v.substring(0, headEnd) + "••••••••" + v.substring(tailStart);
+    }
+
+    /** {@code env/reveal}: the full value of a listed variable loaded from a .env file; 404 for any other key. */
+    private LynResponse envReveal(LynRequest req) {
+        Object k = req.jsonMap().get("key");
+        String key = k instanceof String ? (String) k : "";
+        String value = key.isEmpty() || !listedEnvKey(key) ? null : LynEnv.loadedFromFile(key);
+        if (value == null) return LynResponse.json(Java8.linkedMap("ok", false, "error", "Unknown .env variable"), 404);
+        return LynResponse.json(Java8.linkedMap("key", key, "value", value));
     }
 
     /** Masks URL credentials in a value whose name looked harmless (SPRING_DATASOURCE_URL=postgres://u:p@db/x). */
@@ -113,7 +159,7 @@ public final class LynStudio {
         out.put("serverFunctionsCount", project.serverRegistry().browserCalled().size());
         out.put("liveChannelsCount", ((List<?>) hub.get("channels")).size());
         out.put("liveCursor", hub.get("cursor"));
-        out.put("env", redactedEnv());
+        out.put("env", partlyMaskedEnv());
         return out;
     }
 
@@ -260,6 +306,8 @@ public final class LynStudio {
             "  .b-attr{background:var(--accent-soft);color:var(--teal-text);margin-right:4px}",
             "  .btn{background:var(--accent);color:#fff;border:none;padding:7px 13px;border-radius:3px;font:600 12px/1 inherit;cursor:pointer}",
             "  .btn.sec{background:var(--panel2);border:1px solid var(--border);color:var(--text)}",
+            "  .btn.sm{padding:4px 9px;font-size:11px}",
+            "  .env-val{word-break:break-all} .env-actions{white-space:nowrap;text-align:right;width:1%}",
             "  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}",
             "  input,textarea,select{background:var(--code-bg);border:1px solid var(--border);color:var(--text);border-radius:3px;padding:7px 10px;font:13px ui-monospace,monospace}",
             "  textarea{width:100%;min-height:84px;resize:vertical}",
@@ -341,15 +389,78 @@ public final class LynStudio {
             "  if (tab === 'profiler') return renderProfiler(sub || 'all');",
             "  if (tab === 'diagnostics') return renderDiagnostics(sub || 'check');",
             "}",
+            "// .env values: a secret arrives with its middle hidden; its full value is fetched only for Unmask or Copy",
+            "let envShown = [];",
+            "function envRowsFrom(env) {",
+            "  envShown = Array.isArray(env)",
+            "    ? env.map(e => ({ key: e.key, value: e.value, masked: !!e.masked, fromFile: !!e.fromEnvFile, full: e.masked ? null : e.value, open: false }))",
+            "    : Object.entries(env || {}).map(([key, value]) => ({ key, value, masked: false, fromFile: false, full: value, open: false }));",
+            "  return envShown;",
+            "}",
+            "async function envFull(e) {",
+            "  if (e.full !== null) return e.full;",
+            "  const res = await api('env/reveal', { method: 'POST', body: JSON.stringify({ key: e.key }) });",
+            "  if (typeof res.value !== 'string') throw new Error(res.error || 'Could not read the value');",
+            "  e.full = res.value;",
+            "  return e.full;",
+            "}",
+            "window.toggleEnv = async (i) => {",
+            "  const e = envShown[i];",
+            "  const val = document.getElementById('env-val-' + i);",
+            "  const eye = document.getElementById('env-eye-' + i);",
+            "  if (!e || !val || !eye) return;",
+            "  try {",
+            "    e.open = !e.open;",
+            "    val.textContent = e.open ? await envFull(e) : e.value;",
+            "    eye.textContent = e.open ? 'Mask' : 'Unmask';",
+            "  } catch (err) {",
+            "    e.open = false;",
+            "    eye.textContent = 'Unmask';",
+            "    val.textContent = e.value + ' (' + err.message + ')';",
+            "  }",
+            "};",
+            "function copyText(text) {",
+            "  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);",
+            "  const area = document.createElement('textarea');",
+            "  area.value = text;",
+            "  area.setAttribute('readonly', '');",
+            "  area.style.position = 'fixed';",
+            "  area.style.opacity = '0';",
+            "  document.body.appendChild(area);",
+            "  area.select();",
+            "  let ok = false;",
+            "  try { ok = document.execCommand('copy'); } catch (err) { ok = false; }",
+            "  area.remove();",
+            "  return ok ? Promise.resolve() : Promise.reject(new Error('Copy is blocked by the browser'));",
+            "}",
+            "window.copyEnv = async (i) => {",
+            "  const e = envShown[i];",
+            "  const btn = document.getElementById('env-copy-' + i);",
+            "  if (!e || !btn) return;",
+            "  try {",
+            "    await copyText(await envFull(e));",
+            "    btn.textContent = 'Copied';",
+            "  } catch (err) {",
+            "    btn.textContent = 'Copy failed';",
+            "    btn.title = err.message;",
+            "  }",
+            "  setTimeout(() => { btn.textContent = 'Copy'; }, 1500);",
+            "};",
+            "function envActions(e, i) {",
+            "  // A masked value from the process environment (not a .env file) is never sent to the page",
+            "  if (e.masked && !e.fromFile) return '<span class=\"muted\" title=\"Only values from .env files can be shown\">process env</span>';",
+            "  return (e.masked ? `<button class=\"btn sec sm\" id=\"env-eye-${i}\" onclick=\"toggleEnv(${i})\">Unmask</button> ` : '')",
+            "    + `<button class=\"btn sec sm\" id=\"env-copy-${i}\" onclick=\"copyEnv(${i})\">Copy</button>`;",
+            "}",
             "async function renderOverview(sub) {",
             "  activeSub = sub;",
             "  const d = await api('overview');",
-            "  const envE = Object.entries(d.env || {});",
+            "  const envE = envRowsFrom(d.env);",
             "  setSidebar(`<div class=\"side-group\">Overview</div>",
             "    <button class=\"nav ${sub==='summary'?'active':''}\" onclick=\"renderOverview('summary')\"><span>Health &amp; Summary</span></button>",
             "    <button class=\"nav ${sub==='env'?'active':''}\" onclick=\"renderOverview('env')\"><span>Environment</span><span class=\"nav-count\">${envE.length}</span></button>`);",
             "  if (sub === 'env') {",
-            "    setMain(`<h1>Environment Variables (Redacted)</h1><div class=\"card\"><table><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody>${envE.map(([k,v])=>`<tr><td><code>${esc(k)}</code></td><td><code>${esc(v)}</code></td></tr>`).join('')||'<tr><td colspan=\"2\" class=\"muted\">No LYN_ / SPRING_ / JAVA variables set.</td></tr>'}</tbody></table></div>`);",
+            "    setMain(`<h1>Environment Variables (the middle of secrets is hidden) <button class=\"btn sec\" onclick=\"renderOverview('env')\">Refresh</button></h1><div class=\"card\"><table><thead><tr><th>Key</th><th>Value</th><th></th></tr></thead><tbody>${envE.map((e,i)=>`<tr><td><code>${esc(e.key)}</code></td><td><code id=\"env-val-${i}\" class=\"env-val\">${esc(e.value)}</code></td><td class=\"env-actions\">${envActions(e,i)}</td></tr>`).join('')||'<tr><td colspan=\"3\" class=\"muted\">No LYN_ / SPRING_ / JAVA variables set.</td></tr>'}</tbody></table></div>`);",
             "    return;",
             "  }",
             "  setMain(`<h1>Project Overview <span class=\"badge b-attr\">lyn-java v${esc(d.version)}</span></h1>",

@@ -107,6 +107,10 @@ public final class LynJavaTestSuite {
             assertions += ConditionsTest.runAll();
         });
 
+        test("Studio .env view: the middle of secrets hidden by character, env/reveal behind Studio's guard and only for .env values", () -> {
+            assertions += StudioEnvTest.runAll();
+        });
+
         test("Studio component graph: props, what renders what, pages and layouts, context() and LynContext readers and writers, files that don't parse, /_lyn/studio/api/graph", () -> {
             assertions += ComponentGraphTest.runAll();
         });

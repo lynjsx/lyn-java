@@ -9,6 +9,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Zero-dependency .env loader and typed environment helpers. */
 public final class LynEnv {
     private static final Map<String, String> OVERRIDES = new ConcurrentHashMap<>();
+    /** Keys whose value in OVERRIDES came from a .env file (not from {@link #set}). */
+    private static final Set<String> FROM_FILE = ConcurrentHashMap.newKeySet();
 
     private LynEnv() {}
 
@@ -38,6 +40,7 @@ public final class LynEnv {
                 loaded.put(key, val);
                 if (overwrite || (System.getenv(key) == null && !OVERRIDES.containsKey(key))) {
                     OVERRIDES.put(key, val);
+                    FROM_FILE.add(key);
                 }
             }
         } catch (IOException ignored) {}
@@ -73,14 +76,31 @@ public final class LynEnv {
 
     public static void set(String key, String value) {
         if (key == null || key.trim().isEmpty()) return;
+        FROM_FILE.remove(key);
         if (value == null) OVERRIDES.remove(key);
         else OVERRIDES.put(key, value);
     }
 
     public static void unset(String key) {
-        if (key != null) OVERRIDES.remove(key);
+        if (key != null) {
+            FROM_FILE.remove(key);
+            OVERRIDES.remove(key);
+        }
     }
 
     public static Map<String, String> allLoaded() { return new LinkedHashMap<>(OVERRIDES); }
-    public static void clear() { OVERRIDES.clear(); }
+
+    /**
+     * The value {@link #load} took from a .env file for this key, or null: null too for a key that only the process
+     * environment or {@link #set} gave a value.
+     */
+    public static String loadedFromFile(String key) {
+        if (key == null || !FROM_FILE.contains(key)) return null;
+        return OVERRIDES.get(key);
+    }
+
+    public static void clear() {
+        OVERRIDES.clear();
+        FROM_FILE.clear();
+    }
 }
