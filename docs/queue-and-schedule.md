@@ -51,7 +51,7 @@ public LynNode ReportProgress(String jobId) {
 ## Running Workers & Inspecting Failed Jobs
 
 ```java
-// src/AppSetup.java: serve and queue:work both run it
+// app/AppSetup.java: serve and queue:work both run it
 public static void configure(LynApp app) {
     LynQueue.useDirectory(Paths.get(".lyn-queue"));
     LynQueue.define("generate_report", 3, (payload, job) -> { /* ... */ return null; });
@@ -85,7 +85,14 @@ In production `LynQueue.progress(id)` and the `job:<id>` channel don't include t
 
 The last 1,000 finished jobs are kept in memory. With a directory, older ones stay on disk.
 
-Inspect queue counts (`queued`, `running`, `completed`, `failed`) and recent jobs in **Lyn Studio** (`/_lyn/studio` → **Jobs & Queue** tab) or programmatically via `LynQueue.stats()` and `LynQueue.failedJobs()`.
+**Lyn Studio** shows the open and failed jobs (`/_lyn/studio` → **Database** → **Queue & Jobs**) and can work, retry and forget them. In code:
+
+```java
+LynQueue.stats();            // {queued, running, completed, failed}
+LynQueue.failedJobs();
+LynQueue.retry(id);          // a failed job runs again (its new id is returned); retryAll() for every one
+LynQueue.forget(id);         // delete a failed job; flushFailed() for every one
+```
 
 ## Cron Scheduler (`LynSchedule`)
 
@@ -109,7 +116,7 @@ Trigger due jobs from system cron every minute:
 * * * * * cd /path/to/app && /path/to/bin/lynj schedule:run .
 ```
 
-`schedule:run` loads the app first, so the tasks `src/AppSetup` defines are the ones it runs. Or keep one process running them:
+`schedule:run` loads the app first, so the tasks `app/AppSetup` defines are the ones it runs. Or keep one process running them:
 
 ```bash
 ./bin/lynj schedule:work .              # runs due tasks at the start of every minute

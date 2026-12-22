@@ -7,7 +7,7 @@ Lyn Java ships with the same built-in developer experience shared across the Lyn
 Enabled automatically in development (`"dev": true` in `lyn.json` and not in production), Lyn Java's HMR shares the exact `hmr.js` protocol used across `phpeir` and `lyn-go`:
 
 - **Document markers & runtime loading**: Dev pages emit `<meta name="lyn-hmr" content="/_lyn/hmr">` in `<head>`, tag every external runtime `<script>` with `data-lyn-runtime`, and tag the inline helper + component registration `<script>` with `data-lyn-components`. In dev mode, all runtime modules (`blocks`, `components`, `context`, `server`, `live`, `call`, `nav`, `hmr`) are loaded upfront so adding `state()`, `live()`, `call()`, or `context()` to a page hot-swaps without a full reload.
-- **State-preserving hot-swap**: When `.lynj` files, helper `.java` files under `src/` or `ui/`, or `lyn.json` change, `LynProject` recompiles in-process, atomically swaps the `URLClassLoader`, and `hmr.js` replaces the page body in place while preserving each island's `state()` (matched by component & position), shared `context()`, scroll position, and dispatching a `lyn:hot` event.
+- **State-preserving hot-swap**: When `.lynj` files, helper `.java` files under `app/` or `ui/`, or `lyn.json` change, `LynProject` recompiles in-process, atomically swaps the `URLClassLoader`, and `hmr.js` replaces the page body in place while preserving each island's `state()` (matched by component & position), shared `context()`, scroll position, and dispatching a `lyn:hot` event.
 - **CSS-only hot-swap**: Editing any `.css` file under `public/` updates only the `css` fingerprint; `hmr.js` cache-busts local `<link rel="stylesheet">` tags with `?lyn-hmr=<timestamp>` without touching the DOM or resetting state.
 - **Compile error overlay & instant recovery**: `LynProject.hmrFingerprint()` computes `code` and `css` SHA-1 digests purely from file metadata/content (never compiling), and `LynApp` serves `/_lyn/hmr` *before* triggering `reloadIfChanged()`. If a `.lynj` file has a JSX syntax or `javac` type error, `/_lyn/hmr` still returns `200 OK` with the updated `code` hash, while `GET /` returns HTTP `500` (`<title>Lyn error</title>` + `<pre>`) without poisoning dirty tracking. `hmr.js` displays a top error overlay and automatically clears it and swaps the fixed page the moment you save.
 - **SSE push + JSON poll fallback**: `DevServer` upgrades `GET /_lyn/hmr` requests with `Accept: text/event-stream` to a live SSE push stream (`data: {"code":...,"css":...,"version":...}\n\n` on a dedicated daemon pool so open tabs never starve HTTP workers). Plain requests (and Spring Boot / Servlet deployments via `ServletAdapter`) receive a `Cache-Control: no-store` JSON snapshot and `hmr.js` automatically falls back to polling.
@@ -15,43 +15,61 @@ Enabled automatically in development (`"dev": true` in `lyn.json` and not in pro
 
 ## Lyn Studio (`/_lyn/studio`)
 
-Enabled automatically in development (`"studio": true` in `lyn.json`), Lyn Studio gives you 7 live inspection tabs.
+Lyn Studio is on in development (`"studio": true` in `lyn.json`, not in production). It shows what the project has and what the app does, and it can run SQL, work queued jobs, sign you in as another user and write component files. The page is the same in every Lyn port.
 
-Studio is a development tool and exposes your routes, environment and RPC playground, so it is locked down:
-- it is served only in dev mode. `LYN_ENV=production` and `lynj serve --prod` turn it off, whatever `lyn.json` says;
-- only a local developer can open it: the connection must come from loopback (`127.0.0.1`, `::1`), the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (this blocks DNS-rebinding pages), and the request must not carry proxy headers (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`), because a reverse proxy on the same machine makes every visitor look local. Add other dev host names to `"studio_hosts"`, or set `"studio_remote": true` for a dev container you reach over the network (that lifts all three checks);
-- its actions (`POST`: `live/notify`, `profiler/clear`, `env/reveal`) require the `X-Lyn-Studio: 1` header the Studio UI sends, and cross-site requests are refused (in tests, use `LynAppTester.studioPost(...)`).
+| Tab | What is in it |
+| --- | --- |
+| **Overview** | Health & Summary: Java version, counts of pages, endpoints, server functions and components, build time. Environment: `.env` with the middle of secrets hidden (below). Cache: the entries of the `LynCache` store, delete one or all |
+| **Routes & RPC** | Pages, JSON endpoints and server functions with their guards, `@Service` functions and where they run, and the RPC Playground that calls a function |
+| **Components** | The component graph ([below](#components-the-component-graph)) |
+| **Auth & Middleware** | Sign in as another user, which guard and `@Middleware` each route has, the `app.use(...)` stack |
+| **Database** | Tables with their columns and rows, the SQL Runner, migrations (run, roll back the last batch), Queue & Jobs (work, retry, forget) |
+| **UI & Generator** | The built-in components, components from GitHub, the CRUD Generator, export and install bundles |
+| **Profiler** | The last requests: status, time, SQL queries with their times, session and `live()` details; page loads, RPC calls and errors apart |
+| **Diagnostics** | Every file that doesn't compile, with its line; per file the size of its browser code |
 
-The tabs:
+### Who can open it
 
-1. **Overview**: Host Java version, `.lynj` counts, static vs interactive component breakdown, live cursor, and the **environment variables** Studio lists (`LYN_*`, `SPRING_*`, `JAVA*`, `PORT`, `HOST`, `APP_ENV`). The value of a sensitive name (containing `SECRET`, `TOKEN`, `PASS`, `PWD`, `KEY`, `AUTH`, `DSN`, `SALT`, `SESSION`, …) arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters are hidden whole), and credentials inside any URL value are hidden too (`postgres://••••••••@db`). **Copy** copies a value and **Unmask** shows a hidden one in full; both fetch it then from `POST /_lyn/studio/api/env/reveal`, which only Studio's own page can call and which only gives values `LynEnv.load` read from `.env` files. A hidden value that comes from the process environment is never sent to the page (`404` from `env/reveal`).
-2. **Routes & RPC**: Inspect every file-based & `@Route` page, JSON endpoint, and test server functions live inside the **RPC Playground**.
-3. **Components**: the component graph (see [below](#components-the-component-graph)).
-4. **Live Hub**: Monitor channels/events and broadcast test notifications directly to open browser tabs.
-5. **Jobs & Queue**: Inspect `LynQueue` counts (`queued`, `running`, `completed`, `failed`), live percentages, and recent job messages.
-6. **Profiler**: View recent HTTP/RPC request durations (ms) and clear logs.
-7. **Diagnostics**: View exact emitted JS byte size, tree-shaken runtime modules, and `__pe.jv` helpers per `.lynj` file.
+Studio exposes routes, the environment and data, so it answers only a local developer:
+
+- only in development. `APP_ENV=production` and `lynj serve --prod` turn it off, whatever `lyn.json` says;
+- the connection must come from loopback (`127.0.0.1`, `::1`), the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (this blocks DNS-rebinding pages), and the request must not carry proxy headers (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`), because a reverse proxy on the same machine makes every visitor look local. Add other dev host names to `"studio_hosts"` or to `LYN_STUDIO_HOSTS` in `.env` (separated by commas), or set `"studio_remote": true` for a dev container you reach over the network (that lifts all three checks);
+- requests that another site's page sent are refused, and everything that changes something takes only `POST` with the `X-Lyn-Studio: 1` header (in tests, use `LynAppTester.studioPost(...)`).
+
+To open it to other computers, or in production, give it a guard. Studio runs SQL and writes code into the project, so ask for more than a signed-in user:
+
+```java
+app.studio(req -> LynAuth.can("studio"), "admin.example.com");   // guard, then the host names it answers at
+```
+
+### Environment, SQL and the profiler
+
+- **Environment** lists the variables read from `.env`. The value of a sensitive name (containing `SECRET`, `TOKEN`, `PASS`, `PWD`, `KEY`, `AUTH`, `DSN`, `SALT`, `SESSION`, ...) arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters are hidden whole), and credentials inside any URL value are hidden too (`postgres://••••••••@db`). **Copy** copies a value and **Unmask** shows it in full; both fetch it then from `POST /_lyn/studio/api/env/reveal`, which gives only values of `.env` files. A value that comes from the process environment is never sent to the page.
+- **SQL Runner** runs one read-only statement (`SELECT`, `WITH`, `VALUES`, `EXPLAIN` and read-only `PRAGMA`s) and shows at most 200 rows. A statement that could change something isn't run, unless you tick **Allow write queries**.
+- **Profiler** keeps the last 80 requests in memory, newest first, each with up to 50 queries. The bound values of a query that names a sensitive column (`password`, `token`, ...) are hidden, as are such fields in bodies and answers.
 
 ### Components: the component graph
 
 - Every component of the project as a box: pages (with their route), layouts (`layout.lynj`) and components, in columns from the pages to what they render.
 - **Renders**: an arrow from a component to each component it uses, labelled with the props it passes (`title, count, children`). Tags inside `{...}` count too (`{map(items, i -> (<Card title={i} />))}`). A layout's dashed arrow points to the pages it wraps.
-- **Contexts**: shared browser state (`int cart = context("cart", 0);`) and request values on the server (`LynContext.get("plan", "free")`) as round boxes. An orange arrow goes from each component that writes a context (a handler assigns to its variable: `cart = cart + 1`, `cart++`; or `LynContext.set`/`define`, also in `src/AppSetup.java` and other helper classes, which appear by their file name), a dotted one to each component that only reads it.
+- **Contexts**: shared browser state (`int cart = context("cart", 0);`) and request values on the server (`LynContext.get("plan", "free")`) as round boxes. An orange arrow goes from each component that writes a context (a handler assigns to its variable: `cart = cart + 1`, `cart++`; or `LynContext.set`/`define`, also in `app/AppSetup.java` and other helper classes, which appear by their file name), a dotted one to each component that only reads it.
 - Click a box for its details: the props with their types and defaults (`String tone = "info"`), what it renders and with which props, who renders it, the layouts around it, and its contexts. Clicking a context lists who writes and who reads it.
 - The list on the left filters by name, route or file; scroll to zoom and drag to move. Components that nothing renders, and files that couldn't be read, are listed when nothing is selected.
 - It is built from the compiler's own analysis of each `.lynj` file, without compiling, so it still draws while the project doesn't build: a file that doesn't parse is listed with the compiler's message, and a tag no file defines shows as unresolved.
 - `GET /_lyn/studio/api/graph` answers the same data as JSON: `{components: [{id, name, file, line, kind, route, layouts, props: [{name, type, required, default}], renders: [{component, tag, props, line}], contexts: [{id, key, kind, access, variable}]}], contexts: [{id, key, kind, default, readers, writers}], problems: [{file, line, message}]}`. In Lyn Java a component's id is its name (components are found by name), and a prop is required when it has no default. Every Lyn port answers it in this shape and draws it with the same view.
 
-The Studio topbar also includes an **Admin** link that jumps straight to `/_lyn/admin` (the Application Admin Console).
+The topbar's **Admin** link opens `/_lyn/admin` (the Application Admin Console).
+
+Studio's page and its JSON API (`/_lyn/studio/api/*`) are the same in every Lyn port; lyn-php's [docs/studio-api.md](https://github.com/lynjsx/lyn-php/blob/main/docs/studio-api.md) describes every action. lyn-java adds `GET live` (the live hub's channels) and `POST live/notify`.
 
 ## Application Admin Console (`/_lyn/admin`)
 
-While Lyn Studio (`/_lyn/studio`) is a loopback-only development diagnostics tool, **Lyn Admin (`/_lyn/admin`)** is a built-in application admin portal designed for **both development and production** (fail-closed in production: calling `app.admin()` without `ability`, `guard`, `authenticate`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` throws `IllegalStateException`).
+While Lyn Studio (`/_lyn/studio`) is a development tool for this computer, **Lyn Admin (`/_lyn/admin`)** is a built-in application admin portal designed for **both development and production** (fail-closed in production: calling `app.admin()` without `ability`, `guard`, `authenticate`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` throws `IllegalStateException`).
 
 - **Discovery & 9 Typed Renderers**: Auto-discovers admin endpoints/RPCs by convention or explicit `@Admin` / `AdminRegistry.register(...)` declarations and renders `Admin.TABLE`, `Admin.STATS`, `Admin.CHART`, `Admin.LOG`, `Admin.DETAIL`, `Admin.FORM`, `Admin.ACTION`, `Admin.IMPORT`, and `Admin.CUSTOM` panels.
 - **CSV Import & Export**: Paired table CSV exports with drag-and-drop CSV uploads, Paste CSV RFC-4180 previews, and downloadable CSV templates.
 - **Auth & Localhost Dev Picker**: Built-in rate-limited login (`/_lyn/admin/login`), HMAC-SHA256 `HttpOnly` session cookies, and a development-only localhost quick admin sign-in picker for admin-role accounts.
-- **Access Control & Built-in Docs**: Manage Granular RBAC Roles, User Groups, and discovered `.lynj` Permission Objects in the **Access Control** tab (`/_lyn/admin#rbac`), complete with SVG-only icons, a fixed bottom 9-guide `Documentation` dock on every tab, and contextual `Tab Docs` panels.
+- **Access Control & Built-in Docs**: Manage Granular RBAC Roles, User Groups, and discovered `.lynj` Permission Objects in the **Access Control** tab (`/_lyn/admin#rbac`), with the **Docs** tab's 9 guides in Java next to every tab.
 
 See [Admin Console (/_lyn/admin) & Granular RBAC](admin.md) for the full configuration and RBAC guide.
 

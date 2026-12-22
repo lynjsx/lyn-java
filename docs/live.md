@@ -72,4 +72,4 @@ A request must name its channels: `GET /_lyn/live` without `channels` returns no
 
 - **SSE** (for your own clients; the browser runtime polls): `GET /_lyn/live?channels=tasks&cursor=0&stream=1` (or `Accept: text/event-stream`) returns `event: batch` frames.
 - **ETag Polling** (what the browser does): `GET /_lyn/live?channels=tasks&since=5` (`cursor=` works too) returns an `ETag` header; repeat requests sending `If-None-Match` receive `304 Not Modified` with zero body bytes when no new events occurred.
-- **Live Inspector**: Test and broadcast events interactively in **Lyn Studio** (`/_lyn/studio` → **Live Hub** tab).
+- **Look inside**: in development `GET /_lyn/studio/api/live` answers the hub's channels and last events as JSON, and `POST /_lyn/studio/api/live/notify` (header `X-Lyn-Studio: 1`, body `{"channel": "tasks"}`) sends one.

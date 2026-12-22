@@ -30,6 +30,8 @@ LynCache.forget("stats:board");
 LynCache.flush();
 ```
 
+Lyn Studio's **Overview → Cache** lists the entries (their keys, sizes and when they expire, not their values) and deletes one or all.
+
 ## Switching Stores
 
 ### File Store (Persistent Across Restarts)

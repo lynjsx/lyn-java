@@ -6,12 +6,12 @@ Unlike `/_lyn/studio` (which is a local developer diagnostics tool), `/_lyn/admi
 
 ---
 
-## Built-in Interactive Documentation (Available in Every Tab)
+## Built-in Documentation
 
-Full interactive documentation is built directly into `/_lyn/admin` with crisp SVG-only icons (zero emojis):
+The console's page is the same in every Lyn port; its guides are lyn-java's, in Java:
 
 - **Topbar `Docs` tab** (`/_lyn/admin#docs/quickstart`) — opens the searchable 9-guide Java/LynJ reference covering Quickstart & Architecture, Discovery & Live Inspector, `@Admin` & Java API, Groups/Tabs & SVG Icons, Panel Types & Return Shapes, Forms/Fields & Validation, CSV Import & Export, Permissions & RBAC, and Login/Auth/Troubleshooting.
-- **Fixed bottom `Documentation` dock on every tab** — keeps all 9 Docs guides pinned at the bottom of the left sidebar across Overview, Group tabs, Access Control, and Docs.
+- **`Documentation` in the left sidebar of every tab** — links to the 9 guides.
 - **Contextual `Tab Docs` button in every Group Tab** — expands an inline guide showing that tab's `AdminGroups.group(...)` config, live discovery breakdown of each panel in the tab, and copyable `.lynj` boilerplate.
 
 ---
@@ -22,10 +22,10 @@ In development (`lynj serve` or `new LynApp(config)` with `config.dev = true`), 
 
 ```text
 Lyn Java 0.6.0 serving /path/to/app (Java 17.0.19)
-  App:           http://127.0.0.1:8084/
-  Studio:        http://127.0.0.1:8084/_lyn/studio (loopback clients only)
-  Lyn Admin UI:  http://127.0.0.1:8084/_lyn/admin
-  Health:        http://127.0.0.1:8084/_lyn/health
+  App:           http://127.0.0.1:8080/
+  Studio:        http://127.0.0.1:8080/_lyn/studio (loopback clients only)
+  Lyn Admin UI:  http://127.0.0.1:8080/_lyn/admin
+  Health:        http://127.0.0.1:8080/_lyn/health
 ```
 
 Annotate any `.lynj` endpoint or server method with `@Admin`. It lists the function in the console, but doesn't protect its own address: anyone can open a `@Route` such as `/api/admin/stats` below. Add `@Auth("admin")` or `@Permission(...)`, or set `ability`, for data that isn't public:
@@ -123,7 +123,7 @@ Hide any convention-matched method from `/_lyn/admin` with `@Admin(hidden = true
             name = "role",
             label = "Workspace Role",
             type = "select",
-            options = {"admin:Administrator", "lead:Sprint Lead", "viewer:Viewer"},
+            options = {"admin=Administrator", "lead=Sprint Lead", "viewer=Viewer"},
             help = "Determines the initial RBAC role."
         )
     }

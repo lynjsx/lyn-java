@@ -76,7 +76,7 @@ A refusal (HTTP status other than 2xx) throws `IllegalStateException` with the s
 String jobId = LynMail.queue("ada@example.com", "Welcome!", html, "Welcome!");
 ```
 
-The message goes out from a queue worker (`lynj serve` or `lynj queue:work`), with the driver set in `src/AppSetup`, and is retried like any job. Addresses and subject are checked when you queue.
+The message goes out from a queue worker (`lynj serve` or `lynj queue:work`), with the driver set in `app/AppSetup`, and is retried like any job. Addresses and subject are checked when you queue.
 
 ## Header Safety
 

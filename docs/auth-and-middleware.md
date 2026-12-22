@@ -16,8 +16,7 @@ boolean ok = LynAuth.verifyPassword("s3cr3t-passphrase", hash); // true (constan
 ## HMAC-SHA256 Signed Stateless Sessions
 
 ```java
-LynAuth.setSecret(LynEnv.require("LYN_APP_SECRET"));
-
+// Signed with APP_KEY, which `lynj new` writes to .env
 // Encode a session token valid for 7 days
 String token = LynAuth.encodeSession(mapOf("id", 42, "email", "ada@example.com", "role", "admin"), 7 * 86400);
 
@@ -33,10 +32,10 @@ app.use(LynApp.sessionMiddleware("lyn_session"));
 ```
 
 With `lynj serve`, which creates the `LynApp` itself, make these calls (and `app.use(...)` of your own middleware,
-`setAuthChecker`, `liveHub().allow(...)`) in `src/AppSetup.java`'s `configure(LynApp app)`: see
-[App Setup](getting-started.md#app-setup-srcappsetupjava).
+`setAuthChecker`, `liveHub().allow(...)`) in `app/AppSetup.java`'s `configure(LynApp app)`: see
+[App Setup](getting-started.md#app-setup-appappsetupjava).
 
-The signing key is `LynAuth.setSecret(...)`, else `LYN_APP_SECRET` (environment or a `.env` loaded with `LynEnv`). Use at least 32 random bytes. There is no built-in key:
+The signing key is `LynAuth.setSecret(...)`, else `LYN_APP_SECRET`, else `APP_KEY` (environment or the project's `.env`; `lynj new` writes a random `APP_KEY`). Use at least 32 random bytes. There is no built-in key:
 
 - in production (`LYN_ENV`/`APP_ENV` = `production` or `prod`, or `lynj serve --prod`) a missing secret is an error when a session is signed or read;
 - elsewhere Lyn uses a random key generated at start-up and warns once, so sessions end when the process restarts.
@@ -144,10 +143,20 @@ app.use((req, next) -> {
 });
 ```
 
+## Signing in as another user (development)
+
+Lyn Studio's **Auth & Middleware** tab can sign you in as another user of the `users` table or of `LynAuth.registerUsers(...)`. The app then sees that user on every request (`LynAuth.user()`, `req.user`, guards, permissions) until you stop. It works only where Studio does, needs the session middleware, and never touches your own session cookie.
+
+```java
+if (LynAuth.isImpersonating()) {            // hide "change password", mark audit entries, ...
+    Object me = LynAuth.impersonatorId();   // who is really signed in (null for a guest)
+}
+```
+
 ## Per-route Middleware (`@Middleware`)
 
 ```java
-// src/AppSetup.java
+// app/AppSetup.java
 app.middleware("tenant", (req, next) -> req.header("x-tenant") == null
     ? LynResponse.json(mapOf("error", "tenant required"), 400)
     : next.apply(req));
@@ -159,7 +168,7 @@ app.middleware("tenant", (req, next) -> req.header("x-tenant") == null
 @Middleware({"audit", "tenant"})          // runs in this order, after @Auth/@Permission
 public String report() { return "report"; }
 
-@Middleware(Timing.class)                 // src/Timing.java implements LynApp.Middleware
+@Middleware(Timing.class)                 // app/Timing.java implements LynApp.Middleware
 public String save(String v) { return "saved " + v; }
 ```
 

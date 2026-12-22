@@ -32,10 +32,10 @@ public LynNode HeaderBanner() {
 }
 ```
 
-## Server Context from `src/AppSetup` (`LynContext`)
+## Server Context from `app/AppSetup` (`LynContext`)
 
 ```java
-// src/AppSetup.java
+// app/AppSetup.java
 LynContext.set("locale", "fr");                                        // context("locale", "en") starts from "fr"
 LynContext.define("plan", () -> billing.planOf(LynAuth.user()));       // computed once per request, when first read
 LynContext.set("stripeKey", LynEnv.require("STRIPE_SECRET")).serverOnly();

@@ -31,7 +31,7 @@ Only browser calls are sent on. Server code that calls `charge(5)` runs it where
 ## Live events between processes
 
 ```java
-// src/AppSetup.java, on every node
+// app/AppSetup.java, on every node
 LynCache.use(new LynCache.RedisStore("127.0.0.1", 6379, null, "shop:"));
 LiveHub.global().shareThrough(LynCache.store());
 ```
@@ -100,7 +100,7 @@ LYN_SERVICE_SECRET=shared-secret \
 
 # Terminal 2: primary app routing billing calls to port 9001
 LYN_SERVICE_SECRET=shared-secret \
-  ./bin/lynj serve ./app --port 8084 --split=billing=http://127.0.0.1:9001
+  ./bin/lynj serve ./app --port 8080 --split=billing=http://127.0.0.1:9001
 ```
 
 ## Domain Event Bus (`LynEvents`)
