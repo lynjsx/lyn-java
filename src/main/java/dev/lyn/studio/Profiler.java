@@ -305,42 +305,14 @@ public final class Profiler {
 
     private static List<Object> redactBindings(LynDb.QueryRecord q, Set<String> secrets) {
         List<Object> out = new ArrayList<>();
-        List<String> columns = q.bindings.isEmpty() ? Collections.<String>emptyList() : placeholderColumns(q.sql);
+        List<List<String>> columns = SqlPlaceholders.columns(q.sql, q.bindings.size());
         for (int i = 0; i < q.bindings.size() && i < 100; i++) {
             Object v = q.bindings.get(i);
-            String column = i < columns.size() ? columns.get(i) : null;
-            boolean hide = (column != null && isSensitiveKey(column))
-                || (v instanceof Number && secrets.contains(numberText(v)))
+            boolean text = v != null && !(v instanceof Number) && !(v instanceof Boolean);
+            boolean hide = (v instanceof Number && secrets.contains(numberText(v)))
                 || (v instanceof String && (secrets.contains(v) || PASSWORD_HASH.matcher((String) v).matches()));
-            out.add(hide ? MASK : v instanceof CharSequence || v instanceof Number || v instanceof Boolean || v == null ? forgetIn(sanitize(v, 0), secrets) : cut(String.valueOf(v), 200));
-        }
-        return out;
-    }
-
-    private static final Pattern INSERT = Pattern.compile("^\\s*INSERT\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+\\S+\\s*\\(([^)]*)\\)\\s*VALUES", Pattern.CASE_INSENSITIVE);
-    private static final Pattern AFTER_VALUES = Pattern.compile("\\b(?:ON\\s+(?:DUPLICATE|CONFLICT)|RETURNING)\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern COMPARED = Pattern.compile("([A-Za-z_][A-Za-z0-9_]*)[\"`\\]]?\\s*(?:=|<>|!=|<=|>=|<|>|\\bLIKE|\\bIN\\s*\\((?:\\s*\\?\\s*,)*)\\s*$", Pattern.CASE_INSENSITIVE);
-
-    /** The column each ? is compared with or put into, in order (null when it can't be told). */
-    static List<String> placeholderColumns(String sql) {
-        String plain = sql.replaceAll("'[^']*+'", "''"); // a ? inside a string is not a placeholder
-        List<String> out = new ArrayList<>();
-        Matcher ins = INSERT.matcher(plain);
-        String[] insertColumns = ins.find() ? ins.group(1).split(",") : new String[0];
-        int valuesAt = insertColumns.length > 0 ? ins.end() : -1;
-        for (int at = plain.indexOf('?'); at >= 0 && out.size() < 1000; at = plain.indexOf('?', at + 1)) {
-            String column = null;
-            if (valuesAt >= 0 && at >= valuesAt && !AFTER_VALUES.matcher(plain.substring(valuesAt, at)).find()) {
-                // In VALUES (?, ?), (?, ?) the n-th placeholder of each row goes to the n-th column
-                String row = plain.substring(Math.max(0, plain.lastIndexOf('(', at)), at);
-                int n = 0;
-                for (int i = 0; i < row.length(); i++) if (row.charAt(i) == '?') n++;
-                if (n < insertColumns.length) column = insertColumns[n].replaceAll("[\\s\"`\\[\\]]", "");
-            } else {
-                Matcher c = COMPARED.matcher(plain.substring(Math.max(0, at - 80), at));
-                if (c.find()) column = c.group(1);
-            }
-            out.add(column);
+            for (String column : columns.get(i)) hide |= v != null && isSensitiveKey(column) || text && column.equals(SqlPlaceholders.UNKNOWN);
+            out.add(hide ? MASK : v instanceof CharSequence || !text ? forgetIn(sanitize(v, 0), secrets) : cut(String.valueOf(v), 200));
         }
         return out;
     }

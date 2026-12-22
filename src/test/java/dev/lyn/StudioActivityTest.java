@@ -44,6 +44,7 @@ public final class StudioActivityTest {
             aServerRestarts();
             connections();
             masked();
+            bindings();
             checked();
         } finally {
             reset();
@@ -822,6 +823,25 @@ public final class StudioActivityTest {
             refused(app, action, body("id", ""), 400, "Specify a failed job id or all=true");
         }
         app.project().close();
+    }
+
+    /** The profiler shows a statement's values, but none that goes to a secret column or to one the statement doesn't name. */
+    private static void bindings() throws Exception {
+        Path dir = project("lyn.json", "{\"sources\":{\"ui\":\"\"}}", "ui/pages/index.lynj", String.join("\n", "public LynNode Home() {",
+            "    LynDb.connection().execute(\"CREATE TABLE IF NOT EXISTS u (id INTEGER, token TEXT, note TEXT)\");",
+            "    LynDb.connection().execute(\"INSERT INTO u (id, token, note) VALUES (1, ?, ?)\", Arrays.<Object>asList(\"t0k-one\", \"shown-one\"));",
+            "    LynDb.connection().execute(\"INSERT INTO u VALUES (?, ?, ?)\", Arrays.<Object>asList(7, \"t0k-two\", \"n0te-two\"));",
+            "    LynDb.connection().query(\"SELECT id FROM u WHERE \\\"token\\\" IN (?, ?) AND note = ?\", Arrays.<Object>asList(\"t0k-one\", 41, \"shown-two\"));",
+            "    return (<b>x</b>);", "}"));
+        LynDb.reset();
+        LynDb.connect(dir.resolve("app.sqlite").toString());
+        LynApp app = LynApp.fromDir(dir);
+        eq(200, app.handle(new LynRequest("GET", "/", "", Java8.stringMap("Host", "localhost:8080"), null, "127.0.0.1")).status, "the page");
+        List<Object> shown = new ArrayList<>();
+        for (Map<String, Object> q : list(list(get(app, "profiler"), "entries").get(0), "queries")) if (!q.get("sql").toString().contains("sqlite_master")) shown.addAll((List<Object>) q.get("bindings"));
+        eq(LynJson.stringify(Java8.listOf(DOTS, "shown-one", 7, DOTS, DOTS, DOTS, DOTS, "shown-two")), LynJson.stringify(shown), "the values shown");
+        app.project().close();
+        LynDb.reset();
     }
 
     private static final class Listed implements LynCache.Store, LynCache.Listing {
