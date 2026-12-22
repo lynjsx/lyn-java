@@ -655,6 +655,15 @@ public final class BatteriesCoverageTest {
                     "refuse plaintext AUTH to non-loopback");
             });
 
+            // The server has the message once it answered 250 to it: what goes wrong at the goodbye is no error, or the queue would send it again
+            for (String goodbye : new String[] { "eof-quit", "error-quit" }) runMockSmtp(goodbye, (port) -> {
+                List<LynMail.Message> failed = new ArrayList<>();
+                try {
+                    new LynMail.SmtpDriver("127.0.0.1", port, "lyn.test").deliver(new LynMail.Message("to@example.com", "from@example.com", "Hi", null, "x"));
+                } catch (RuntimeException e) { failed.add(null); }
+                eq(0, failed.size(), goodbye + ": delivered");
+            });
+
             // 4) EOF during EHLO (cmdLines line 152)
             runMockSmtp("eof-ehlo", (port) -> {
                 LynMail.SmtpDriver smtp = new LynMail.SmtpDriver("127.0.0.1", port, "lyn.test");
@@ -709,7 +718,8 @@ public final class BatteriesCoverageTest {
                         }
                         writeSmtp(out, "250 Queued\r\n");
                     } else if (line.equals("QUIT")) {
-                        writeSmtp(out, "221 Bye\r\n");
+                        if ("eof-quit".equals(mode)) return;
+                        writeSmtp(out, "error-quit".equals(mode) ? "421 Too late\r\n" : "221 Bye\r\n");
                         break;
                     }
                 }
