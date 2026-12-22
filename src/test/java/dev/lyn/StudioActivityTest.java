@@ -880,6 +880,13 @@ public final class StudioActivityTest {
         List<Object> shown = new ArrayList<>();
         for (Map<String, Object> q : list(list(get(app, "profiler"), "entries").get(0), "queries")) if (!q.get("sql").toString().contains("sqlite_master")) shown.addAll((List<Object>) q.get("bindings"));
         eq(LynJson.stringify(Java8.listOf(DOTS, "shown-one", 7, DOTS, DOTS, DOTS, DOTS, "shown-two")), LynJson.stringify(shown), "the values shown");
+        Java8.writeString(app.config().root.resolve("ui/pages/import.lynj"), "public LynNode Import() { LynDb.connection().query(\"SELECT '\" + dev.lyn.util.Java8.repeat(\"x\", 3000000) + \"' AS a, ? AS b\", java.util.Arrays.<Object>asList(\"s3cr3t\")); return (<p>x</p>); }");
+        LynResponse big = app.handle(new LynRequest("GET", "/import", "", Java8.stringMap("Host", "localhost:8080"), null, "127.0.0.1"));
+        eq(200, big.status, "a statement of 3 MB: " + big.body());
+        Map<String, Object> last = null;
+        for (Map<String, Object> q : list(list(get(app, "profiler"), "entries").get(0), "queries")) if (q.get("sql").toString().startsWith("SELECT 'xx")) last = q;
+        ok(last.get("sql").toString().length() == 100_001 && last.get("sql").toString().endsWith("x…"), "is kept in part");
+        eq(Java8.listOf(DOTS), last.get("bindings"), "and whose value is what isn't known");
         app.project().close();
         LynDb.reset();
     }

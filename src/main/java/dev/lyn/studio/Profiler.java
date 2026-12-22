@@ -32,6 +32,8 @@ public final class Profiler {
     private static final int MAX_BODY_CHARS = 4096;
     private static final int MAX_PARSED_RESPONSE = 256 * 1024;
     private static final int MAX_QUERIES = 50;
+    /** Characters of a statement that are kept: an import may write megabytes in one. */
+    private static final int LONGEST_SQL = 100_000;
     private static final String MASK = "••••••••";
     private static final Set<String> REDACT_HEADERS = new HashSet<>(Arrays.asList("cookie", "set-cookie", "authorization",
         "x-csrf-token", "x-api-key", "proxy-authorization", "x-lyn-service-sig", "x-lyn-service-sig-v2", "x-lyn-service-sig-v3"));
@@ -85,7 +87,7 @@ public final class Profiler {
         for (LynDb.QueryRecord q : d.queries) {
             sqlMs += q.durationMs;
             if (queries.size() < MAX_QUERIES) {
-                queries.add(Java8.linkedMap("connection", q.connection, "sql", forget(q.sql, secrets), "bindings", redactBindings(q, secrets), "rows", q.rows, "durationMs", round(q.durationMs), "time", q.time));
+                queries.add(Java8.linkedMap("connection", q.connection, "sql", q.sql == null ? null : Mask.cut(forget(q.sql, secrets), LONGEST_SQL), "bindings", redactBindings(q, secrets), "rows", q.rows, "durationMs", round(q.durationMs), "time", q.time));
             }
         }
         Runtime vm = Runtime.getRuntime();

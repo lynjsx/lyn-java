@@ -64,6 +64,15 @@ public final class SqlPlaceholdersTest {
             { "SELECT a ! b, $x, \"open", "" },
             { "SELECT 1 /* ? ", "" },
             { "SELECT `a` -- ?", "" },
+            // Several columns at once: any of them may be the secret
+            { "SELECT 1 FROM t WHERE (secret, a) = (?, ?)", "secret+a secret+a" },
+            { "SELECT 1 FROM t WHERE (secret, a) IN ((?, ?), (?, ?)) AND b = ?", "secret+a secret+a secret+a secret+a b" },
+            { "SELECT 1 FROM t WHERE ((secret), LOWER(a)) IN (VALUES (?, ?))", "secret+a+? secret+a+?" },
+            { "UPDATE t SET (secret, a) = (SELECT ?, ?), b = ?", "secret+a secret+a b" },
+            { "SELECT 1 FROM t WHERE COALESCE(secret, '') = ?", "secret" },
+            { "SELECT 1 FROM t WHERE (SELECT secret, b FROM x) = ? AND c = ?", "x c" },
+            { "SELECT 1 FROM t WHERE (?, ?) = (secret, a)", " " },
+            { "INSERT INTO t (a, secret) SELECT CAST(? AS TEXT), ?::text", "a secret" },
         };
         for (String[] c : cases) {
             List<List<String>> found = SqlPlaceholders.read(c[0], false);
@@ -80,7 +89,10 @@ public final class SqlPlaceholdersTest {
         eq("secret", columns("UPDATE t SET a = '" + Java8.repeat("it''s ", 30_000) + "', secret = ?", 1), "a long text");
         eq("?", columns("UPDATE t SET a = '" + Java8.repeat("x", 200_000) + "', secret = ?", 1), "too long");
         // Brackets that nobody closes: nothing is known then, and it takes no time
-        String[][] deep = { { "(", "(" }, { "VALUES (", "(" }, { "CASE ", "CASE " }, { "x", "[x" }, { "INSERT INTO t VALUES (", "INSERT INTO t VALUES (" }, { "INSERT INTO t SELECT ", "(SELECT " } };
+        StringBuilder wide = new StringBuilder("SELECT 1 FROM t WHERE (");
+        for (int i = 0; i < 40; i++) wide.append("c").append(i).append(", ");
+        eq("?", columns(wide + "secret) = (?)", 1), "more columns than are named");
+        String[][] deep = { { "", "(a, " }, { "(", "(" }, { "VALUES (", "(" }, { "CASE ", "CASE " }, { "x", "[x" }, { "INSERT INTO t VALUES (", "INSERT INTO t VALUES (" }, { "INSERT INTO t SELECT ", "(SELECT " } };
         for (String[] d : deep) {
             long since = System.nanoTime();
             eq("?", columns(d[0] + Java8.repeat(d[1], 190_000 / d[1].length()) + " ?", 1), "endless " + d[1]);

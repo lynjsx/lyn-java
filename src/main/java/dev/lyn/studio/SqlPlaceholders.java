@@ -137,12 +137,18 @@ final class SqlPlaceholders {
         FILLERS = words("NOT NULL ALL ANY SOME DISTINCT AS TO BINARY TRUE FALSE DEFAULT ESCAPE COLLATE"),
         BEFORE_TABLE = words("OR REPLACE IGNORE ROLLBACK ABORT FAIL LOW_PRIORITY HIGH_PRIORITY DELAYED INTO");
 
+    /** Between the names when an expression is about several, and how many it may be about. */
+    private static final String ALSO = "\0";
+    private static final int MOST_NAMES = 32;
+
     /** An open bracket. */
     private static final class Bracket {
         /** What opened it: "(", "[" or "CASE". */
         final String is;
         /** The column the whole bracket belongs to, the one its current expression does, and the last name in it. */
         String outer, column, last;
+        /** The last name of each expression before this one: (secret, a) = (?, ?) and COALESCE(secret, '') = ? are about all of them. */
+        final Set<String> before = new LinkedHashSet<>();
         /** Placeholders of this expression that nothing is known of yet (? = token). */
         List<Integer> waiting = new ArrayList<>();
         boolean between, query;
@@ -200,6 +206,7 @@ final class SqlPlaceholders {
             case "]": if (top.is.equals("[")) pop(); break;
             case ")": pop(); break;
             case ",":
+                if (top.last != null && top.before.size() < MOST_NAMES) top.before.addAll(Arrays.asList(top.last.split(ALSO)));
                 endOfExpression();
                 if (top.row != null) top.outer = column(top.row, ++top.item);
                 break;
@@ -241,8 +248,8 @@ final class SqlPlaceholders {
     private void placeholder() {
         Set<String> columns = new LinkedHashSet<>();
         for (Bracket b : open) {
-            if (b.outer != null) columns.add(b.outer);
-            if (b.column != null) columns.add(b.column);
+            if (b.outer != null) columns.addAll(Arrays.asList(b.outer.split(ALSO)));
+            if (b.column != null) columns.addAll(Arrays.asList(b.column.split(ALSO)));
         }
         if (columns.isEmpty()) top().waiting.add(found.size());
         found.add(new ArrayList<>(columns));
@@ -251,7 +258,12 @@ final class SqlPlaceholders {
     private void pop() {
         if (open.size() == 1) return;
         Bracket closed = open.remove(open.size() - 1), top = top();
-        top.last = first(closed.last, top.last); // LOWER(token) = ?
+        if (closed.before.isEmpty() || closed.query) {
+            top.last = first(closed.last, top.last); // LOWER(token) = ?
+        } else {
+            if (closed.last != null) closed.before.addAll(Arrays.asList(closed.last.split(ALSO)));
+            top.last = closed.before.size() > MOST_NAMES ? UNKNOWN : String.join(ALSO, closed.before);
+        }
         if (!closed.query) top.waiting.addAll(closed.waiting);
     }
 
