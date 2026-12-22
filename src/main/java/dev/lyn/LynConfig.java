@@ -8,7 +8,7 @@ import java.nio.file.*;
 import java.util.*;
 
 public final class LynConfig {
-    public static final String VERSION = "0.7.0";
+    public static final String VERSION = "0.7.1";
 
     public Path root;
     public Path uiDir;

@@ -11,7 +11,7 @@ Enabled automatically in development (`"dev": true` in `lyn.json` and not in pro
 - **CSS-only hot-swap**: Editing any `.css` file under `public/` updates only the `css` fingerprint; `hmr.js` cache-busts local `<link rel="stylesheet">` tags with `?lyn-hmr=<timestamp>` without touching the DOM or resetting state.
 - **Compile error overlay & instant recovery**: `LynProject.hmrFingerprint()` computes `code` and `css` SHA-1 digests purely from file metadata/content (never compiling), and `LynApp` serves `/_lyn/hmr` *before* triggering `reloadIfChanged()`. If a `.lynj` file has a JSX syntax or `javac` type error, `/_lyn/hmr` still returns `200 OK` with the updated `code` hash, while `GET /` returns HTTP `500` (`<title>Lyn error</title>` + `<pre>`) without poisoning dirty tracking. `hmr.js` displays a top error overlay and automatically clears it and swaps the fixed page the moment you save.
 - **SSE push + JSON poll fallback**: `DevServer` upgrades `GET /_lyn/hmr` requests with `Accept: text/event-stream` to a live SSE push stream (`data: {"code":...,"css":...,"version":...}\n\n` on a dedicated daemon pool so open tabs never starve HTTP workers). Plain requests (and Spring Boot / Servlet deployments via `ServletAdapter`) receive a `Cache-Control: no-store` JSON snapshot and `hmr.js` automatically falls back to polling.
-- **Security & `--prod` disablement**: `/_lyn/hmr` enforces the same local-developer checks as Studio (dev mode + non-production env, loopback peer `127.0.0.1`/`::1`, local `Host` header, no `Forwarded`/`X-Forwarded-*`/`X-Real-IP` proxy headers, no cross-site `Sec-Fetch-Site` or off-origin `Origin`). In production (`--prod`, `dev: false`, or `LYN_ENV`/`APP_ENV=production`), `<meta name="lyn-hmr">` and `hmr.js` are never emitted, production pages remain 100% tree-shaken (0 bytes JS on static MPA pages), and `/_lyn/hmr` returns `404`.
+- **Security & `--prod` disablement**: `/_lyn/hmr` enforces the same local-developer checks as Studio (dev mode + non-production env, a visitor [at this computer](#who-counts-as-this-computer), local `Host` header, no cross-site `Sec-Fetch-Site` or off-origin `Origin`). In production (`--prod`, `dev: false`, or `LYN_ENV`/`APP_ENV=production`), `<meta name="lyn-hmr">` and `hmr.js` are never emitted, production pages remain 100% tree-shaken (0 bytes JS on static MPA pages), and `/_lyn/hmr` returns `404`.
 
 ## Lyn Studio (`/_lyn/studio`)
 
@@ -19,10 +19,36 @@ Enabled automatically in development (`"studio": true` in `lyn.json`), Lyn Studi
 
 Studio is a development tool and exposes your routes, environment and RPC playground, so it is locked down:
 - it is served only in dev mode. `LYN_ENV=production` and `lynj serve --prod` turn it off, whatever `lyn.json` says;
-- only a local developer can open it: the connection must come from loopback (`127.0.0.1`, `::1`), the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (this blocks DNS-rebinding pages), and the request must not carry proxy headers (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`), because a reverse proxy on the same machine makes every visitor look local. Add other dev host names to `"studio_hosts"`, or set `"studio_remote": true` for a dev container you reach over the network (that lifts all three checks);
+- only a local developer can open it: the visitor must be [at this computer](#who-counts-as-this-computer), and the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (this blocks DNS-rebinding pages). Add other dev host names to `"studio_hosts"`, or set `"studio_remote": true` for a dev container you reach over the network (that lifts both checks);
 - its actions (`POST`: `live/notify`, `profiler/clear`, `env/reveal`) require the `X-Lyn-Studio: 1` header the Studio UI sends, and cross-site requests are refused (in tests, use `LynAppTester.studioPost(...)`).
 
-The tabs:
+### Who counts as this computer
+
+Studio, hot reload, the Admin Console without a sign-in and its quick sign-in answer only a visitor at this computer:
+
+- the connection comes from `127.x.x.x` or `::1`, **and**
+- every address in the headers that tunnels and proxies send is this computer's too: `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP`, `Forwarded`, and other names that end like these. A value that isn't an address counts as someone else. `X-Forwarded-Host`, if sent, must be a local name or the same as `Host`.
+
+A tunnel such as ngrok or cloudflared connects from `127.0.0.1` for visitors anywhere, and these headers tell. A header never makes a visitor local, and `trusted_proxies` plays no part in this.
+
+**What Lyn can't detect:** something that passes on no address looks just like your own browser, and opens these tools to its visitors. Don't put one of these in front of a development server that others can reach:
+
+- raw TCP forwards: `ssh -R`, `ngrok tcp`, or a router's port forward that ends at such a relay on this computer;
+- a proxy that isn't set to pass the address on, such as nginx with only `proxy_pass`.
+
+**A proxy of your own on this computer** has to send the visitor's address and keep the `Host`. In nginx:
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+Apache sends the address by itself, and needs `ProxyPreserveHost On`. Add a name other than `localhost` to `studio_hosts` (Studio and hot reload) and `LYN_ADMIN_HOSTS` (Admin Console).
+
+**In Spring Boot or a servlet container**, leave `server.forward-headers-strategy` and Tomcat's `RemoteIpValve` off in development: they replace the connection's address with one from a header, and remove the header, before Lyn sees the request.
+
+### The tabs
+
 
 1. **Overview**: Host Java version, `.lynj` counts, static vs interactive component breakdown, live cursor, and the **environment variables** Studio lists (`LYN_*`, `SPRING_*`, `JAVA*`, `PORT`, `HOST`, `APP_ENV`). The value of a sensitive name (containing `SECRET`, `TOKEN`, `PASS`, `PWD`, `KEY`, `AUTH`, `DSN`, `SALT`, `SESSION`, …) arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters are hidden whole), and credentials inside any URL value are hidden too (`postgres://••••••••@db`). **Copy** copies a value and **Unmask** shows a hidden one in full; both fetch it then from `POST /_lyn/studio/api/env/reveal`, which only Studio's own page can call and which only gives values `LynEnv.load` read from `.env` files. A hidden value that comes from the process environment is never sent to the page (`404` from `env/reveal`).
 2. **Routes & RPC**: Inspect every file-based & `@Route` page, JSON endpoint, and test server functions live inside the **RPC Playground**.

@@ -158,10 +158,10 @@ public final class HmrTest {
                 // Security guards on /_lyn/hmr: non-loopback, evil Host, proxy headers, cross-site, POST -> 404
                 dev.fromIp("203.0.113.5").get("/_lyn/hmr").assertStatus(404);
                 dev.withHeader("Host", "evil.example").get("/_lyn/hmr").assertStatus(404);
-                dev.withHeader("X-Forwarded-For", "127.0.0.1").get("/_lyn/hmr").assertStatus(404);
-                dev.withHeader("Forwarded", "for=127.0.0.1").get("/_lyn/hmr").assertStatus(404);
-                dev.withHeader("X-Real-IP", "127.0.0.1").get("/_lyn/hmr").assertStatus(404);
-                dev.withHeader("X-Forwarded-Host", "localhost").get("/_lyn/hmr").assertStatus(404);
+                dev.withHeader("X-Forwarded-For", "203.0.113.9").get("/_lyn/hmr").assertStatus(404);
+                dev.withHeader("Forwarded", "for=203.0.113.9").get("/_lyn/hmr").assertStatus(404);
+                dev.withHeader("X-Real-IP", "203.0.113.9").get("/_lyn/hmr").assertStatus(404);
+                dev.withHeader("X-Forwarded-Host", "abc.example-tunnel.dev").get("/_lyn/hmr").assertStatus(404);
                 dev.withHeader("Sec-Fetch-Site", "cross-site").get("/_lyn/hmr").assertStatus(404);
                 dev.withHeader("Origin", "https://evil.example").get("/_lyn/hmr").assertStatus(404);
                 dev.post("/_lyn/hmr", new byte[0], "application/json").assertStatus(404);

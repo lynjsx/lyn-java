@@ -16,6 +16,7 @@ import dev.lyn.compiler.Analyzer.PermissionAnn;
 import dev.lyn.compiler.Analyzer.RateLimitAnn;
 import dev.lyn.db.LynDb;
 import dev.lyn.env.LynEnv;
+import dev.lyn.http.LocalVisitor;
 import dev.lyn.http.LynApp;
 import dev.lyn.http.LynRequest;
 import dev.lyn.http.LynResponse;
@@ -64,7 +65,6 @@ public final class AdminPanel {
     private static final long LOGIN_RATE_WINDOW_MS = 60_000L;
     private static final Pattern COOKIE_RE = Pattern.compile("(?:^|;\\s*)" + Pattern.quote(SESSION_COOKIE) + "=([^;]+)");
     private static final Set<String> ADMIN_ROLES = Java8.setOf("admin", "super", "superadmin", "super_admin", "owner");
-    private static final String[] PROXY_HEADERS = { "forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip" };
 
     private static final Map<String, Deque<Long>> LOGIN_ATTEMPTS = new ConcurrentHashMap<>();
     private static volatile String dummyHash;
@@ -246,7 +246,7 @@ public final class AdminPanel {
         try {
             Map<String, Object> decoded = LynAuth.verifyToken(TOKEN_PURPOSE, token);
             if (decoded == null) return null;
-            return currentAccount(decoded);
+            return currentAccount(decoded, req);
         } catch (RuntimeException e) {
             return null;
         }
@@ -256,7 +256,7 @@ public final class AdminPanel {
      * The account a session token stands for, as it is now: a token is good for 8 hours, but not for an account that
      * has been deleted, demoted or given another password since. Null when it no longer is that account's session.
      */
-    private Map<String, Object> currentAccount(Map<String, Object> token) {
+    private Map<String, Object> currentAccount(Map<String, Object> token, LynRequest req) {
         String source = strVal(token.get("_src"));
         if ("custom".equals(source)) {
             return authenticate != null ? normalizeUser(token) : null; // only the app's authenticator knows more
@@ -266,7 +266,7 @@ public final class AdminPanel {
                 ? normalizeUser(token) : null;
         }
         if ("dev".equals(source)) {
-            return allowLoopbackDev ? normalizeUser(token) : null;
+            return normalizeUser(devAdminAccount(token.get("_uid"), req)); // only where, and for whom, it could be made now
         }
         if (!"account".equals(source) || authenticate != null || hasEnvCredentials()) return null;
         Map<String, Object> row = accountById(token.get("_uid"));
@@ -1373,21 +1373,11 @@ public final class AdminPanel {
         }
 
         if (allowLoopbackDev) {
-            if (!LynApp.isLoopback(req.remoteAddr)) {
-                return LynResponse.json(Java8.linkedMap(
-                    "ok", false,
-                    "error", "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured"
-                ), 403);
-            }
-            for (String h : PROXY_HEADERS) {
-                if (req.header(h) != null) {
-                    return LynResponse.json(Java8.linkedMap(
-                        "ok", false,
-                        "error", "Lyn Admin refuses proxied requests in unguarded dev-loopback mode"
-                    ), 403);
-                }
-            }
-            return null;
+            if (LocalVisitor.isLocal(req)) return null;
+            return LynResponse.json(Java8.linkedMap(
+                "ok", false,
+                "error", "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" + LocalVisitor.reason(req)
+            ), 403);
         }
 
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Forbidden"), 403);
@@ -1585,7 +1575,7 @@ public final class AdminPanel {
         if (!isLocalDevQuickLoginAllowed(req)) {
             return LynResponse.json(Java8.linkedMap(
                 "ok", false,
-                "error", "Quick admin picker is only available on localhost in development"
+                "error", "Quick admin picker is only available on localhost in development, when no password, ability, authenticator or guard is configured"
             ), 403);
         }
         Map<String, Object> payload = req.jsonMap();
@@ -1594,14 +1584,7 @@ public final class AdminPanel {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Specify an admin account id"), 422);
         }
 
-        Map<String, Object> picked = null;
-        for (Map<String, Object> acc : devAdminAccounts(req)) {
-            Object aid = acc.get(LynAuth.idColumn()) != null ? acc.get(LynAuth.idColumn()) : acc.get("id");
-            if (aid != null && targetId.equals(String.valueOf(aid))) {
-                picked = acc;
-                break;
-            }
-        }
+        Map<String, Object> picked = devAdminAccount(targetId, req);
         if (picked == null) {
             return LynResponse.json(Java8.linkedMap(
                 "ok", false,
@@ -1611,7 +1594,7 @@ public final class AdminPanel {
 
         Map<String, Object> user = normalizeUser(picked);
         Permissions.clearCache();
-        String cookie = buildSessionCookie(user, Java8.linkedMap("_src", "dev"), req);
+        String cookie = buildSessionCookie(user, Java8.linkedMap("_src", "dev", "_uid", accountId(picked)), req);
         return LynResponse.json(Java8.linkedMap("ok", true, "user", user), 200, Java8.mapOf("Set-Cookie", cookie));
     }
 
@@ -1652,17 +1635,36 @@ public final class AdminPanel {
         return LynResponse.json(Java8.linkedMap("ok", true), 200, Java8.mapOf("Set-Cookie", clearCookie));
     }
 
-    private boolean isLocalDevQuickLoginAllowed(LynRequest req) {
-        if (!allowLoopbackDev || LynConfig.isProductionEnv()) return false;
-        if (!LynApp.isLoopback(req.remoteAddr)) return false;
-        // A tunnel or proxy on this machine makes every visitor's socket local, and DNS rebinding makes another site's
-        // page talk to 127.0.0.1 under its own name
-        for (String h : PROXY_HEADERS) if (req.header(h) != null) return false;
-        return LynApp.isLocalHostHeader(req.header("host"), allowedHostNames());
+    /**
+     * Signing in without a password: only for the developer at this computer, and only while nothing else says who may
+     * come in (an admin password, a guard, an ability, an authenticator).
+     */
+    private boolean isLocalDevQuickLoginAllowed(LynRequest req) { return isDeveloper(req) && asksForThisComputer(req); }
+
+    private boolean isDeveloper(LynRequest req) {
+        return allowLoopbackDev && project.config().dev && !LynConfig.isProductionEnv() && !hasExplicitAuth() && LocalVisitor.isLocal(req);
+    }
+
+    /**
+     * DNS rebinding makes another site's page talk to 127.0.0.1 under its own name. A name in LYN_ADMIN_HOSTS doesn't
+     * count: a tunnel's name is one.
+     */
+    private static boolean asksForThisComputer(LynRequest req) { return LocalVisitor.isLocalHost(req.header("host")); }
+
+    /** The account of the quick sign-in list with this id, or null. */
+    private Map<String, Object> devAdminAccount(Object id, LynRequest req) {
+        for (Map<String, Object> acc : devAdminAccounts(req)) {
+            Object aid = accountId(acc);
+            if (aid != null && String.valueOf(aid).equals(String.valueOf(id))) return acc;
+        }
+        return null;
     }
 
     private List<Map<String, Object>> devAdminAccounts(LynRequest req) {
-        if (!isLocalDevQuickLoginAllowed(req)) return Collections.emptyList();
+        return isLocalDevQuickLoginAllowed(req) ? adminAccounts() : Collections.<Map<String, Object>>emptyList();
+    }
+
+    private static List<Map<String, Object>> adminAccounts() {
         List<Map<String, Object>> all;
         try {
             all = LynAuth.impersonatableAccounts(50);
@@ -1798,7 +1800,10 @@ public final class AdminPanel {
 
     private LynResponse hostError(LynRequest req) {
         List<String> allowed = allowedHostNames();
-        if (hasExplicitAuth() && allowed.isEmpty()) {
+        // A rule in the app's code decides alone; an admin password doesn't open a dev server to other names
+        boolean dev = !LynConfig.isProductionEnv() && project.config().dev;
+        boolean anyLocal = !hasExplicitAuth() || (dev && guard == null && ability == null && authenticate == null);
+        if (!anyLocal && allowed.isEmpty()) {
             return null;
         }
         String raw = req.header("host");
@@ -1809,7 +1814,7 @@ public final class AdminPanel {
         if (name != null && allowed.contains(name)) {
             return null;
         }
-        if (name != null && !hasExplicitAuth() && isLocalOrIpHost(name)) {
+        if (name != null && anyLocal && isLocalOrIpHost(name)) {
             return null;
         }
         String shown = name != null ? name : raw.trim();
@@ -1892,6 +1897,8 @@ public final class AdminPanel {
             }
             sb.append("</div></div>");
             devPickerHtml = sb.toString();
+        } else if (isDeveloper(req) && !asksForThisComputer(req) && !adminAccounts().isEmpty()) {
+            devPickerHtml = "<div class=\"dev-box\"><div class=\"dev-head\"><span>Quick sign-in without a password works at http://localhost, on this port</span></div></div>";
         }
 
         return tpl

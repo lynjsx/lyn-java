@@ -21,7 +21,7 @@ Full interactive documentation is built directly into `/_lyn/admin` with crisp S
 In development (`lynj serve` or `new LynApp(config)` with `config.dev = true`), `/_lyn/admin` is **enabled automatically** and prints its URL on startup:
 
 ```text
-Lyn Java 0.7.0 serving /path/to/app (Java 17.0.19)
+Lyn Java 0.7.1 serving /path/to/app (Java 17.0.19)
   App:           http://127.0.0.1:8084/
   Studio:        http://127.0.0.1:8084/_lyn/studio (loopback clients only)
   Lyn Admin UI:  http://127.0.0.1:8084/_lyn/admin
@@ -239,7 +239,8 @@ app.admin(AdminPanel.config()
 - **Who gets in**: with a `users` table or `LynAuth.registerUsers(...)`, a correct password isn't enough: the account needs an admin role (`admin`, `super`, `superadmin`, `super_admin`, `owner`), or the `admin.access` or `*` permission, or the ability you set with `.ability(...)`. If your accounts have no role at all, every one of them gets in, so set an ability.
 - **Session end**: admin sessions last 8 hours. They end earlier when the account is deleted, its password or role changes, or the environment credentials change. Sessions from a custom `authenticate` callback can't be re-checked and last the full 8 hours.
 - **Logout API**: `POST /_lyn/admin/api/logout` — clears `lyn_admin_session` cookie and permission cache.
-- **Localhost Dev Quick Admin Sign-In**: `POST /_lyn/admin/api/dev-login` — shown on `/_lyn/admin/login` **only** on loopback (`127.0.0.1`/`::1`) in development, with a local `Host` and no proxy headers (so not through a tunnel), lists **only** admin-role accounts (`admin`, `super`, `superadmin`, `super_admin`, `owner`), rejects non-admin accounts with `403`, and is **strictly disabled in production** (`403`).
+- **Localhost Dev Quick Admin Sign-In**: `POST /_lyn/admin/api/dev-login` — shown on `/_lyn/admin/login` **only** in development, to a visitor [at this computer](studio-lsp-testing.md#who-counts-as-this-computer) (so not through a tunnel) who opens `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (a name in `LYN_ADMIN_HOSTS` isn't enough), and only while no `LYN_ADMIN_PASSWORD(_HASH)`, `guard`, `ability` or `authenticate` is set. It lists **only** admin-role accounts (`admin`, `super`, `superadmin`, `super_admin`, `owner`), rejects non-admin accounts with `403`, and is **strictly disabled in production** (`403`). Such a session works only on this computer, and ends when a password is set or the account is no longer an administrator.
+- **Showing the console to someone else in development**: use an HTTP tunnel (ngrok, cloudflared), set `LYN_ADMIN_PASSWORD` and add the tunnel's name to `LYN_ADMIN_HOSTS`. Without a sign-in, the console answers only this computer. Raw TCP forwards (`ssh -R`, `ngrok tcp`) and proxies that pass on no address [can't be detected](studio-lsp-testing.md#who-counts-as-this-computer).
 
 ### Built-In Security Headers & CSRF Protection
 
@@ -252,7 +253,7 @@ Every `/_lyn/admin` response carries:
 - `Cross-Origin-Resource-Policy: same-origin`
 - `Referrer-Policy: no-referrer`
 
-Every `/_lyn/admin/api/*` request enforces `X-Lyn-Admin: 1`, rejects cross-site `Sec-Fetch-Site`, validates same-origin `Origin` against `Host`, and checks `Host` against `allowedHosts` / `LYN_ADMIN_HOSTS`.
+Every `/_lyn/admin/api/*` request enforces `X-Lyn-Admin: 1`, rejects cross-site `Sec-Fetch-Site`, validates same-origin `Origin` against `Host`, and checks `Host` against `allowedHosts` / `LYN_ADMIN_HOSTS`. In development, `LYN_ADMIN_PASSWORD(_HASH)` doesn't switch that check off: `localhost`, IP addresses and the allowed names are answered.
 
 ---
 

@@ -11,22 +11,33 @@ Lyn Java compiles `.lynj` files directly inside the JVM using the built-in `java
 
 ## Installation
 
+Lyn Java is released on GitHub, not on Maven Central. Get the [latest release](https://github.com/lynjsx/lyn-java/releases) first:
+
+```bash
+git clone --branch v0.7.1 https://github.com/lynjsx/lyn-java.git
+cd lyn-java
+```
+
 ### Option 1: Maven Dependency
+
+Put it in your local Maven repository:
+
+```bash
+mvn install -DskipTests
+# Also produces target/lyn-java-0.7.1.jar (Java 8 bytecode, includes runtime/dist/*)
+```
+
+Then add it to your app's `pom.xml`:
 
 ```xml
 <dependency>
     <groupId>io.lynjsx</groupId>
     <artifactId>lyn-java</artifactId>
-    <version>0.7.0</version>
+    <version>0.7.1</version>
 </dependency>
 ```
 
-Build the JAR locally from source:
-
-```bash
-mvn package -DskipTests
-# Produces target/lyn-java-0.7.0.jar (Java 8 bytecode, includes runtime/dist/*)
-```
+To update, do the same with the number of the new release, and restart your servers.
 
 ### Option 2: Direct CLI Launcher (`bin/lynj`)
 
@@ -96,7 +107,7 @@ Set `LYN_ENV=production` (`APP_ENV=production` and the value `prod` work too), o
 | `studio_remote` | `false` | Serve Lyn Studio (dev only) to any client, Host and proxy, e.g. inside a dev container |
 | `studio_hosts` | `[]` | Extra `Host` names Studio answers to besides `localhost`, `*.localhost`, `127.x.x.x` and `[::1]` |
 | `max_json_bytes` | `1048576` | Largest RPC call or `application/json` body; bigger ones get `413` |
-| `trusted_proxies` | `[]` | Proxies (IPs or CIDR ranges) whose `X-Forwarded-For`/`X-Forwarded-Proto` are believed; also `LYN_TRUSTED_PROXIES` |
+| `trusted_proxies` | `[]` | Proxies (IPs or CIDR ranges) whose `X-Forwarded-For`/`X-Forwarded-Proto` are believed (for rate limits and HTTPS, not for [who may open Studio](studio-lsp-testing.md#who-counts-as-this-computer)); also `LYN_TRUSTED_PROXIES` |
 | `hsts` | `false` | `true` (one year) or a max-age in seconds: `Strict-Transport-Security` on HTTPS requests |
 | `redirect_hosts` | `[]` | Other hosts `Page.redirect` may send users to (see [Pages](pages.md)) |
 
