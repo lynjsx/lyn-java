@@ -53,6 +53,11 @@ Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/`
 Every key may be left out; the default is used then. `lynj new` writes them all so they are easy to find and
 change. Paths are relative to the folder lyn.json is in (absolute paths work too).
 
+A key with a value of the wrong type is named once on the command line and its default is used; the other keys
+still count, and `lynj check` fails until it is right. Only a wrong `sources` or `bootstrap`, or a file that is
+not a JSON object, stops the app: without its bootstrap it would run without its sign-in and access rules. Keys
+Lyn doesn't know are ignored.
+
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `name` | The app's name: the Admin Console's title (`<name> Admin`) and the title of a page that sets none | none (`Lyn Admin`) |

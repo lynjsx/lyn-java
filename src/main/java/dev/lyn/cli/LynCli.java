@@ -982,10 +982,8 @@ public final class LynCli {
         return flags;
     }
 
-    /** The components folder of the project in dir: lyn.json's "components". */
-    private static Path uiComponentsDir(String dir) {
-        return LynConfig.load(Paths.get(dir != null ? dir : ".")).componentsDir();
-    }
+    /** The project in dir, which gets the component: into lyn.json's "components" folder, when it still builds with it. */
+    private static LynProject uiProject(String dir) { return new LynProject(LynConfig.load(Paths.get(dir != null ? dir : "."))); }
 
     private static int cmdUiList(String[] args, PrintStream out, PrintStream err) {
         out.println("Pre-built Lyn UI components:");
@@ -1014,9 +1012,9 @@ public final class LynCli {
         if (!all && pos.get(0).matches("[^/:]+/[^/:]+:.+")) return uiAddRemote(pos, flags, out);
         List<String> names = all ? new ArrayList<>(UiKit.catalog().keySet()) : Collections.singletonList(pos.get(0));
         String dir = all ? (pos.isEmpty() ? null : pos.get(0)) : (pos.size() > 1 ? pos.get(1) : null);
-        Path dest = uiComponentsDir(dir);
+        LynProject project = uiProject(dir);
         for (String n : names) {
-            Path p = UiKit.add(n, dest, flags.containsKey("force"));
+            Path p = UiKit.add(n, project.config().componentsDir(), flags.containsKey("force"), project);
             out.println("Added UI component: " + p);
         }
         out.println("Use it from any page, e.g. <" + UiKit.find(names.get(0)).name + " ... />");
@@ -1026,8 +1024,9 @@ public final class LynCli {
     /** lynj ui:add owner/repo:path: the file at the commit --branch points at now, recorded in lyn-ui.lock.json. */
     private static int uiAddRemote(List<String> pos, Map<String, String> flags, PrintStream out) {
         String repo = pos.get(0).substring(0, pos.get(0).indexOf(':')), file = pos.get(0).substring(pos.get(0).indexOf(':') + 1);
-        RemoteRegistry.Installed got = RemoteRegistry.installPinned(file, uiComponentsDir(pos.size() > 1 ? pos.get(1) : null), repo,
-            flags.containsKey("branch") ? flags.get("branch") : RemoteRegistry.DEFAULT_BRANCH, null, flags.containsKey("force"));
+        LynProject project = uiProject(pos.size() > 1 ? pos.get(1) : null);
+        RemoteRegistry.Installed got = RemoteRegistry.installPinned(file, project.config().componentsDir(), repo,
+            flags.containsKey("branch") ? flags.get("branch") : RemoteRegistry.DEFAULT_BRANCH, null, flags.containsKey("force"), project);
         out.println("Added UI component: " + got.path);
         out.println("  From " + got.repo + " at commit " + got.commit + " (recorded in " + got.lockFile + "). It runs in your app: read it first.");
         return 0;
@@ -1043,7 +1042,7 @@ public final class LynCli {
         }
         LynApp app = loadApp(Paths.get(pos.size() > 1 ? pos.get(1) : "."), err); // its database says which columns there are
         if (app == null) return 1;
-        CrudScaffold.Result made = CrudScaffold.generate(app.config(), pos.get(0), CrudScaffold.parseFields(flags.get("fields")),
+        CrudScaffold.Result made = CrudScaffold.generate(app.project(), pos.get(0), CrudScaffold.parseFields(flags.get("fields")),
             flags.containsKey("virtual"), flags.containsKey("auth"), flags.containsKey("force"));
         List<String> fields = new ArrayList<>();
         for (CrudScaffold.Field f : made.fields) fields.add(f.name);
@@ -1090,7 +1089,8 @@ public final class LynCli {
             err.println("Usage: lynj ui:install <bundle.lyn-ui.json> [dir] [--force]");
             return 1;
         }
-        Path p = UiKit.install(pos.get(0), uiComponentsDir(pos.size() > 1 ? pos.get(1) : null), flags.containsKey("force"));
+        LynProject project = uiProject(pos.size() > 1 ? pos.get(1) : null);
+        Path p = UiKit.install(pos.get(0), project.config().componentsDir(), flags.containsKey("force"), project);
         out.println("Installed UI component: " + p);
         return 0;
     }

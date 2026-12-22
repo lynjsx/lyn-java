@@ -298,7 +298,7 @@ public final class ProjectLayoutTest {
             eq(2, t.app().project().files().size(), sources + ": each file once");
             t.app().project().close();
         }
-        for (String odd : new String[] { "{}", "[]", "5", "[7, null, \"\"]", "\"ui\"" }) {
+        for (String odd : new String[] { "{}", "[]", "null", "\"ui\"" }) {
             Path dir = project("lyn.json", "{\"sources\":" + odd + "}", "ui/pages/index.lynj", PAGE);
             eq(dir.resolve("ui"), LynConfig.load(dir).uiDir, "\"sources\": " + odd + " is ui/");
         }
@@ -427,34 +427,50 @@ public final class ProjectLayoutTest {
     private static void brokenLynJson() throws Exception {
         for (String bad : new String[] { "", "null", "{", "nonsense", "[1,2]", "\"x\"", "{\"name\":\"x\",}", "{\"port\":8080} {}", "{\"name\":\"a" }) {
             Path dir = project("lyn.json", bad, "ui/pages/index.lynj", PAGE);
+            if (!bad.isEmpty() && !bad.equals("null")) {
+                // It may have said "studio": false, or which class holds the access rules: no app starts without it
+                stops(dir, "lyn.json can't be read: ");
+                continue;
+            }
             final LynConfig[] c = new LynConfig[1];
-            String said = stderr(() -> c[0] = LynConfig.load(dir));
+            eq("", stderr(() -> c[0] = LynConfig.load(dir)), "an empty lyn.json has no settings, which is fine");
             eq(8080, c[0].port, "defaults for " + bad);
             eq(null, c[0].name, "no name from " + bad);
-            if (bad.isEmpty() || bad.equals("null")) eq("", said, "an empty lyn.json has no settings, which is fine");
-            else ok(said.contains("lyn.json can't be read, so defaults are used") && said.trim().split("\n").length == 1, "one line about " + bad + ": " + said);
             LynAppTester t = LynAppTester.fromDir(dir);
             t.get("/").assertOk().assertSee("home");
             t.app().project().close();
         }
         // A key with a value of the wrong type is named and counts as not set; keys nobody knows are left alone
-        Path dir = project("lyn.json", "{\"name\":5,\"sources\":7,\"pages\":[],\"components\":{},\"public\":false,\"cache\":1,\"navigation\":true,\"bootstrap\":9,\"database\":[],\"migrations\":0,"
+        Path dir = project("lyn.json", "{\"name\":5,\"pages\":[],\"components\":{},\"public\":false,\"cache\":1,\"navigation\":true,\"database\":[],\"migrations\":0,"
             + "\"port\":\"9000\",\"studio_hosts\":\"x\",\"trusted_proxies\":[1,\"10.0.0.1\"],\"dev\":\"yes\",\"future\":{\"key\":[1]},\"hsts\":\"on\",\"host\":null}", "ui/pages/index.lynj", PAGE);
         final LynConfig[] twice = new LynConfig[1];
         String named = stderr(() -> { LynConfig.load(dir); twice[0] = LynConfig.load(dir); });
-        eq("[lyn] lyn.json: \"name\" must be text, \"sources\" must be an object or a list of folder names, \"pages\" must be text or false, \"components\" must be text, "
-            + "\"public\" must be text, \"cache\" must be text, \"navigation\" must be text, \"bootstrap\" must be text, \"database\" must be text, \"migrations\" must be text, "
+        eq("[lyn] lyn.json: \"name\" must be text, \"pages\" must be text or false, \"components\" must be text, "
+            + "\"public\" must be text, \"cache\" must be text, \"navigation\" must be text, \"database\" must be text, \"migrations\" must be text, "
             + "\"port\" must be a number, \"dev\" must be true or false, \"hsts\" must be true, false or a number of seconds, \"studio_hosts\" must be a list of texts, "
             + "\"trusted_proxies\" must be a list of texts (ignored: the default is used)", named.trim(), "each key by its name, once");
         LynConfig c = twice[0];
         eq(Java8.listOf(null, dir.resolve("ui"), dir.resolve("ui/pages"), dir.resolve("ui/components"), dir.resolve("public"), dir.resolve(".lyn-cache"), "spa", null, null, dir.resolve("database/migrations"), 8080, true),
             Java8.listOf(c.name, c.uiDir, c.pagesDir(), c.componentsDir(), c.publicDir, c.cacheDir, c.navigation, c.bootstrap, c.database, c.migrationsDir, c.port, c.dev), "defaults for wrong types");
         eq(Java8.listOf("10.0.0.1"), c.trustedProxies, "a list keeps the entries it can use");
-        Path one = project("lyn.json", "{\"port\":\"x\",\"name\":\"Shop\",\"navigation\":\"mpa\",\"pages\":\"ui/screens\",\"sources\":[\"ui\",5],\"redirectHosts\":[\"a.example\",false]}");
+        Path one = project("lyn.json", "{\"port\":\"x\",\"name\":\"Shop\",\"navigation\":\"mpa\",\"pages\":\"ui/screens\",\"sources\":[\"ui\"],\"redirectHosts\":[\"a.example\",false]}");
         named = stderr(() -> twice[0] = LynConfig.load(one));
         c = twice[0];
         eq(Java8.listOf("Shop", "mpa", one.resolve("ui/screens"), one.resolve("ui"), 8080), Java8.listOf(c.name, c.navigation, c.pagesDir(), c.uiDir, c.port), "one wrong key doesn't cost the others");
-        eq("[lyn] lyn.json: \"sources\" must be an object or a list of folder names, \"port\" must be a number, \"redirectHosts\" must be a list of texts (ignored: the default is used)", named.trim(), "and it is named");
+        eq("[lyn] lyn.json: \"port\" must be a number, \"redirectHosts\" must be a list of texts (ignored: the default is used)", named.trim(), "and it is named");
+        // lynj check fails until they are right, and Studio's Diagnostics tab names them
+        LynProject.CheckResult res = new LynProject(LynConfig.load(one)).checkAll();
+        eq(1, res.diagnostics().size(), "one problem");
+        eq(one.resolve("lyn.json") + ":1", res.diagnostics().get(0).get("file") + ":" + res.diagnostics().get(0).get("line"), "in lyn.json");
+        ok(!res.ok() && String.valueOf(res.diagnostics().get(0).get("message")).contains("\"port\" must be a number"), "which keys: " + res.diagnostics());
+        // Without its folders or its bootstrap (where the access rules are) the app doesn't start
+        String setup = "package dev.lyn.compiled;\npublic class AppSetup {\n  public static void configure(dev.lyn.http.LynApp app) {}\n}\n";
+        for (String wrong : new String[] { "\"sources\":7", "\"sources\":\" \"", "\"sources\":[\"ui\",5]", "\"sources\":[7, null, \"\"]", "\"sources\":{\"\":\"\"}" }) {
+            stops(project("lyn.json", "{" + wrong + "}", "ui/pages/index.lynj", PAGE), "lyn.json: \"sources\" must be an object or a list of folder names");
+        }
+        for (String wrong : new String[] { "9", "[\"app/AppSetup.java\"]", "true", "{}" }) {
+            stops(project("lyn.json", "{\"bootstrap\":" + wrong + "}", "ui/pages/index.lynj", PAGE, "app/AppSetup.java", setup), "lyn.json: \"bootstrap\" must be text");
+        }
         // As Windows editors write it: a BOM and \r\n
         Path windows = project("lyn.json", "\ufeff{\r\n  \"name\": \"Shop\",\r\n  \"port\": 9001\r\n}\r\n",
             "ui/pages/index.lynj", "public LynNode Home() {\r\n    int n = state(0);\r\n    return (\r\n        <p>\r\n            lines\r\n            <button onClick={() -> { n++; }}>{n}</button>\r\n        </p>\r\n    );\r\n}\r\n",
@@ -465,6 +481,28 @@ public final class ProjectLayoutTest {
         t.get("/").assertOk().assertSee("lines");
         t.app().project().close();
         reset();
+    }
+
+    /** The app in {@code dir} doesn't start, and the command line says why in one line. */
+    private static void stops(Path dir, String why) throws Exception {
+        String said = stderr(() -> {
+            for (Work start : new Work[] { () -> LynConfig.load(dir), () -> LynApp.fromDir(dir) }) {
+                try {
+                    start.run();
+                } catch (IllegalStateException e) {
+                    ok(e.getMessage().startsWith(dir.toString()) && e.getMessage().contains(why), "why: " + e.getMessage());
+                    continue;
+                }
+                throw new AssertionError("started with " + Java8.readString(dir.resolve("lyn.json")));
+            }
+        });
+        eq("", said, "nothing about defaults");
+        for (String cmd : new String[] { "check", "serve" }) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(), err = new ByteArrayOutputStream();
+            eq(1, LynCli.run(new String[] { cmd, dir.toString() }, new PrintStream(out, true, "UTF-8"), new PrintStream(err, true, "UTF-8")), cmd + " fails");
+            String text = err.toString("UTF-8");
+            ok(text.startsWith("Error: ") && text.contains(why) && text.trim().split("\n").length == 1 && out.size() == 0, cmd + " says why: " + text);
+        }
     }
 
     private static void envFile() throws Exception {

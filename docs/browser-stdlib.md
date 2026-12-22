@@ -118,7 +118,7 @@ anonymous classes, method references (`String::valueOf`; write the lambda), stre
 `filter`, ...), `this`/`super`, switch expressions and text blocks, `String.format` (concatenate, or format on the
 server), `new StringBuilder()` and other classes the browser doesn't have, server-only helpers (`rawHtml`, `validate`,
 `env`, `dispatchJob`, ...), and names the browser has no value for (a field of the file other than a `static final`
-constant, a method of a helper class in `src/`). Calling a server function from markup an island re-renders (not a
+constant, a method of a helper class in `app/`). Calling a server function from markup an island re-renders (not a
 handler) is also an error, since the browser would call the server on every update: call it in an event handler and
 keep the result in state, or compute the value on the server before `return`.
 

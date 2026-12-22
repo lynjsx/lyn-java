@@ -783,14 +783,14 @@ public final class LynStudio {
         String commit = text(body, "commit");
         if (!commit.isEmpty() && !COMMIT.matcher(commit).matches()) return error("\"commit\" must be a full commit id (40 or 64 hex digits)", 422);
         RemoteRegistry.Installed done = RemoteRegistry.installPinned(file, componentsDir(), repo(text(body, "repo")), branch(text(body, "branch")),
-            commit.isEmpty() ? null : commit, flag(body, "force"));
+            commit.isEmpty() ? null : commit, flag(body, "force"), project);
         return written(Java8.linkedMap("ok", true, "path", project.displayPath(done.path), "namespace", NAMESPACE, "commit", done.commit, "sha256", done.sha256));
     }
 
     private LynResponse uiAdd(LynRequest req) {
         String name = text(body(req), "name");
         if (name.isEmpty()) return error("Component name is required", 400);
-        Path path = UiKit.add(name, componentsDir(), flag(body(req), "force"));
+        Path path = UiKit.add(name, componentsDir(), flag(body(req), "force"), project);
         return written(Java8.linkedMap("ok", true, "path", project.displayPath(path), "namespace", NAMESPACE));
     }
 
@@ -799,7 +799,7 @@ public final class LynStudio {
         String model = text(body, "model");
         if (model.isEmpty()) return error("Model or table name is required", 400);
         String fields = text(body, "fields");
-        CrudScaffold.Result r = CrudScaffold.generate(project.config(), model, fields.isEmpty() ? null : CrudScaffold.parseFields(fields),
+        CrudScaffold.Result r = CrudScaffold.generate(project, model, fields.isEmpty() ? null : CrudScaffold.parseFields(fields),
             flag(body, "virtual"), flag(body, "auth"), flag(body, "force"));
         Map<String, Object> made = Java8.linkedMap("ok", true, "path", project.displayPath(r.path), "component", r.component, "table", r.table,
             "route", r.route, "mode", r.mode);
@@ -830,7 +830,7 @@ public final class LynStudio {
     private LynResponse uiInstall(LynRequest req) {
         String bundle = text(body(req), "bundle");
         if (bundle.isEmpty()) return error("Paste a .lyn-ui.json bundle to install", 400);
-        Path path = UiKit.installText(bundle, componentsDir(), flag(body(req), "force"));
+        Path path = UiKit.installText(bundle, componentsDir(), flag(body(req), "force"), project);
         return written(Java8.linkedMap("ok", true, "path", project.displayPath(path), "namespace", NAMESPACE));
     }
 

@@ -1,6 +1,7 @@
 package dev.lyn.ui;
 
 import dev.lyn.LynConfig;
+import dev.lyn.LynProject;
 import dev.lyn.json.LynJson;
 import dev.lyn.util.Java8;
 
@@ -166,7 +167,7 @@ public final class RemoteRegistry {
             Map<?, ?> by = e.get("contributor") instanceof Map<?, ?> ? (Map<?, ?>) e.get("contributor") : Collections.emptyMap();
             String website = first("", by.get("website"), e.get("website")).trim();
             List<String> tags = new ArrayList<>();
-            if (e.get("tags") instanceof List<?>) for (Object t : (List<?>) e.get("tags")) tags.add(String.valueOf(t));
+            if (e.get("tags") instanceof List<?>) for (Object t : (List<?>) e.get("tags")) if (!first("", t).isEmpty()) tags.add(first("", t));
             items.add(item(repo, commit, first(baseName(file), e.get("name")), first("1.0.0", e.get("version")), first("", e.get("description")),
                 first("General", e.get("category")), first(owner(repo), by.get("name"), e.get("author")),
                 WEBSITE.matcher(website).matches() ? website : null, first("", by.get("date"), e.get("contributedAt"), e.get("date")), tags,
@@ -288,16 +289,21 @@ public final class RemoteRegistry {
      * the lock file with another sha256 was changed on the way: nothing is written.
      */
     public static Installed installPinned(String file, Path destDir, String repo, String branch, String commit, boolean overwrite) {
+        return installPinned(file, destDir, repo, branch, commit, overwrite, null);
+    }
+
+    /** The same after checking that {@code project} builds with it (null: only the component by itself). */
+    public static Installed installPinned(String file, Path destDir, String repo, String branch, String commit, boolean overwrite, LynProject project) {
         String path = path(file);
         if (path == null || !isComponent(path)) throw new IllegalArgumentException("Only .lynj or .lyn-ui.json component files can be installed: '" + file + "'");
         if (commit != null && !COMMIT.matcher(commit).matches()) throw new IllegalArgumentException("Not a commit: '" + commit + "'");
         branch = checkBranch(branch);
         Preview p = preview(path, repo, commit != null ? commit : branch);
-        return write(p, path, destDir, branch, overwrite);
+        return write(p, path, destDir, branch, overwrite, project);
     }
 
     /** One at a time: each install reads the lock file and writes it back. */
-    private static synchronized Installed write(Preview p, String path, Path destDir, String branch, boolean overwrite) {
+    private static synchronized Installed write(Preview p, String path, Path destDir, String branch, boolean overwrite, LynProject project) {
         Path lockFile = projectRoot(destDir).resolve(LOCK_FILE);
         Map<String, Object> components = readLock(lockFile);
         for (Object o : components.values()) {
@@ -308,8 +314,8 @@ public final class RemoteRegistry {
             }
         }
         Path written;
-        if (p.kind.equals("bundle")) written = UiKit.installText(p.raw, destDir, overwrite);
-        else written = UiKit.installSource(baseName(path), p.source, destDir, overwrite);
+        if (p.kind.equals("bundle")) written = UiKit.installText(p.raw, destDir, overwrite, project);
+        else written = UiKit.installSource(baseName(path), p.source, destDir, overwrite, project);
         try {
             String hash = sha256(Files.readAllBytes(written));
             components.put(lockKey(lockFile, written), Java8.linkedMap("repo", p.repo, "branch", branch, "commit", p.commit, "file", path, "url", p.url,
@@ -387,8 +393,9 @@ public final class RemoteRegistry {
         return out.toString();
     }
 
+    /** The first of a registry's values that says something: what isn't text or a number is as if it weren't there. */
     private static String first(String def, Object... values) {
-        for (Object v : values) if (v != null && !Java8.isBlank(String.valueOf(v))) return String.valueOf(v);
+        for (Object v : values) if ((v instanceof String || v instanceof Number) && !Java8.isBlank(String.valueOf(v))) return String.valueOf(v);
         return def;
     }
 

@@ -3,6 +3,7 @@ package dev.lyn;
 import dev.lyn.admin.*;
 import dev.lyn.auth.LynAuth;
 import dev.lyn.cache.LynCache;
+import dev.lyn.cli.LynCli;
 import dev.lyn.db.LynDb;
 import dev.lyn.env.LynEnv;
 import dev.lyn.http.*;
@@ -11,7 +12,9 @@ import dev.lyn.queue.LynQueue;
 import dev.lyn.testing.LynAppTester;
 import dev.lyn.util.Java8;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -31,7 +34,7 @@ public final class EdgeCasesTest {
         for (Case c : new Case[] { EdgeCasesTest::studioBodies, EdgeCasesTest::adminBodies, EdgeCasesTest::nothingThere, EdgeCasesTest::tables, EdgeCasesTest::oddNames,
             EdgeCasesTest::twiceAtOnce, EdgeCasesTest::paths, EdgeCasesTest::readOnlyFolder, EdgeCasesTest::production, EdgeCasesTest::signInAs, EdgeCasesTest::adminSessions,
             EdgeCasesTest::invalidText, EdgeCasesTest::jobs, EdgeCasesTest::jobsOfAnotherProcess, EdgeCasesTest::cacheFolder, EdgeCasesTest::profiledSecrets, EdgeCasesTest::guardsBeforeMiddleware,
-            EdgeCasesTest::tooMuchSql, EdgeCasesTest::generatedPages, EdgeCasesTest::sqlOnSeveralLines, EdgeCasesTest::typedFields, EdgeCasesTest::groupsWithOneName,
+            EdgeCasesTest::tooMuchSql, EdgeCasesTest::generatedPages, EdgeCasesTest::componentsThatDoNotFit, EdgeCasesTest::sqlOnSeveralLines, EdgeCasesTest::typedFields, EdgeCasesTest::groupsWithOneName,
             EdgeCasesTest::repeatedSecrets, EdgeCasesTest::whoAnAppSignsIn }) {
             reset();
             try {
@@ -861,6 +864,60 @@ public final class EdgeCasesTest {
     }
 
     /** ui/crud: the page follows lyn.json and the table that is there, and the app still builds. */
+    private static Map<String, Object> bundle(String name, String source) {
+        return Java8.linkedMap("bundle", LynJson.stringify(Java8.linkedMap("schema", "lyn-ui/v1", "language", "lynj", "name", name, "source", source)));
+    }
+
+    /** One component or page the app doesn't build with would take every page down: it isn't written. */
+    private static void componentsThatDoNotFit() throws Exception {
+        String card = "public LynNode Card(String title) { return (<b>{title}</b>); }";
+        Path dir = project("lyn.json", LYN_JSON, "ui/pages/index.lynj", "public LynNode Home() { return (<main><Card title=\"hello\" /></main>); }", "ui/components/Card.lynj", card,
+            "ui/shared/Things.lynj", "public LynNode Shared() { return (<i>shared</i>); }\npublic LynNode DataTable() { return (<i>mine</i>); }\npublic LynNode BooksPage() { return (<i>mine</i>); }");
+        LynApp app = LynApp.fromDir(dir);
+        String[][] misfits = {
+            { "Alpha", "public LynNode Alpha() { return (<b>{nothing.at.all()}</b>); }", "ui/components/Alpha.lynj:1: " },
+            { "Beta", "public LynNode Beta() {\n    return (<b><Unknown /></b>);\n}", "ui/components/Beta.lynj:2: Unknown component <Unknown>" },
+            { "Gamma", "public LynNode Shared() { return (<b>x</b>); }", "<Shared> is also defined at ui/" },
+            { "Delta", "public LynNode Delta() { int x = \"text\"; return (<b>{x}</b>); }", "ui/components/Delta.lynj:1: incompatible types" } };
+        for (String[] m : misfits) {
+            String why = error(studio(app, "ui/install", bundle(m[0], m[1])), 500, m[0]);
+            ok(why.startsWith("Not written, because the app would no longer build: ") && why.contains(m[2]) && !why.contains("\n"), "why, and where: " + why);
+            ok(!Files.exists(dir.resolve("ui/components/" + m[0] + ".lynj")), m[0] + " isn't there");
+        }
+        // The component others use is gone from the new version: the mistake shows in the page that uses it
+        Map<String, Object> other = bundle("Card", "public LynNode Panel() { return (<b>x</b>); }");
+        other.put("force", true);
+        ok(error(studio(app, "ui/install", other), 500, "without <Card>").contains("ui/pages/index.lynj:1: Unknown component <Card>"), "the page that needs it");
+        eq(card, Java8.readString(dir.resolve("ui/components/Card.lynj")), "the old version stays");
+        ok(error(studio(app, "ui/add", Java8.linkedMap("name", "DataTable")), 500, "a built-in").contains("<DataTable> is also defined"), "the app has a DataTable of its own");
+        ok(error(studio(app, "ui/crud", Java8.linkedMap("model", "Book")), 500, "a page").contains("<BooksPage> is also defined"), "and a BooksPage");
+        ok(!Files.exists(dir.resolve("ui/pages/books.lynj")) && !Files.exists(dir.resolve("database/migrations")), "no page, and no migration for it");
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        Path file = project(dir, "alpha.lyn-ui.json", String.valueOf(bundle(misfits[0][0], misfits[0][1]).get("bundle"))).resolve("alpha.lyn-ui.json");
+        eq(1, LynCli.run(new String[] { "ui:install", file.toString(), dir.toString() }, new PrintStream(new ByteArrayOutputStream()), new PrintStream(err, true, "UTF-8")), "lynj ui:install");
+        ok(err.toString("UTF-8").startsWith("Error: Not written, because the app would no longer build: ui/components/Alpha.lynj:1: "), err.toString("UTF-8"));
+        eq("<main><b>hello</b></main>", send(app, "GET", "/", null).body().replaceAll("(?s).*(<main>.*</main>).*", "$1"), "the app never noticed");
+        eq(0, ((List<?>) json(studio(app, "diagnostics", null), 200, "diagnostics").get("problems")).size(), "nor is anything wrong");
+
+        // Into an app that doesn't build: what it lacks can be installed, and a mistake in the new file is still one
+        project(dir, "ui/pages/index.lynj", "public LynNode Home() { return (<main><Badge /></main>); }");
+        ok(error(studio(app, "ui/install", bundle("Epsilon", "public LynNode Epsilon() { return (<b><Nope /></b>); }")), 500, "a second mistake").contains("Epsilon.lynj:1: Unknown component <Nope>"), "only this file's");
+        eq(true, json(studio(app, "ui/install", bundle("Badge", "public LynNode Badge() { return (<b>new</b>); }")), 200, "the missing one").get("ok"), "installed");
+        ok(send(app, "GET", "/", null).body().contains("<b>new</b>"), "and the page works");
+
+        if (!posix()) return;
+        Path outside = project("notes.txt", "mine").resolve("notes.txt");
+        Files.createSymbolicLink(dir.resolve("ui/components/Linked.lynj"), outside);
+        Files.createSymbolicLink(dir.resolve("ui/pages/pens.lynj"), outside);
+        for (boolean force : new boolean[] { true, false }) {
+            Map<String, Object> linked = bundle("Linked", "public LynNode Linked() { return (<b>x</b>); }");
+            linked.put("force", force);
+            ok(error(studio(app, "ui/install", linked), 500, "through a link").contains(force ? "is a symbolic link; not writing through it" : "already exists"), "a link, force " + force);
+            ok(error(studio(app, "ui/crud", Java8.linkedMap("model", "Pen", "force", force)), 500, "a page through a link").contains(force ? "is a symbolic link; not writing through it" : "already exists"), "a page, force " + force);
+        }
+        eq("mine", Java8.readString(outside), "the file outside is as it was");
+    }
+
     private static void generatedPages() throws Exception {
         Path dir = project("lyn.json", "{\"name\":\"Shop\",\"pages\":\"web/screens\",\"components\":\"web/parts\",\"migrations\":\"data/changes\",\"database\":\"data/shop.sqlite\"}", "web/screens/index.lynj", HOME);
         LynApp app = LynApp.fromDir(dir);

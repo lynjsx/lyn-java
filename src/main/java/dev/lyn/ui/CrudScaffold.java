@@ -1,6 +1,7 @@
 package dev.lyn.ui;
 
 import dev.lyn.LynConfig;
+import dev.lyn.LynProject;
 import dev.lyn.db.LynDb;
 import dev.lyn.util.Java8;
 
@@ -84,7 +85,8 @@ public final class CrudScaffold {
      * @param auth       only for signed-in visitors ({@code @Auth} on the page and its server functions)
      * @param overwrite  replace a page that is there already
      */
-    public static Result generate(LynConfig cfg, String name, List<Field> fields, boolean virtual, boolean auth, boolean overwrite) {
+    public static Result generate(LynProject project, String name, List<Field> fields, boolean virtual, boolean auth, boolean overwrite) {
+        LynConfig cfg = project.config();
         String model = name == null ? "" : name.substring(name.lastIndexOf('.') + 1).replaceAll("[^A-Za-z0-9_]", "");
         if (model.isEmpty() || !isLetter(model.charAt(0))) throw new IllegalArgumentException("Invalid model name: '" + (name == null ? "" : name) + "'");
         String singular = Character.toUpperCase(model.charAt(0)) + model.substring(1);
@@ -106,13 +108,9 @@ public final class CrudScaffold {
         Path writing = file, migration = null;
         boolean isNew = false;
         try {
-            Files.createDirectories(dir);
-            String source = render(singular, plural, table, component, used, virtual, auth, cfg.pagesDir() == null ? page : null);
-            if (overwrite) Java8.writeString(file, source);
-            else {
-                create(file, source); // also of two at once only one
-                isNew = true;
-            }
+            if (!overwrite && Files.exists(file, LinkOption.NOFOLLOW_LINKS)) throw new FileAlreadyExistsException(file.toString());
+            UiKit.write(file, render(singular, plural, table, component, used, virtual, auth, cfg.pagesDir() == null ? page : null), overwrite, project);
+            isNew = !overwrite;
             if (existing == null && !hasMigration(cfg.migrationsDir, table)) {
                 String cls = "M" + STAMP.format(ZonedDateTime.now(ZoneOffset.UTC)) + "_create_" + page;
                 writing = migration = cfg.migrationsDir.resolve(cls + ".java");

@@ -100,13 +100,21 @@ public final class RemoteRegistryTest {
             eq(Java8.listOf("1.0.0", "", "General", "acme", null, "", "lyn", null, null), Java8.listOf(card.get("version"), card.get("description"), card.get("category"), card.get("author"), card.get("website"),
                 card.get("contributedAt"), card.get("kind"), card.get("demo"), card.get("image")), "what isn't said");
             Map<String, Object> prom = item(list, "Pröm</script>\n");
-            eq(Java8.listOf("2", "Çards", "Ana", "https://example.com/a?b=c", "2026-01-02", "bundle", "x/Prom.lyn-ui.json", "x/README.md", null, "x/p.PNG", Java8.listOf("A", "7", " ")),
+            eq(Java8.listOf("2", "Çards", "Ana", "https://example.com/a?b=c", "2026-01-02", "bundle", "x/Prom.lyn-ui.json", "x/README.md", null, "x/p.PNG", Java8.listOf("A", "7")),
                 Java8.listOf(prom.get("version"), prom.get("category"), prom.get("author"), prom.get("website"), prom.get("contributedAt"), prom.get("kind"), prom.get("file"), prom.get("docs"), prom.get("demo"),
                     prom.get("image"), prom.get("tags")), "what is said");
             eq("https://raw.githubusercontent.com/acme/ui/" + SHA + "/x/p.PNG", prom.get("imageUrl"), "its picture at that commit");
             for (String unsafe : new String[] { "Js", "Data", "Quote" }) eq(null, item(list, unsafe).get("website"), unsafe + ": only http and https addresses become links");
             eq(Java8.listOf("7", "a"), list.get("tags"), "tags");
         }
+        // Values of another type say nothing: the next one that does, or the default, is shown
+        List<Object> list = Java8.listOf("x"), none = Collections.emptyList();
+        Map<String, Object> odd = Java8.linkedMap("a", 1);
+        github("/commits/main", COMMIT_OK, "/registry.json", LynJson.stringify(Java8.listOf(Java8.linkedMap("file", "x/Odd.lynj", "name", list, "version", odd, "description", true, "category", none, "author", odd,
+            "website", list, "date", odd, "tags", Java8.listOf(list, odd, null, true, "", "real"), "contributor", Java8.linkedMap("name", list, "website", "https://example.com/", "date", false)))));
+        Map<String, Object> shown = item(list(), "Odd");
+        eq(Java8.listOf("1.0.0", "", "General", "acme", "https://example.com/", "", Java8.listOf("real")), Java8.listOf(shown.get("version"), shown.get("description"), shown.get("category"), shown.get("author"),
+            shown.get("website"), shown.get("contributedAt"), shown.get("tags")), "odd types");
     }
 
     private static String blob(String path) { return "{\"type\":\"blob\",\"path\":\"" + path + "\"}"; }
@@ -263,6 +271,15 @@ public final class RemoteRegistryTest {
         ok(error(() -> RemoteRegistry.installPinned("x/None.lynj", to, "acme/ui", "main", null, false)).endsWith("defines no component"), "nor a file without a component");
         ok(error(() -> RemoteRegistry.installPinned("README.md", to, "acme/ui", "main", null, false)).startsWith("Only .lynj or .lyn-ui.json"), "nor a document");
         ok(error(() -> RemoteRegistry.installPinned("x/Card.lynj", to, "acme/ui", "main", "main", true)).startsWith("Not a commit"), "nor at what isn't a commit");
+
+        // One the project wouldn't build with: neither the file nor an entry in the lock file
+        dev.lyn.LynProject project = new dev.lyn.LynProject(dev.lyn.LynConfig.load(dir));
+        String before = Java8.readString(lock);
+        github("/commits/main", COMMIT_OK, "/Card.lynj", CARD, "/Needs.lynj", "public LynNode Needs() { return (<b><Missing /></b>); }", "/Fits.lynj", "public LynNode Fits() { return (<Card />); }");
+        ok(error(() -> RemoteRegistry.installPinned("x/Needs.lynj", to, "acme/ui", "main", null, false, project)).contains("the app would no longer build: ui/components/Needs.lynj:1: Unknown component <Missing>"), "it needs another one");
+        ok(!Files.exists(to.resolve("Needs.lynj")) && Java8.readString(lock).equals(before), "nothing was changed");
+        RemoteRegistry.installPinned("x/Fits.lynj", to, "acme/ui", "main", null, false, project);
+        ok(Java8.readString(lock).contains("ui/components/Fits.lynj"), "one that uses what is there");
 
         // The same commit with other contents
         github("/commits/main", COMMIT_OK, "/Card.lynj", CARD.replace("<b>", "<i>").replace("</b>", "</i>"));

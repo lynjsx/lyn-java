@@ -240,7 +240,8 @@ public final class LynConfig {
 
     /**
      * One line that names the keys of lyn.json whose value can't be used, such as {@code lyn.json: "port" must be a
-     * number}; null when there are none. They count as not set, and everything else in the file still counts.
+     * number}; null when there are none. They count as not set, and everything else in the file still counts;
+     * {@code lynj check} fails until they are right.
      */
     public String wrongTypesNotice() {
         List<String> all = new ArrayList<>();
@@ -248,11 +249,18 @@ public final class LynConfig {
         return all.isEmpty() ? null : "lyn.json: " + String.join(", ", all) + " (ignored: the default is used)";
     }
 
+    /** Without its source folders there is no app, and without its bootstrap it would run without its access rules. */
+    private void stopWithout(Path file, String... keys) {
+        for (String k : keys) if (wrongTypes.containsKey(k)) throw new IllegalStateException(file + ": \"" + k + "\" must be " + wrongTypes.get(k));
+    }
+
     private void wrongType(String key, String expected) { if (!wrongTypes.containsKey(key)) wrongTypes.put(key, expected); }
 
     /**
      * Reads the project in {@code dir}: its .env (values the process environment doesn't have) and then lyn.json. Old
      * key and folder names are read too, and named once on stderr ({@link #oldNamesNotice}).
+     *
+     * @throws IllegalStateException when lyn.json isn't a JSON object, or its "sources" or "bootstrap" can't be used
      */
     public static LynConfig load(Path dir) {
         // First: APP_ENV and LYN_TRUSTED_PROXIES of .env count for what follows
@@ -260,15 +268,19 @@ public final class LynConfig {
         LynConfig cfg = new LynConfig(dir);
         Path jsonPath = cfg.root.resolve("lyn.json");
         if (Files.isRegularFile(jsonPath)) {
+            Map<String, Object> settings = null;
             try {
                 String json = Java8.readString(jsonPath);
                 if (json.startsWith("\ufeff")) json = json.substring(1); // a BOM some Windows editors write
-                Object settings = Java8.isBlank(json) ? null : LynJson.parse(json);
-                if (settings != null && !(settings instanceof Map<?, ?>)) throw new IllegalArgumentException("it holds no JSON object");
-                if (settings != null) cfg.read(LynJson.parseObject(json));
+                Object value = Java8.isBlank(json) ? null : LynJson.parse(json);
+                if (value != null && !(value instanceof Map<?, ?>)) throw new IllegalArgumentException("it holds no JSON object");
+                if (value != null) settings = LynJson.parseObject(json);
             } catch (Exception e) {
-                System.err.println("[lyn] " + jsonPath + " can't be read, so defaults are used: " + LogText.line(String.valueOf(e.getMessage())));
+                // Not with defaults: the file may have said "studio": false, or which class holds the access rules
+                throw new IllegalStateException(jsonPath + " can't be read: " + LogText.line(String.valueOf(e.getMessage())), e);
             }
+            if (settings != null) cfg.read(settings);
+            cfg.stopWithout(jsonPath, "sources", "bootstrap");
         }
         // LYN_ENV=production always wins over lyn.json: no dev mode, no Studio.
         if (isProductionEnv()) {
@@ -337,16 +349,15 @@ public final class LynConfig {
         for (String h : strings(m, "redirect_hosts", "redirectHosts")) redirectHosts.add(h.toLowerCase(Locale.ROOT));
     }
 
-    /** "sources": {"ui": ""} or ["ui"]; before it was "ui": "ui" (or "uiDir"). The value of a folder is not used. */
+    /** "sources": {"ui": ""}, ["ui"] or just "ui"; before it was "ui": "ui" (or "uiDir"). The value of a folder is not used. */
     private void readSources(Map<String, Object> m) {
         List<Path> dirs = new ArrayList<>();
         Object v = m.get("sources");
-        Collection<?> folders = v instanceof Map<?, ?> ? ((Map<?, ?>) v).keySet() : v instanceof List<?> ? (List<?>) v : Collections.emptyList();
+        Collection<?> folders = v instanceof Map<?, ?> ? ((Map<?, ?>) v).keySet() : v instanceof List<?> ? (List<?>) v : v == null ? Collections.emptyList() : Collections.singletonList(v);
         for (Object f : folders) {
             if (f instanceof String && !((String) f).trim().isEmpty()) dirs.add(path(((String) f).trim()));
             else wrongType("sources", SOURCES);
         }
-        if (v != null && !(v instanceof Map<?, ?> || v instanceof List<?>)) wrongType("sources", SOURCES);
         if (dirs.isEmpty()) {
             for (String old : new String[] { "uiDir", "ui" }) {
                 String s = key(m, String.class, old);

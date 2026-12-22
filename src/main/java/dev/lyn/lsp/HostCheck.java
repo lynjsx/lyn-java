@@ -1,6 +1,7 @@
 package dev.lyn.lsp;
 
 import dev.lyn.LynConfig;
+import dev.lyn.LynProject;
 import dev.lyn.compiler.Analyzer;
 import dev.lyn.compiler.FileCompiler;
 import dev.lyn.compiler.FileCompiler.CompiledFile;
@@ -11,12 +12,11 @@ import java.io.*;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 
 /**
  * What javac says about a .lynj page: compiles the Java that Lyn generates for the editor's text, in-process with
- * the JDK's javax.tools compiler, together with the project's helper .java files (src/ and ui/) and the classpath
+ * the JDK's javax.tools compiler, together with the project's own .java files (app/, the migrations, src/ of older projects, ui/) and the classpath
  * the project builds with, as {@code lynj serve}/{@code check} do. Each error in the page's own code comes back at
  * its .lynj line; errors in code Lyn generates are never reported. Nothing is written to disk.
  */
@@ -70,9 +70,7 @@ public final class HostCheck {
         String gen = cf.javaCode();
         List<File> helpers = new ArrayList<>();
         if (projectRoot != null) {
-            LynConfig cfg = LynConfig.load(projectRoot);
-            collectJava(cfg.root.resolve("src"), helpers);
-            collectJava(cfg.uiDir, helpers);
+            for (Path p : LynProject.helperFiles(LynConfig.load(projectRoot))) helpers.add(p.toFile());
         }
         DiagnosticCollector<JavaFileObject> diags = new DiagnosticCollector<>();
         JavaFileObject page = new SimpleJavaFileObject(URI.create("string:///dev/lyn/compiled/" + cf.className() + ".java"),
@@ -326,29 +324,6 @@ public final class HostCheck {
         return s.substring(0, e);
     }
 
-    private static void collectJava(Path dir, final List<File> out) {
-        if (!Files.isDirectory(dir)) return;
-        try {
-            Files.walkFileTree(dir, new SimpleFileVisitor<Path>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes attrs) {
-                    String n = d.getFileName() != null ? d.getFileName().toString() : "";
-                    return d.equals(dir) || !(n.startsWith(".") || n.equals("node_modules")) ? FileVisitResult.CONTINUE : FileVisitResult.SKIP_SUBTREE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path f, BasicFileAttributes attrs) {
-                    if (f.toString().endsWith(".java")) out.add(f.toFile());
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFileFailed(Path f, IOException exc) { return FileVisitResult.CONTINUE; }
-            });
-        } catch (IOException ignored) {}
-        Collections.sort(out);
-    }
-
     /** The project a .lynj file belongs to: the nearest folder above it with lyn.json, else the parent of its ui/. */
     public static Path projectRoot(Path file) {
         if (file == null) return null;
@@ -369,15 +344,7 @@ public final class HostCheck {
     static Map<String, Analyzer.FnDef> projectFns(Path root, Path self) {
         Map<String, Analyzer.FnDef> fns = new HashMap<>();
         if (root == null) return fns;
-        LynConfig cfg = LynConfig.load(root);
-        List<Path> files = new ArrayList<>();
-        if (Files.isDirectory(cfg.uiDir)) {
-            try (java.util.stream.Stream<Path> s = Files.walk(cfg.uiDir)) {
-                s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".lynj")).forEach(p -> files.add(p.toAbsolutePath().normalize()));
-            } catch (IOException ignored) {}
-        }
-        Collections.sort(files);
-        for (Path p : files) {
+        for (Path p : LynProject.lynjFiles(LynConfig.load(root))) {
             if (self != null && p.equals(self.toAbsolutePath().normalize())) continue;
             try {
                 Analyzer.Analysis a = cachedAnalysis(p);

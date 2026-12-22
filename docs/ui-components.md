@@ -744,7 +744,7 @@ lynj ui:export ui/components/OrdersTable.lynj --version=1.0.0 --author="Ada" --t
 lynj ui:install path/to/OrdersTable.lyn-ui.json      # -> ui/components/OrdersTable.lynj
 ```
 
-A bundle (schema `lyn-ui/v1`, `"language": "lynj"`) holds the component's source and some metadata. Export and install both check that the source compiles and defines a component. Bundles from Lyn for PHP hold PHP source and are refused. **Read a bundle's `source` before installing it**: it becomes code that runs in your app, with the same access as your own code.
+A bundle (schema `lyn-ui/v1`, `"language": "lynj"`) holds the component's source and some metadata. Export and install both check that the source compiles and defines a component. Whatever adds a file to your project (`ui:add`, `ui:install`, `ui:crud` and Studio's UI & Generator tab) also checks that the project still builds with it, and otherwise writes nothing and says why: a component that needs another one you don't have, or that has the name of one you do, would take every page down. Bundles from Lyn for PHP hold PHP source and are refused. **Read a bundle's `source` before installing it**: it becomes code that runs in your app, with the same access as your own code.
 
 ### Components from GitHub
 

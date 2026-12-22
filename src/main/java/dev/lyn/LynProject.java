@@ -444,17 +444,22 @@ public final class LynProject {
     }
 
     /** The app's own Java classes: app/, the migrations, src/ of older projects, .java files in ui/, and the bootstrap. */
-    Set<Path> helperFiles() {
+    Set<Path> helperFiles() { return helperFiles(config); }
+
+    /** The same for a project that isn't built: the editor's check compiles a page with them. */
+    public static Set<Path> helperFiles(LynConfig config) {
         Set<Path> out = new TreeSet<>();
         for (Path dir : config.javaDirs()) collectByExt(dir, out, ".java");
         for (Path dir : config.sourceDirs()) collectByExt(dir, out, ".java");
-        Path boot = bootstrapFile();
+        Path boot = bootstrapFile(config);
         if (boot != null && Files.isRegularFile(boot)) out.add(boot);
         return out;
     }
 
     /** lyn.json's "bootstrap" when it is a file ("app/AppSetup.java"); null when it is a class name or not given. */
-    Path bootstrapFile() {
+    Path bootstrapFile() { return bootstrapFile(config); }
+
+    private static Path bootstrapFile(LynConfig config) {
         String b = config.bootstrap == null ? "" : config.bootstrap.trim();
         return b.endsWith(".java") ? config.root.resolve(b).toAbsolutePath().normalize() : null;
     }
@@ -577,6 +582,49 @@ public final class LynProject {
 
     /** The project's .lynj files in its source folders, sorted. */
     List<Path> discoverFiles() {
+        List<Path> files = lynjFiles(config);
+        if (planned != null && !files.contains(planned)) {
+            files.add(planned);
+            Collections.sort(files);
+        }
+        return files;
+    }
+
+    /** A file as it would be, for {@link #problemWith}: the build reads this text in place of what is on disk. */
+    private Path planned;
+    private String plannedSource;
+
+    /**
+     * Why the project wouldn't build with {@code source} as its file {@code file}, in one line; null when it would, or
+     * when no source folder holds that file. A project that doesn't build as it is hears only of mistakes in this file.
+     * Nothing is written, and the running build stays as it is.
+     */
+    public String problemWith(Path file, String source) {
+        Path at = file.toAbsolutePath().normalize();
+        boolean read = false;
+        for (Path dir : config.sourceDirs()) read |= at.startsWith(dir);
+        if (!read) return null;
+        List<Map<String, Object>> found = buildProblems(at, source);
+        Map<String, Object> first = null;
+        for (Map<String, Object> d : found) if (first == null && at.toString().equals(d.get("file"))) first = d;
+        if (first == null && !found.isEmpty() && buildProblems(null, null).isEmpty()) first = found.get(0);
+        if (first == null) return null;
+        return displayPath(Paths.get(String.valueOf(first.get("file")))) + ":" + first.get("line") + ": " + String.valueOf(first.get("message")).replaceAll("\\s*\\n\\s*", " ");
+    }
+
+    private List<Map<String, Object>> buildProblems(Path file, String source) {
+        LynProject other = new LynProject(config);
+        other.planned = file;
+        other.plannedSource = source;
+        try {
+            return other.problems(other::rebuild);
+        } finally {
+            other.close();
+        }
+    }
+
+    /** The .lynj files of a project, sorted, wherever its lyn.json says they are. */
+    public static List<Path> lynjFiles(LynConfig config) {
         Set<Path> out = new TreeSet<>();
         for (Path dir : config.sourceDirs()) {
             if (!Files.isDirectory(dir)) continue;
@@ -651,7 +699,7 @@ public final class LynProject {
             Map<String, FnDef> projectFns = new HashMap<>();
             for (Path p : paths) {
                 try {
-                    dev.lyn.compiler.Analyzer.Analysis a = FileCompiler.analyze(Java8.readString(p), p.toAbsolutePath().normalize().toString());
+                    dev.lyn.compiler.Analyzer.Analysis a = FileCompiler.analyze(p.equals(planned) ? plannedSource : Java8.readString(p), p.toAbsolutePath().normalize().toString());
                     analyses.put(p, a);
                     for (FnDef fn : a.functions()) {
                         FnDef had = projectFns.get(fn.name);
@@ -1302,6 +1350,15 @@ public final class LynProject {
     private CheckResult problemsOf(Runnable build) {
         List<Path> paths = discoverFiles();
         List<Map<String, Object>> diags = new ArrayList<>();
+        String wrong = config.wrongTypesNotice();
+        if (wrong != null) diags.add(Java8.linkedMap("file", config.root.resolve("lyn.json").toString(), "line", 1, "col", 1, "severity", "error", "message", wrong));
+        diags.addAll(problems(build));
+        return new CheckResult(paths.size(), diags, diags.isEmpty());
+    }
+
+    /** What the compilers say about this build. */
+    private List<Map<String, Object>> problems(Runnable build) {
+        List<Map<String, Object>> diags = new ArrayList<>();
         try {
             build.run();
         } catch (CompileError ce) {
@@ -1312,7 +1369,7 @@ public final class LynProject {
         } catch (Exception ex) {
             diags.add(Java8.linkedMap("file", config.uiDir.toString(), "line", 1, "col", 1, "severity", "error", "message", String.valueOf(ex.getMessage())));
         }
-        return new CheckResult(paths.size(), diags, diags.isEmpty());
+        return diags;
     }
 
     private static CompiledPattern compilePattern(String pat) {
