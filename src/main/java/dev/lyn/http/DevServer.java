@@ -83,9 +83,9 @@ public final class DevServer {
         }
         if (!quiet) {
             System.out.println("Lyn Java dev server listening on " + baseUrl());
-            System.out.println("Lyn Studio available at        " + baseUrl() + "/_lyn/studio");
+            System.out.println("Lyn Studio available at        " + localUrl() + "/_lyn/studio");
             if (app.adminPanel() != null) {
-                System.out.println("Lyn Admin UI:                  " + baseUrl() + app.adminPanel().prefix());
+                System.out.println("Lyn Admin UI:                  " + localUrl() + app.adminPanel().prefix());
             }
         }
         return this;
@@ -97,6 +97,11 @@ public final class DevServer {
 
     public String baseUrl() {
         return "http://" + host + ":" + actualPort();
+    }
+
+    /** Where Studio and the Admin Console are open to the developer: also when the server listens on every address. */
+    public String localUrl() {
+        return host.equals("0.0.0.0") || host.equals("::") || host.equals("[::]") ? "http://localhost:" + actualPort() : baseUrl();
     }
 
     public void stop() {

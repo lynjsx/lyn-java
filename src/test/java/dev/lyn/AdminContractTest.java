@@ -167,8 +167,13 @@ public final class AdminContractTest {
         eq(SharedUi.file("admin-login.html").replace("__BASE_JSON__", base).replace("__ADMIN_TITLE__", title).replace("__ADMIN_PREFIX__", "/_lyn/admin")
                 .replace("__LOGIN_JSON__", login),
             call(app, "GET", "/_lyn/admin/login", Collections.<String, String>emptyMap(), null, "127.0.0.1").body(), "the sign-in page, placeholders apart");
-        String remote = call(app, "GET", "/_lyn/admin/login", Java8.stringMap("X-Forwarded-For", "203.0.113.9"), null, "127.0.0.1").body();
-        ok(remote.contains("\"devAccounts\":[]") && !remote.contains("ada@example.com"), "through a proxy it names no account");
+        LynResponse remote = call(app, "GET", "/_lyn/admin/login", Java8.stringMap("X-Forwarded-For", "203.0.113.9"), null, "127.0.0.1");
+        ok(remote.status == 403 && !remote.body().contains("ada@example.com") && !remote.body().contains("<form"), "through a proxy there is no page, and it names no account: " + remote.body());
+        LynEnv.set("LYN_ADMIN_HOSTS", "myapp.test");
+        eq(SharedUi.file("admin-login.html").replace("__BASE_JSON__", base).replace("__ADMIN_TITLE__", title).replace("__ADMIN_PREFIX__", "/_lyn/admin")
+                .replace("__LOGIN_JSON__", "{\"studioUrl\":\"/_lyn/studio\",\"devAccounts\":[],\"openAtLocalhost\":true}"),
+            call(app, "GET", "/_lyn/admin/login", Java8.stringMap("Host", "myapp.test"), null, "127.0.0.1").body(), "the developer at another name reads where the list is");
+        LynEnv.unset("LYN_ADMIN_HOSTS");
 
         app.admin(AdminPanel.config().guard(r -> false).title("Ops <b>").prefix("/ops"));
         LynResponse forbidden = call(app, "GET", "/ops", Collections.<String, String>emptyMap(), null, "127.0.0.1");

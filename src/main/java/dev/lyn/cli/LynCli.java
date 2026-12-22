@@ -595,10 +595,10 @@ public final class LynCli {
         out.println("Lyn Java " + LynConfig.VERSION + " serving " + cfg.root + " (Java " + System.getProperty("java.version") + ")");
         out.println("  App:    " + server.baseUrl() + "/");
         if (cfg.studioEnabled()) {
-            out.println("  Studio:        " + server.baseUrl() + "/_lyn/studio" + (cfg.studioRemote ? "" : " (loopback clients only)"));
+            out.println("  Studio:        " + server.localUrl() + "/_lyn/studio" + (cfg.studioRemote ? "" : " (loopback clients only)"));
         }
         if (app.adminPanel() != null) {
-            out.println("  Lyn Admin UI:  " + server.baseUrl() + app.adminPanel().prefix());
+            out.println("  Lyn Admin UI:  " + server.localUrl() + app.adminPanel().prefix());
         }
         if (cfg.hmrEnabled()) {
             out.println("  HMR:           " + server.baseUrl() + "/_lyn/hmr (SSE push + poll fallback)");

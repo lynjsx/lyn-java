@@ -32,6 +32,7 @@ public final class LocalVisitorTest {
             visitorsOfATunnel();
             quickSignInIsOffWhenSomethingElseDecides();
             quickSessionsStayHere();
+            theSignInPageIsHereToo();
             realRequests();
         } finally {
             reset();
@@ -171,6 +172,39 @@ public final class LocalVisitorTest {
         reset();
     }
 
+    private static final String AT_LOCALHOST = "\"openAtLocalhost\":true";
+
+    /** While nothing says who may come in, nobody elsewhere gets the sign-in page or tries passwords, whatever accounts there are. */
+    private static void theSignInPageIsHereToo() throws Exception {
+        LynApp app = app();
+        LynEnv.set("LYN_ADMIN_HOSTS", NAME + ",myapp.test");
+        String[] named = { "Host", "myapp.test" };
+        ok(!send(app, "/_lyn/admin/login", null, "127.0.0.1", named).body().contains(AT_LOCALHOST), "without accounts there is no quick sign-in anywhere");
+        LynAuth.registerUsers(Java8.<Map<String, Object>>listOf(Java8.linkedMap("id", 2, "name", "Ben", "email", "ben@example.com", "role", "member", "password", LynAuth.hashPassword("right", 1000))));
+        ok(!send(app, "/_lyn/admin/login", null, "127.0.0.1", named).body().contains(AT_LOCALHOST), "nor without an administrator");
+        accounts();
+        String right = "{\"email\":\"maya@example.com\",\"password\":\"right\"}";
+        for (String[] headers : TUNNELS) {
+            for (String path : new String[] { "/_lyn/admin", "/_lyn/admin/login", "/_lyn/admin/api/schema" }) eq(403, send(app, path, null, "127.0.0.1", headers).status, path + " for " + Arrays.toString(headers));
+            LynResponse in = send(app, "/_lyn/admin/api/login", right, "127.0.0.1", headers);
+            ok(in.status == 403 && in.headers.get("Set-Cookie") == null, "even the right password for " + Arrays.toString(headers) + ": " + in.body());
+        }
+        for (String[] headers : HERE) {
+            String page = send(app, "/_lyn/admin/login", null, "127.0.0.1", headers).body();
+            ok(page.contains("\"devAccounts\":[{\"id\":\"1\"") && !page.contains(AT_LOCALHOST), "the list itself at " + headers[1]);
+        }
+        String page = send(app, "/_lyn/admin/login", null, "127.0.0.1", named).body();
+        ok(page.contains("{\"studioUrl\":\"/_lyn/studio\",\"devAccounts\":[]," + AT_LOCALHOST + "}") && !page.contains("maya@example.com"), "the developer at a name of their own reads where it works");
+        eq(200, send(app, "/_lyn/admin/api/login", right, "127.0.0.1", named).status, "and signs in there with the password");
+        LynEnv.set("LYN_ADMIN_PASSWORD", "supersecret");
+        for (String[] headers : new String[][] { named, TUNNELS[0] }) {
+            LynResponse asked = send(app, "/_lyn/admin/login", null, "127.0.0.1", headers);
+            ok(asked.status == 200 && !asked.body().contains(AT_LOCALHOST) && asked.body().contains("\"devAccounts\":[]"), "a password decides now: " + Arrays.toString(headers));
+        }
+        app.project().close();
+        reset();
+    }
+
     // ---------------------------------------------------------------------------------------------
 
     /** Header lines as they are, over a socket: what the server makes of them is part of the answer. */
@@ -201,6 +235,7 @@ public final class LocalVisitorTest {
         for (int i = 0; i < 800 && !said.toString("UTF-8").contains("Health:"); i++) Thread.sleep(25);
         InetAddress here = InetAddress.getByName("127.0.0.1");
         try {
+            for (String page : new String[] { "/_lyn/studio", "/_lyn/admin" }) ok(said.toString("UTF-8").contains("http://localhost:" + port + page), page + " is shown where it is open: " + said.toString("UTF-8"));
             for (String path : new String[] { "/_lyn/studio/api/overview", "/_lyn/admin/api/schema" }) {
                 eq(200, raw(here, port, path), path + " for the developer: " + said.toString("UTF-8"));
                 eq(403, raw(here, port, path, "X-Forwarded-For: 203.0.113.9"), path + " through a tunnel");

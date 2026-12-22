@@ -87,13 +87,18 @@ public final class SharedUi {
             "__ADMIN_PREFIX__", LynProject.escHtml(prefix)));
     }
 
-    /** @param devAccounts the quick sign-in list ({@code id, name, email, role}); empty anywhere but on a developer's localhost */
-    public static String adminLoginPage(String title, String prefix, String studioUrl, List<Map<String, Object>> devAccounts) {
+    /**
+     * @param devAccounts     the quick sign-in list ({@code id, name, email, role}); empty anywhere but on a developer's localhost
+     * @param openAtLocalhost for the developer at another name (myapp.test): says where the quick sign-in works
+     */
+    public static String adminLoginPage(String title, String prefix, String studioUrl, List<Map<String, Object>> devAccounts, boolean openAtLocalhost) {
+        Map<String, Object> login = Java8.linkedMap("studioUrl", studioUrl, "devAccounts", devAccounts);
+        if (openAtLocalhost) login.put("openAtLocalhost", true);
         return fill(file("admin-login.html"), Java8.stringMap(
             "__BASE_JSON__", scriptJson(prefix),
             "__ADMIN_TITLE__", LynProject.escHtml(title),
             "__ADMIN_PREFIX__", LynProject.escHtml(prefix),
-            "__LOGIN_JSON__", scriptJson(Java8.linkedMap("studioUrl", studioUrl, "devAccounts", devAccounts))));
+            "__LOGIN_JSON__", scriptJson(login)));
     }
 
     public static String adminForbiddenPage(String title, String prefix, String reason) {

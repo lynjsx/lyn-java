@@ -325,8 +325,8 @@ public final class AdminPanel {
             return withSecurityHeaders(hostErr);
         }
         // While nothing says who may come in, a dev server's console is this computer's: its sign-in page and the
-        // passwords of the users table too
-        if (allowLoopbackDev && !hasExplicitAuth() && !LynApp.isLoopback(req.remoteAddr)) {
+        // passwords of the users table too, also for a tunnel's visitors
+        if (allowLoopbackDev && !hasExplicitAuth() && !isLocalVisitor(req)) {
             return withSecurityHeaders(onlyLocal(req));
         }
 
@@ -1502,12 +1502,14 @@ public final class AdminPanel {
         }
 
         if (allowLoopbackDev) {
-            if (LynApp.isLoopback(req.remoteAddr) && !LynApp.isProxied(req)) return null;
-            return onlyLocal(req);
+            return isLocalVisitor(req) ? null : onlyLocal(req);
         }
 
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Forbidden"), 403);
     }
+
+    /** At this computer: a tunnel or proxy on it makes every visitor's socket local, so its headers count too. */
+    private static boolean isLocalVisitor(LynRequest req) { return LynApp.isLoopback(req.remoteAddr) && !LynApp.isProxied(req); }
 
     private static LynResponse onlyLocal(LynRequest req) {
         return LynResponse.json(Java8.linkedMap(
@@ -1778,12 +1780,19 @@ public final class AdminPanel {
      * Signing in without a password: only for the developer at this computer, and only while nothing else says who may
      * come in (an admin password, a guard, an ability, an authenticator).
      */
-    private boolean isLocalDevQuickLoginAllowed(LynRequest req) {
-        if (!allowLoopbackDev || !project.config().dev || LynConfig.isProductionEnv() || hasExplicitAuth()) return false;
-        // A tunnel or proxy on this machine makes every visitor's socket local, and DNS rebinding makes another site's
-        // page talk to 127.0.0.1 under its own name. A name in LYN_ADMIN_HOSTS doesn't count: a tunnel's name is one
+    private boolean isLocalDevQuickLoginAllowed(LynRequest req) { return isDeveloper(req) && asksForThisComputer(req); }
+
+    private boolean isDeveloper(LynRequest req) {
+        return allowLoopbackDev && project.config().dev && !LynConfig.isProductionEnv() && !hasExplicitAuth() && isLocalVisitor(req);
+    }
+
+    /**
+     * DNS rebinding makes another site's page talk to 127.0.0.1 under its own name. A name in LYN_ADMIN_HOSTS doesn't
+     * count: a tunnel's name is one.
+     */
+    private static boolean asksForThisComputer(LynRequest req) {
         String host = req.header("host");
-        return LynApp.isLoopback(req.remoteAddr) && !LynApp.isProxied(req) && host != null && LynApp.isLocalHostHeader(host, null);
+        return host != null && LynApp.isLocalHostHeader(host, null);
     }
 
     /** The account of the quick sign-in list with this id, or null. */
@@ -1796,7 +1805,10 @@ public final class AdminPanel {
     }
 
     private List<Map<String, Object>> devAdminAccounts(LynRequest req) {
-        if (!isLocalDevQuickLoginAllowed(req)) return Collections.emptyList();
+        return isLocalDevQuickLoginAllowed(req) ? adminAccounts() : Collections.<Map<String, Object>>emptyList();
+    }
+
+    private static List<Map<String, Object>> adminAccounts() {
         List<Map<String, Object>> all;
         try {
             all = LynAuth.impersonatableAccounts(50);
@@ -2006,7 +2018,8 @@ public final class AdminPanel {
                 "role", orNull(acc.get("role"))
             ));
         }
-        return SharedUi.adminLoginPage(title, prefix, orNull(studioUrl != null ? studioUrl.get() : null), accounts);
+        boolean elsewhere = isDeveloper(req) && !asksForThisComputer(req) && !adminAccounts().isEmpty();
+        return SharedUi.adminLoginPage(title, prefix, orNull(studioUrl != null ? studioUrl.get() : null), accounts, elsewhere);
     }
 
     // -------------------------------------------------------------------------
