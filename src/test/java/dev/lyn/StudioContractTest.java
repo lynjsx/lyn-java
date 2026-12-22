@@ -664,7 +664,10 @@ public final class StudioContractTest {
         eq(card, preview.get("source"), "its source");
         LynAppTester frame = new LynAppTester(t.app()).withHeader("Sec-Fetch-Site", "same-origin");
         LynAppTester.Result shown = frame.get("/_lyn/studio/api/ui/remote/demo?repo=acme/ui&file=" + item.get("file") + "&demo=" + item.get("demo")).assertOk();
-        shown.assertSee("From the demo").assertSee("padding:16px").assertHeader("X-Frame-Options", "SAMEORIGIN").assertHeader("Cache-Control", "no-store");
+        shown.assertSee("From the demo").assertSee("padding:16px").assertHeader("X-Frame-Options", "SAMEORIGIN").assertHeader("Cache-Control", "no-store")
+            .assertHeader("Content-Security-Policy", "sandbox allow-scripts; frame-ancestors 'self'");
+        frame.get("/_lyn/studio/api/ui/remote/demo?repo=acme/ui&file=" + item.get("file") + "&demo=components/Layout/Card/demo/None.lynj").assertStatus(502)
+            .assertHeader("Content-Type", "text/plain").assertSee("None.lynj");
         ok(!t.app().project().components().containsKey("Card"), "the demo isn't part of the app");
 
         post(t, "ui/remote/install").assertStatus(400);

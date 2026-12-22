@@ -1215,33 +1215,33 @@ public final class Permissions {
         return new ArrayList<>(clean);
     }
 
-    @SuppressWarnings("unchecked")
-    public static Map<String, Object> inspectUser(Object userId) {
+    /** The account with this id, without its password: from the users table, or the registered accounts. Null without one. */
+    public static Map<String, Object> findAccount(Object userId) {
         String uidStr = userId == null ? "" : String.valueOf(userId).trim();
-        Map<String, Object> user = null;
-
         if (useDb() && LynDb.hasTable(LynAuth.tableName())) {
             Map<String, Object> row = LynDb.table(LynAuth.tableName()).where(LynAuth.idColumn(), userId).first();
             if (row == null && userId instanceof String && ((String) userId).matches("\\d{1,18}")) {
                 row = LynDb.table(LynAuth.tableName()).where(LynAuth.idColumn(), Long.parseLong((String) userId)).first();
             }
-            if (row != null) {
-                user = LynAuth.stripPassword(row);
-            }
+            if (row != null) return LynAuth.stripPassword(row);
         }
-        if (user == null) {
-            for (Map<String, Object> acc : LynAuth.impersonatableAccounts(200)) {
-                Object aid = acc.get(LynAuth.idColumn());
-                if (aid == null) aid = acc.get("id");
-                if (aid != null && uidStr.equals(String.valueOf(aid))) {
-                    user = new LinkedHashMap<>(acc);
-                    break;
-                }
-            }
+        for (Map<String, Object> acc : LynAuth.impersonatableAccounts(200)) {
+            Object aid = acc.get(LynAuth.idColumn());
+            if (aid == null) aid = acc.get("id");
+            if (aid != null && uidStr.equals(String.valueOf(aid))) return new LinkedHashMap<>(acc);
         }
-        if (user == null) {
-            user = Java8.linkedMap(LynAuth.idColumn(), userId);
-        }
+        return null;
+    }
+
+    /**
+     * What a user may do and why: their roles (each with where it comes from), groups and permission objects. An id that
+     * has no account ({@link #findAccount}) is looked up all the same: a role or group may still name it.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> inspectUser(Object userId) {
+        String uidStr = userId == null ? "" : String.valueOf(userId).trim();
+        Map<String, Object> user = findAccount(userId);
+        if (user == null) user = Java8.linkedMap(LynAuth.idColumn(), userId);
 
         List<Map<String, Object>> groups = new ArrayList<>();
         Map<Integer, List<String>> roleSources = new LinkedHashMap<>();

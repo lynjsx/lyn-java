@@ -67,8 +67,8 @@ public final class CrudScaffold {
     }
 
     /**
-     * Writes {@code ui/pages/<plural>.lynj} for the model {@code name} ("Book" makes the page /books over the table
-     * "books").
+     * Writes {@code ui/pages/<plural>.lynj} for the model {@code name}: "Book" makes the page /books over the table
+     * "books". A table that the database has already is used under its own name: "news_item", or "NewsItem" for it.
      *
      * @param fields     null or empty: the table's own columns when it exists, else name and status
      * @param virtual    one scrolling list of up to 500 rows instead of a paginated table
@@ -81,25 +81,53 @@ public final class CrudScaffold {
         String singular = Character.toUpperCase(model.charAt(0)) + model.substring(1);
         String plural = pluralize(singular);
         String table = snake(plural);
+        String existing = existingTable(name.trim(), table, snake(singular));
+        if (existing != null) {
+            table = existing;
+            plural = pascal(existing);
+            singular = singularize(plural);
+        }
         List<Field> used = fields != null && !fields.isEmpty() ? fields : columnsOf(table);
         if (used.isEmpty()) used = Arrays.asList(new Field("name", "string", true), new Field("status", "string", false));
 
         Path dir = cfg.pagesDir() != null ? cfg.pagesDir() : cfg.uiDir.toAbsolutePath().normalize();
-        Path file = dir.resolve(table + ".lynj");
+        String page = table.toLowerCase(Locale.ROOT);
+        Path file = dir.resolve(page + ".lynj");
         if (Files.exists(file) && !overwrite) throw new IllegalArgumentException("CRUD page already exists: " + rel(cfg, file) + " (use force to overwrite it)");
         String component = plural + "Page";
         try {
             Files.createDirectories(dir);
-            Java8.writeString(file, render(singular, plural, table, component, used, virtual, auth, cfg.pagesDir() == null));
+            Java8.writeString(file, render(singular, plural, table, component, used, virtual, auth, cfg.pagesDir() == null ? page : null));
         } catch (IOException e) {
             throw new IllegalStateException("Can't write " + rel(cfg, file) + ": " + e.getMessage(), e);
         }
-        return new Result(file, component, table, "/" + table, virtual ? "VirtualList" : "Paginated DataTable", used);
+        return new Result(file, component, table, "/" + page, virtual ? "VirtualList" : "Paginated DataTable", used);
     }
 
     private static String rel(LynConfig cfg, Path file) {
         Path root = cfg.root.toAbsolutePath().normalize();
         return file.startsWith(root) ? root.relativize(file).toString() : file.toString();
+    }
+
+    /** The first of {@code names} the database has a table for, spelled as the table is; null when it has none of them. */
+    private static String existingTable(String... names) {
+        if (!LynDb.hasConnection()) return null;
+        LynDb.Conn db = LynDb.connection();
+        List<String> tables = db.tables();
+        for (String name : names) {
+            for (String t : tables) {
+                if (!t.equalsIgnoreCase(name)) continue;
+                if (!t.matches("[A-Za-z][A-Za-z0-9_]*")) throw new IllegalArgumentException("The table '" + t + "' can't have a generated page: its name needs letters, digits and _ only");
+                String id = null;
+                for (Map<String, Object> col : db.columnDetails(t)) if ("id".equals(col.get("name"))) id = String.valueOf(col.get("type"));
+                if (id == null) throw new IllegalArgumentException("The table '" + t + "' has no column id, which the generated page finds its rows by");
+                if (id.toLowerCase(Locale.ROOT).matches(".*(char|text|uuid|blob|binary).*")) {
+                    throw new IllegalArgumentException("The ids of the table '" + t + "' are not numbers (" + id + "), which the generated page needs");
+                }
+                return t;
+            }
+        }
+        return null;
     }
 
     private static boolean isLetter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
@@ -129,6 +157,19 @@ public final class CrudScaffold {
         return w.endsWith("s") ? word : word + "s";
     }
 
+    static String singularize(String word) {
+        String w = word.toLowerCase(Locale.ROOT);
+        if (w.endsWith("ies") && w.length() > 4) return word.substring(0, word.length() - 3) + "y";
+        return w.endsWith("s") && !w.matches(".*(ss|us|is|news|series)") && w.length() > 2 ? word.substring(0, word.length() - 1) : word;
+    }
+
+    /** order_items as OrderItems. */
+    static String pascal(String table) {
+        StringBuilder out = new StringBuilder();
+        for (String w : table.split("_")) if (!w.isEmpty()) out.append(Character.toUpperCase(w.charAt(0))).append(w.substring(1));
+        return out.toString();
+    }
+
     static String snake(String name) { return name.replaceAll("(?<=[a-z0-9])([A-Z])", "_$1").toLowerCase(Locale.ROOT); }
 
     private static String label(String name) {
@@ -154,7 +195,7 @@ public final class CrudScaffold {
     }
 
     private static String render(String singular, String plural, String table, String component, List<Field> fields,
-                                 boolean virtual, boolean auth, boolean route) {
+                                 boolean virtual, boolean auth, String route) {
         StringBuilder sortable = new StringBuilder("\"id\""), columns = new StringBuilder(), rules = new StringBuilder();
         StringBuilder search = new StringBuilder(), bools = new StringBuilder();
         for (Field f : fields) {
@@ -183,7 +224,7 @@ public final class CrudScaffold {
             .replace("@RELOAD_NEXT@", String.format(reload, "Math.min(lastPage, page + 1)"))
             .replace("@TOP_STATE@", virtual ? "    int top = state(0);\n" : "")
             .replace("@AUTH@", auth ? "@Auth\n" : "")
-            .replace("@ROUTE@", route ? "@Route(\"/" + table + "\")\n" : "")
+            .replace("@ROUTE@", route != null ? "@Route(\"/" + route + "\")\n" : "")
             .replace("@BOOLS@", bools).replace("@SEARCH@", search).replace("@SORTABLE@", sortable).replace("@COLUMNS@", columns).replace("@RULES@", rules)
             .replace("@PER_PAGE@", String.valueOf(perPage)).replace("@MAX_PER_PAGE@", String.valueOf(VIRTUAL_ROWS))
             .replace("@ROW@", String.valueOf(ROW_HEIGHT)).replace("@WINDOW@", String.valueOf(WINDOW))

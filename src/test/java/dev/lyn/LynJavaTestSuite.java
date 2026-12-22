@@ -115,6 +115,10 @@ public final class LynJavaTestSuite {
             assertions += StudioContractTest.runAll();
         });
 
+        test("Demos of online components: run in a process of their own, without the app's secrets, for a minute and once at a time", () -> {
+            assertions += dev.lyn.studio.RemoteDemoTest.runAll();
+        });
+
         test("Admin contract: the shared pages, every action's guard and answer, items and parameters, invoke through @Middleware, the Docs tab and its samples, sign-in limits, Access Control", () -> {
             assertions += AdminContractTest.runAll();
         });

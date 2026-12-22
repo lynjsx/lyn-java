@@ -64,7 +64,6 @@ public final class AdminPanel {
     private static final long LOGIN_RATE_WINDOW_MS = 60_000L;
     private static final Pattern COOKIE_RE = Pattern.compile("(?:^|;\\s*)" + Pattern.quote(SESSION_COOKIE) + "=([^;]+)");
     private static final Set<String> ADMIN_ROLES = Java8.setOf("admin", "super", "superadmin", "super_admin", "owner");
-    private static final String[] PROXY_HEADERS = { "forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip" };
 
     private static final Map<String, Deque<Long>> LOGIN_ATTEMPTS = new ConcurrentHashMap<>();
     private static volatile String dummyHash;
@@ -268,7 +267,7 @@ public final class AdminPanel {
         try {
             Map<String, Object> decoded = LynAuth.verifyToken(TOKEN_PURPOSE, token);
             if (decoded == null) return null;
-            return currentAccount(decoded);
+            return currentAccount(decoded, req);
         } catch (RuntimeException e) {
             return null;
         }
@@ -278,7 +277,7 @@ public final class AdminPanel {
      * The account a session token stands for, as it is now: a token is good for 8 hours, but not for an account that
      * has been deleted, demoted or given another password since. Null when it no longer is that account's session.
      */
-    private Map<String, Object> currentAccount(Map<String, Object> token) {
+    private Map<String, Object> currentAccount(Map<String, Object> token, LynRequest req) {
         String source = strVal(token.get("_src"));
         if ("custom".equals(source)) {
             return authenticate != null ? normalizeUser(token) : null; // only the app's authenticator knows more
@@ -288,7 +287,7 @@ public final class AdminPanel {
                 ? normalizeUser(token) : null;
         }
         if ("dev".equals(source)) {
-            return allowLoopbackDev ? normalizeUser(token) : null;
+            return normalizeUser(devAdminAccount(token.get("id"), req)); // only where, and for whom, it could be made now
         }
         if (!"account".equals(source) || authenticate != null || hasEnvCredentials()) return null;
         Map<String, Object> row = accountById(token.get("_uid"));
@@ -491,16 +490,15 @@ public final class AdminPanel {
                 gm.put("order", reg != null ? reg.order() : (itemGroupOrder != null ? itemGroupOrder : itemOrder));
                 gm.put("description", reg != null ? reg.description() : "");
                 gm.put("count", 0);
-                gm.put("types", new ArrayList<String>());
+                gm.put("types", new LinkedHashMap<String, Integer>()); // how many of each
                 groupMap.put(key, gm);
             } else if (reg == null && itemGroupOrder != null && itemGroupOrder < toInt(gm.get("order"), 100)) {
                 gm.put("order", itemGroupOrder);
             }
             gm.put("count", toInt(gm.get("count"), 0) + 1);
             @SuppressWarnings("unchecked")
-            List<String> types = (List<String>) gm.get("types");
-            String t = strVal(item.get("type"));
-            if (!types.contains(t)) types.add(t);
+            Map<String, Integer> types = (Map<String, Integer>) gm.get("types");
+            types.merge(strVal(item.get("type")), 1, Integer::sum);
         }
 
         List<Map<String, Object>> groups = new ArrayList<>(groupMap.values());
@@ -669,7 +667,7 @@ public final class AdminPanel {
         item.put("type", admin.type);
         item.put("title", itemTitle);
         item.put("description", desc);
-        item.put("icon", orNull(admin.icon));
+        item.put("icon", strVal(admin.icon));
         item.put("order", admin.order);
         item.put("ability", authAbility);
         item.put("method", ep != null ? primaryMethod : "POST");
@@ -709,14 +707,14 @@ public final class AdminPanel {
 
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("id", "registered:" + reg.id());
-        item.put("kind", "registered");
+        item.put("kind", "admin_rpc"); // called like one; "discovery" says that it was registered
         item.put("group", admin.group);
         item.put("groupSlug", slugify(admin.group));
         item.put("groupOrder", admin.groupOrder);
         item.put("type", admin.type);
         item.put("title", itemTitle);
         item.put("description", admin.description);
-        item.put("icon", orNull(admin.icon));
+        item.put("icon", strVal(admin.icon));
         item.put("order", admin.order);
         item.put("ability", admin.ability);
         item.put("method", "POST");
@@ -766,7 +764,7 @@ public final class AdminPanel {
                 ? strVal(ov.get("type")).trim().toLowerCase(Locale.ROOT)
                 : (isUpload ? "file" : inferInputType(name, typeKind));
 
-            String source = isUpload ? "file" : pathSet.contains(name) ? "path" : ep == null || takesBody ? "body" : "query";
+            String source = ep == null ? "arg" : isUpload ? "file" : pathSet.contains(name) ? "path" : takesBody ? "body" : "query";
 
             List<Map<String, String>> options = normalizeOptions(ov.get("options"));
             if (!options.isEmpty() && !(ov.get("type") instanceof String && !strVal(ov.get("type")).isEmpty())) {
@@ -797,8 +795,8 @@ public final class AdminPanel {
             pm.put("required", required);
             pm.put("nullable", nullable);
             pm.put("default", finalDefault);
-            pm.put("placeholder", orNull(ov.get("placeholder")));
-            pm.put("help", orNull(ov.get("help")));
+            pm.put("placeholder", strVal(ov.get("placeholder")));
+            pm.put("help", strVal(ov.get("help")));
             pm.put("options", options);
             pm.put("min", ov.get("min"));
             pm.put("max", ov.get("max"));
@@ -829,12 +827,12 @@ public final class AdminPanel {
             pm.put("javaType", spec.javaType);
             pm.put("valueType", typeKind);
             pm.put("input", input);
-            pm.put("source", "UploadedFile".equals(spec.javaType) ? "file" : "body");
+            pm.put("source", "arg");
             pm.put("required", ov.get("required") instanceof Boolean ? ov.get("required") : spec.required);
             pm.put("nullable", spec.nullable);
             pm.put("default", ov.containsKey("default") ? ov.get("default") : spec.defaultValue);
-            pm.put("placeholder", orNull(ov.get("placeholder")));
-            pm.put("help", orNull(ov.get("help")));
+            pm.put("placeholder", strVal(ov.get("placeholder")));
+            pm.put("help", strVal(ov.get("help")));
             pm.put("options", options);
             pm.put("min", ov.get("min"));
             pm.put("max", ov.get("max"));
@@ -1369,6 +1367,9 @@ public final class AdminPanel {
         }
         // Every digit counts: an id too long for a number stays text
         Object uid = userId.matches("\\d{1,9}") ? (Object) Integer.valueOf(userId) : userId.matches("\\d{10,18}") ? (Object) Long.valueOf(userId) : userId;
+        if (Permissions.findAccount(uid) == null) {
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", "No account has the id " + userId), 404);
+        }
         Map<String, Object> info = new LinkedHashMap<>(Permissions.inspectUser(uid));
         String checkKey = strVal(req.query("check")).trim();
         if (!checkKey.isEmpty()) {
@@ -1477,13 +1478,11 @@ public final class AdminPanel {
                     "error", "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured"
                 ), 403);
             }
-            for (String h : PROXY_HEADERS) {
-                if (req.header(h) != null) {
-                    return LynResponse.json(Java8.linkedMap(
-                        "ok", false,
-                        "error", "Lyn Admin refuses proxied requests in unguarded dev-loopback mode"
-                    ), 403);
-                }
+            if (LynApp.isProxied(req)) {
+                return LynResponse.json(Java8.linkedMap(
+                    "ok", false,
+                    "error", "Lyn Admin refuses proxied requests in unguarded dev-loopback mode"
+                ), 403);
             }
             return null;
         }
@@ -1687,7 +1686,7 @@ public final class AdminPanel {
         if (!isLocalDevQuickLoginAllowed(req)) {
             return LynResponse.json(Java8.linkedMap(
                 "ok", false,
-                "error", "Quick admin picker is only available on localhost in development"
+                "error", "Quick admin picker is only available on localhost in development, when no password, ability, authenticator or guard is configured"
             ), 403);
         }
         Map<String, Object> payload = req.jsonMap();
@@ -1696,14 +1695,7 @@ public final class AdminPanel {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Specify an admin account id"), 422);
         }
 
-        Map<String, Object> picked = null;
-        for (Map<String, Object> acc : devAdminAccounts(req)) {
-            Object aid = acc.get(LynAuth.idColumn()) != null ? acc.get(LynAuth.idColumn()) : acc.get("id");
-            if (aid != null && targetId.equals(String.valueOf(aid))) {
-                picked = acc;
-                break;
-            }
-        }
+        Map<String, Object> picked = devAdminAccount(targetId, req);
         if (picked == null) {
             return LynResponse.json(Java8.linkedMap(
                 "ok", false,
@@ -1738,29 +1730,43 @@ public final class AdminPanel {
         session.put("_pv", fingerprint(storedPassword));
     }
 
+    /** Ends the console's session of this browser: its token stops working even if a copy of the cookie survives. */
+    public static void endSession(LynRequest req) {
+        Matcher m = COOKIE_RE.matcher(strVal(req.header("cookie")));
+        if (m.find()) LynAuth.revokeToken(m.group(1).trim());
+        req.adminSession = Collections.emptyMap();
+    }
+
     private LynResponse apiLogout(LynRequest req) {
         if (!"POST".equals(req.method)) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "POST"));
         }
-        // Server-side: the token stops working even if a copy of the cookie survives
-        String cookieHdr = req.header("cookie");
-        if (cookieHdr != null) {
-            Matcher m = COOKIE_RE.matcher(cookieHdr);
-            if (m.find()) LynAuth.revokeToken(m.group(1).trim());
-        }
+        endSession(req);
         LynAuth.logout();
         Permissions.clearCache();
         String clearCookie = LynAuth.clearSessionCookie(SESSION_COOKIE, isHttpsRequest(req));
         return LynResponse.json(Java8.linkedMap("ok", true), 200, Java8.mapOf("Set-Cookie", clearCookie));
     }
 
+    /**
+     * Signing in without a password: only for the developer at this computer, and only while nothing else says who may
+     * come in (an admin password, a guard, an ability, an authenticator).
+     */
     private boolean isLocalDevQuickLoginAllowed(LynRequest req) {
-        if (!allowLoopbackDev || LynConfig.isProductionEnv()) return false;
-        if (!LynApp.isLoopback(req.remoteAddr)) return false;
+        if (!allowLoopbackDev || LynConfig.isProductionEnv() || hasExplicitAuth()) return false;
         // A tunnel or proxy on this machine makes every visitor's socket local, and DNS rebinding makes another site's
-        // page talk to 127.0.0.1 under its own name
-        for (String h : PROXY_HEADERS) if (req.header(h) != null) return false;
-        return LynApp.isLocalHostHeader(req.header("host"), allowedHostNames());
+        // page talk to 127.0.0.1 under its own name. A name in LYN_ADMIN_HOSTS doesn't count: a tunnel's name is one
+        String host = req.header("host");
+        return LynApp.isLoopback(req.remoteAddr) && !LynApp.isProxied(req) && host != null && LynApp.isLocalHostHeader(host, null);
+    }
+
+    /** The account of the quick sign-in list with this id, or null. */
+    private Map<String, Object> devAdminAccount(Object id, LynRequest req) {
+        for (Map<String, Object> acc : devAdminAccounts(req)) {
+            Object aid = accountId(acc);
+            if (aid != null && String.valueOf(aid).equals(String.valueOf(id))) return acc;
+        }
+        return null;
     }
 
     private List<Map<String, Object>> devAdminAccounts(LynRequest req) {
@@ -1907,7 +1913,10 @@ public final class AdminPanel {
 
     private LynResponse hostError(LynRequest req) {
         List<String> allowed = allowedHostNames();
-        if (hasExplicitAuth() && allowed.isEmpty()) {
+        // What the app configured in code decides alone; an admin password doesn't open a dev server to other names
+        boolean dev = !LynConfig.isProductionEnv() && project.config().dev;
+        boolean anyLocal = !hasExplicitAuth() || (dev && guard == null && ability == null && authenticate == null);
+        if (!anyLocal && allowed.isEmpty()) {
             return null;
         }
         String raw = req.header("host");
@@ -1918,7 +1927,7 @@ public final class AdminPanel {
         if (name != null && allowed.contains(name)) {
             return null;
         }
-        if (name != null && !hasExplicitAuth() && isLocalOrIpHost(name)) {
+        if (name != null && anyLocal && isLocalOrIpHost(name)) {
             return null;
         }
         String shown = name != null ? name : raw.trim();

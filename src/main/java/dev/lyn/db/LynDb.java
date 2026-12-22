@@ -667,10 +667,15 @@ public final class LynDb {
                     return Java8.linkedMap("rows", rows, "count", count);
                 } finally {
                     if (pragma) try (Statement st = jdbc.createStatement()) { st.execute("PRAGMA query_only = OFF"); }
-                    if (!sqlite && wasAuto) {
+                    // Whatever happened, the app gets its connection back as it was: read-only, it could not write any more
+                    if (!sqlite && wasAuto) try {
                         jdbc.rollback();
-                        jdbc.setAutoCommit(true);
-                        try { jdbc.setReadOnly(wasReadOnly); } catch (SQLException unsupported) { /* it was never set */ }
+                    } finally {
+                        try {
+                            jdbc.setAutoCommit(true);
+                        } finally {
+                            try { jdbc.setReadOnly(wasReadOnly); } catch (SQLException unsupported) { /* it was never set */ }
+                        }
                     }
                 }
             } catch (SQLException e) {
@@ -734,7 +739,9 @@ public final class LynDb {
                     err.join(2000);
                     watch.interrupt();
                     if (stopped[0]) throw new RuntimeException("Stopped after " + RUNNER_SECONDS + " seconds");
-                    if (code != 0) throw new RuntimeException("SQLite error: " + stderr[0].trim().split("\\r?\\n", 2)[0]);
+                    // Without the program's own line number: it counts the lines sent before the developer's
+                    if (code != 0) throw new RuntimeException("SQLite error: " + stderr[0].trim().split("\\r?\\n", 2)[0]
+                        .replaceFirst("^(?:Error: )?(?:(?:Parse|Runtime) error )?near line \\d+: ", ""));
                     return new String(out, StandardCharsets.UTF_8);
                 } catch (Java8.TooLargeException e) {
                     throw new RuntimeException("The result is larger than " + RUNNER_BYTES / 1024 / 1024 + " MB: add a LIMIT");

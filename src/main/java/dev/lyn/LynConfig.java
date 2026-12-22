@@ -226,7 +226,27 @@ public final class LynConfig {
         }
     }
 
-    private static final Set<Path> NOTICED = Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<Path, Boolean>());
+    /** What was said about each project already: a server that reads lyn.json again says it once. */
+    private static final Map<String, Boolean> NOTICED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private void say(String notice) {
+        if (notice != null && NOTICED.put(root + "\0" + notice, true) == null) System.err.println("[lyn] " + notice);
+    }
+
+    /** Keys of lyn.json whose value has the wrong type, with the type they take. */
+    private final Map<String, String> wrongTypes = new LinkedHashMap<>();
+
+    /**
+     * One line that names the keys of lyn.json whose value can't be used, such as {@code lyn.json: "port" must be a
+     * number}; null when there are none. They count as not set, and everything else in the file still counts.
+     */
+    public String wrongTypesNotice() {
+        List<String> all = new ArrayList<>();
+        for (Map.Entry<String, String> e : wrongTypes.entrySet()) all.add("\"" + e.getKey() + "\" must be " + e.getValue());
+        return all.isEmpty() ? null : "lyn.json: " + String.join(", ", all) + " (ignored: the default is used)";
+    }
+
+    private void wrongType(String key, String expected) { if (!wrongTypes.containsKey(key)) wrongTypes.put(key, expected); }
 
     /**
      * Reads the project in {@code dir}: its .env (values the process environment doesn't have) and then lyn.json. Old
@@ -253,14 +273,17 @@ public final class LynConfig {
             cfg.dev = false;
             cfg.studio = false;
         }
-        String notice = cfg.oldNamesNotice();
-        if (notice != null && NOTICED.add(cfg.root)) System.err.println("[lyn] " + notice);
+        cfg.say(cfg.wrongTypesNotice());
+        cfg.say(cfg.oldNamesNotice());
         return cfg;
     }
 
     /** A key's value under its first name that lyn.json has: the standard one, then the spellings read before it. */
-    private static <T> T key(Map<String, Object> m, Class<T> type, String... names) {
-        for (String n : names) if (type.isInstance(m.get(n))) return type.cast(m.get(n));
+    private <T> T key(Map<String, Object> m, Class<T> type, String... names) {
+        for (String n : names) {
+            if (type.isInstance(m.get(n))) return type.cast(m.get(n));
+            if (m.get(n) != null) wrongType(n, type == String.class ? "text" : type == Number.class ? "a number" : type == Boolean.class ? "true or false" : "a list of texts");
+        }
         return null;
     }
 
@@ -273,6 +296,7 @@ public final class LynConfig {
 
         readSources(m);
         if (Boolean.FALSE.equals(m.get("pages"))) filePages = false;
+        else if (m.get("pages") != null && !(m.get("pages") instanceof String)) wrongType("pages", "text or false");
         else if ((s = key(m, String.class, "pages")) != null) pages = path(s);
         if ((s = key(m, String.class, "components")) != null) components = path(s);
         if ((s = key(m, String.class, "public")) != null) publicDir = path(s);
@@ -304,7 +328,8 @@ public final class LynConfig {
         if ((b = key(m, Boolean.class, "queueWorker", "queue_worker")) != null) queueWorker = b;
         if ((b = key(m, Boolean.class, "serviceOnly", "service_only")) != null) serviceOnly = b;
         if (m.get("hsts") instanceof Boolean) hstsMaxAge = (Boolean) m.get("hsts") ? 31536000L : 0L;
-        if (m.get("hsts") instanceof Number) hstsMaxAge = ((Number) m.get("hsts")).longValue();
+        else if (m.get("hsts") instanceof Number) hstsMaxAge = ((Number) m.get("hsts")).longValue();
+        else if (m.get("hsts") != null) wrongType("hsts", "true, false or a number of seconds");
         for (String h : strings(m, "studio_hosts", "studioHosts")) studioHosts.add(h.toLowerCase(Locale.ROOT));
         trustedProxies.addAll(strings(m, "trusted_proxies", "trustedProxies"));
         for (String h : strings(m, "redirect_hosts", "redirectHosts")) redirectHosts.add(h.toLowerCase(Locale.ROOT));
@@ -315,7 +340,11 @@ public final class LynConfig {
         List<Path> dirs = new ArrayList<>();
         Object v = m.get("sources");
         Collection<?> folders = v instanceof Map<?, ?> ? ((Map<?, ?>) v).keySet() : v instanceof List<?> ? (List<?>) v : Collections.emptyList();
-        for (Object f : folders) if (f instanceof String && !((String) f).trim().isEmpty()) dirs.add(path(((String) f).trim()));
+        for (Object f : folders) {
+            if (f instanceof String && !((String) f).trim().isEmpty()) dirs.add(path(((String) f).trim()));
+            else wrongType("sources", SOURCES);
+        }
+        if (v != null && !(v instanceof Map<?, ?> || v instanceof List<?>)) wrongType("sources", SOURCES);
         if (dirs.isEmpty()) {
             for (String old : new String[] { "uiDir", "ui" }) {
                 String s = key(m, String.class, old);
@@ -330,10 +359,15 @@ public final class LynConfig {
         moreSources = new ArrayList<>(dirs.subList(1, dirs.size()));
     }
 
-    private static List<String> strings(Map<String, Object> m, String... names) {
+    private static final String SOURCES = "an object or a list of folder names";
+
+    private List<String> strings(Map<String, Object> m, String... names) {
         List<String> out = new ArrayList<>();
         List<?> list = key(m, List.class, names);
-        if (list != null) for (Object v : list) if (v instanceof String && !((String) v).trim().isEmpty()) out.add(((String) v).trim());
+        if (list != null) for (Object v : list) {
+            if (!(v instanceof String)) wrongType(m.get(names[0]) == list ? names[0] : names[1], "a list of texts");
+            else if (!((String) v).trim().isEmpty()) out.add(((String) v).trim());
+        }
         return out;
     }
 }

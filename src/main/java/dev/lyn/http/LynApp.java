@@ -613,7 +613,18 @@ public final class LynApp {
         return LynResponse.json(Java8.linkedMap("ok", false, "error", msg), 403);
     }
 
-    private static final String[] PROXY_HEADERS = { "forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip" };
+    private static final Set<String> PROXY_HEADERS = Java8.setOf("forwarded", "x-real-ip", "x-client-ip", "x-cluster-client-ip", "x-original-host",
+        "x-original-forwarded-for", "true-client-ip", "cf-connecting-ip", "cf-connecting-ipv6", "cf-ray", "fastly-client-ip");
+
+    /**
+     * Whether a proxy or tunnel passed this request on: it says so in a header (Forwarded, X-Forwarded-*, X-Real-IP,
+     * CF-Connecting-IP ...). One on this computer makes every visitor's address 127.0.0.1, so what is open to this
+     * computer only (Studio, HMR, the Admin Console without a password) is closed to such requests.
+     */
+    public static boolean isProxied(LynRequest req) {
+        for (String name : req.headers.keySet()) if (name.startsWith("x-forwarded-") || PROXY_HEADERS.contains(name)) return true;
+        return false;
+    }
 
     /**
      * HMR answers only a local developer in dev mode (never in production): dev enabled, non-production
@@ -622,7 +633,7 @@ public final class LynApp {
     public boolean hmrAllowed(LynRequest req) {
         if (!config.hmrEnabled()) return false;
         if (!isLoopback(req.remoteAddr)) return false;
-        for (String h : PROXY_HEADERS) if (req.header(h) != null) return false;
+        if (isProxied(req)) return false;
         String site = req.header("sec-fetch-site");
         if (site != null && site.trim().equalsIgnoreCase("cross-site")) return false;
         String origin = req.header("origin");

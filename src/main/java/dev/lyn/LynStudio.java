@@ -2,6 +2,7 @@ package dev.lyn;
 
 import dev.lyn.LynErrors.HttpError;
 import dev.lyn.LynProject.*;
+import dev.lyn.admin.AdminPanel;
 import dev.lyn.auth.LynAuth;
 import dev.lyn.cache.LynCache;
 import dev.lyn.compiler.Analyzer;
@@ -9,6 +10,7 @@ import dev.lyn.compiler.FileCompiler.CompiledFile;
 import dev.lyn.db.LynDb;
 import dev.lyn.env.LynEnv;
 import dev.lyn.http.*;
+import dev.lyn.json.LynJson;
 import dev.lyn.queue.LynQueue;
 import dev.lyn.runtime.LiveHub;
 import dev.lyn.runtime.Page;
@@ -43,7 +45,6 @@ public final class LynStudio {
     /** scheme://user:password@host: credentials embedded in any URL-shaped value. */
     private static final Pattern URL_CREDENTIALS = Pattern.compile("(?i)([a-z][a-z0-9+.-]*://)[^/\\s@]*@");
     private static final Pattern COMMIT = Pattern.compile("[0-9a-f]{40}|[0-9a-f]{64}");
-    private static final String[] PROXY_HEADERS = { "forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip" };
 
     private final LynProject project;
     private final Profiler profiler;
@@ -121,9 +122,7 @@ public final class LynStudio {
         if (foreign != null) return foreign;
         if (guard != null) return Boolean.TRUE.equals(guard.test(req)) ? null : error("Forbidden", 403);
         if (!local) return null;
-        boolean proxied = false;
-        for (String h : PROXY_HEADERS) if (req.header(h) != null) proxied = true;
-        return LynApp.isLoopback(req.remoteAddr) && !proxied ? null
+        return LynApp.isLoopback(req.remoteAddr) && !LynApp.isProxied(req) ? null
             : error("Lyn Studio is restricted to localhost unless an explicit guard is configured", 403);
     }
 
@@ -209,7 +208,7 @@ public final class LynStudio {
             case "middlewares": return LynResponse.json(middlewares());
             case "impersonation": return LynResponse.json(impersonation(req));
             case "impersonation/start": return mutation(req, () -> impersonate(req));
-            case "impersonation/stop": return mutation(req, () -> signedInAs(req, Impersonation.set(req, null)));
+            case "impersonation/stop": return mutation(req, () -> stopImpersonating(req));
             case "env/reveal": return mutation(req, () -> revealEnv(req));
             case "db/tables": return LynResponse.json(dbTables());
             case "db/rows": return dbRows(req);
@@ -464,6 +463,15 @@ public final class LynStudio {
         return error("No account has this " + (id.isEmpty() ? "email" : "id"), 404);
     }
 
+    /** Gives the browser its own user back. Without a "sign in as" to stop, the button is a sign-out: it says so. */
+    private LynResponse stopImpersonating(LynRequest req) {
+        if (req.impersonated != null) return signedInAs(req, Impersonation.set(req, null));
+        AdminPanel.endSession(req);
+        LynResponse out = LynAuth.endSession(LynResponse.json(null), req);
+        req.user = null;
+        return signedInAs(req, out.headers.get("Set-Cookie"));
+    }
+
     private LynResponse signedInAs(LynRequest req, String cookie) {
         Map<String, Object> out = Java8.linkedMap("ok", true);
         out.putAll(who(req));
@@ -491,7 +499,34 @@ public final class LynStudio {
         if (table == null || !db.tables().contains(table)) return error("Unknown table", 404);
         Map<String, Object> page = db.page(table, number(req.query("page"), 1, 1, Integer.MAX_VALUE), number(req.query("perPage"), 25, 1, 100));
         page.put("columns", db.columnDetails(table));
+        page.put("items", shown(page.get("items")));
         return LynResponse.json(page);
+    }
+
+    /**
+     * Rows as the page can show them: a browser would round a whole number beyond 2^53, so it goes as text, and
+     * binary values (a JDBC driver's byte[]) as SQL writes them.
+     */
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> shown(Object rows) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> row : (List<Map<String, Object>>) rows) {
+            Map<String, Object> r = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : row.entrySet()) {
+                Object v = e.getValue();
+                boolean big = v instanceof java.math.BigInteger || v instanceof java.math.BigDecimal
+                    || (v instanceof Long && Math.abs((Long) v) > 9007199254740991L);
+                r.put(e.getKey(), big ? String.valueOf(v) : v instanceof byte[] ? hex((byte[]) v) : v);
+            }
+            out.add(r);
+        }
+        return out;
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder out = new StringBuilder("X'");
+        for (int i = 0; i < bytes.length && i < 64; i++) out.append(String.format("%02X", bytes[i]));
+        return out.append(bytes.length > 64 ? "…' (" + bytes.length + " bytes)" : "'").toString();
     }
 
     private static LynResponse dbQuery(LynRequest req) {
@@ -505,7 +540,10 @@ public final class LynStudio {
         }
         long t0 = System.nanoTime();
         Map<String, Object> out = Java8.linkedMap("type", problem == null ? "select" : "statement");
-        if (problem == null) out.putAll(SqlGuard.select(db, sql, 200));
+        if (problem == null) {
+            out.putAll(SqlGuard.select(db, sql, 200));
+            out.put("rows", shown(out.get("rows")));
+        }
         else out.put("affected", db.statement(sql));
         out.put("durationMs", Profiler.round((System.nanoTime() - t0) / 1e6));
         return LynResponse.json(out);
@@ -529,8 +567,10 @@ public final class LynStudio {
 
     private static Map<String, Object> queue() {
         LynQueue.Manager q = LynQueue.manager();
+        List<Map<String, Object>> failed = readable(q.failedList(50));
+        for (Map<String, Object> j : failed) j.put("payload", LynJson.stringify(j.get("payload"))); // the page shows a failed job's as text
         return Java8.linkedMap("connected", true, "initialized", true, "stats", q.counts(), "jobs", readable(q.openJobs(50)),
-            "failed", readable(q.failedList(50)), "progress", q.recentProgress(25));
+            "failed", failed, "progress", q.recentProgress(25));
     }
 
     /** A job's payload may hold a password or a token: hidden here, as in the profiler. */
@@ -638,58 +678,27 @@ public final class LynStudio {
         return LynResponse.json(RemoteRegistry.preview(file.trim(), repo(req.query("repo")), branch(req.query("branch"))).toMap());
     }
 
-    /** A component of the online registry with its demo, compiled in a project of their own, as a page. */
-    private LynResponse uiDemo(LynRequest req) {
+    /**
+     * The demo of a component of the online registry, as a page. It is somebody else's code: {@link RemoteDemo} runs it
+     * in a process of its own, and the browser keeps the page apart from Studio (no scripts of it see Studio's origin).
+     */
+    private static LynResponse uiDemo(LynRequest req) {
         String file = req.query("file"), demo = req.query("demo");
         if (file == null || file.trim().isEmpty() || demo == null || demo.trim().isEmpty()) {
             return LynResponse.text("Both file and demo parameters are required", 400);
         }
-        String repo = repo(req.query("repo")), branch = branch(req.query("branch"));
-        RemoteRegistry.Preview component = RemoteRegistry.preview(file.trim(), repo, branch);
-        // The same commit, also when the branch moves between the two
-        RemoteRegistry.Preview shown = RemoteRegistry.preview(demo.trim(), repo, component.commit);
-        Path dir = null;
-        LynProject one = null;
         try {
-            dir = Files.createTempDirectory("lyn-studio-demo");
-            Path ui = Files.createDirectories(dir.resolve("ui"));
-            Java8.writeString(ui.resolve("component.lynj"), component.source);
-            Java8.writeString(ui.resolve("demo.lynj"), shown.source);
-            LynConfig cfg = new LynConfig(dir);
-            cfg.navigation = "mpa";
-            cfg.dev = false;
-            cfg.title = file.trim().substring(file.trim().lastIndexOf('/') + 1).replaceAll("\\..*", "") + " Demo";
-            one = new LynProject(cfg).load();
-            String name = "Demo";
-            if (!one.components().containsKey(name)) {
-                List<String> names = UiKit.componentNames(shown.source, "demo.lynj");
-                if (names.isEmpty()) return LynResponse.text(demo + " defines no component", 400);
-                name = names.get(0);
-            }
-            PageRoute route = new PageRoute("/", Pattern.compile("/"), Collections.<String>emptyList(), name, Collections.<String>emptyList(), "", true);
-            Page.State mine = Page.snapshot();
-            String html;
-            try {
-                html = one.renderPage(route, Collections.<String, String>emptyMap(), "/", Collections.<String, String>emptyMap(), null).html();
-            } finally {
-                Page.restore(mine);
-            }
-            html = html.replaceFirst("<body(?=[ >])", "<body style=\"margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif\"");
-            return LynResponse.html(html, 200, Java8.mapOf("Cache-Control", "no-store", "X-Frame-Options", "SAMEORIGIN", "X-Content-Type-Options", "nosniff"));
-        } catch (IOException e) {
-            throw new IllegalStateException("The demo could not be written: " + e.getMessage(), e);
-        } finally {
-            if (one != null) one.close();
-            if (dir != null) deleteTree(dir);
+            String repo = repo(req.query("repo"));
+            RemoteRegistry.Preview component = RemoteRegistry.preview(file.trim(), repo, branch(req.query("branch")));
+            // The same commit, also when the branch moves between the two
+            RemoteRegistry.Preview shown = RemoteRegistry.preview(demo.trim(), repo, component.commit);
+            String title = file.trim().substring(file.trim().lastIndexOf('/') + 1).replaceAll("\\..*", "") + " Demo";
+            return LynResponse.html(RemoteDemo.page(title, component.source, shown.source), 200, Java8.mapOf("Cache-Control", "no-store",
+                "Content-Security-Policy", "sandbox allow-scripts; frame-ancestors 'self'", "X-Frame-Options", "SAMEORIGIN",
+                "X-Content-Type-Options", "nosniff", "Referrer-Policy", "no-referrer"));
+        } catch (RuntimeException e) { // shown in the frame, as text
+            return LynResponse.text(e.getMessage() != null ? e.getMessage() : e.toString(), 502);
         }
-    }
-
-    private static void deleteTree(Path dir) {
-        try (java.util.stream.Stream<Path> s = Files.walk(dir)) {
-            s.sorted(Comparator.reverseOrder()).forEach(p -> {
-                try { Files.deleteIfExists(p); } catch (IOException leftForTheSystem) { /* a temporary folder */ }
-            });
-        } catch (IOException leftForTheSystem) { /* a temporary folder */ }
     }
 
     /** After a file was written: a mistake in it is Diagnostics' business, not a failed installation. */

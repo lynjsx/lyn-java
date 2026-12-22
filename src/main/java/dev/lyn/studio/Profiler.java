@@ -21,8 +21,9 @@ import java.util.regex.Pattern;
  *
  * <p>Sensitive headers (Cookie, Authorization, ...) and values under sensitive keys (password, token, secret, ...) are
  * hidden before they are kept. A server function's arguments are sent by position, so they are matched to its
- * parameter names first. SQL values are hidden when they go to a sensitive column, look like a password hash, or
- * repeat a value hidden in the request.
+ * parameter names first. Text that isn't JSON or a form is searched for {@code password=...} and the like. SQL values
+ * and text are also hidden where they repeat a value hidden in the request; SQL values when they go to a sensitive
+ * column or look like a password hash.
  */
 public final class Profiler {
     private static final int MAX_ENTRIES = 80;
@@ -35,6 +36,10 @@ public final class Profiler {
     private static final String[] REDACT_KEYS = { "password", "passwd", "pwd", "passphrase", "secret", "token", "api_key", "apikey",
         "private_key", "privatekey", "credit_card", "creditcard", "cvv", "ssn" };
     private static final Pattern PASSWORD_HASH = Pattern.compile("\\$(?:2[abxy]|argon2i|argon2id)\\$.*|pbkdf2\\$.*", Pattern.DOTALL);
+    /** A sensitive name and its value in plain text: password=x, "api_key": "x", X-Token: x, &lt;secret>x. */
+    private static final Pattern SECRET_IN_TEXT = Pattern.compile(
+        "([\\w.-]{0,40}(?:password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|credit_?card|cvv|ssn|authorization)[\\w.-]{0,40}\\\\*[\"']?\\s*[:=>]\\s*)"
+        + "(\\\\*\"(?:[^\"\\\\]|\\\\.)*+\"?|'[^']*+'?|(?:Bearer |Basic )?[^\\s,;&<>\"'{}\\[\\]]+)", Pattern.CASE_INSENSITIVE);
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final SecureRandom RNG = new SecureRandom();
 
@@ -88,7 +93,7 @@ public final class Profiler {
             "body", body, "rpc", rpc));
         e.put("headers", redactHeaders(req.headers));
         e.put("context", Java8.linkedMap("user", userSummary(d.user), "isImpersonating", d.impersonating, "values", sanitize(d.context, 0)));
-        e.put("response", Java8.linkedMap("status", res.status, "size", res.bodyBytes.length, "headers", redactHeaders(res.headers), "preview", preview(res)));
+        e.put("response", Java8.linkedMap("status", res.status, "size", res.bodyBytes.length, "headers", redactHeaders(res.headers), "preview", preview(res, secrets)));
         e.put("queryCount", d.queries.size());
         e.put("totalSqlMs", round(sqlMs));
         e.put("queries", queries);
@@ -176,13 +181,21 @@ public final class Profiler {
                 collectSecrets(form, null, secrets, 0);
                 return sanitize(form, 0);
             }
-            return cut(raw, MAX_BODY_CHARS);
+            return redactText(raw, secrets, MAX_BODY_CHARS);
         } catch (RuntimeException notWhatItSays) {
             return "(" + req.rawBytes.length + " bytes that could not be read as " + (ct.isEmpty() ? "text" : cut(ct, 80)) + ")";
         }
     }
 
-    private static Object preview(LynResponse res) {
+    /** Text that has no keys to look at: the values of sensitive names in it, and what the request hid, are hidden. */
+    static String redactText(String text, Set<String> secrets, int max) {
+        // Some more than is shown, so that a value at the end isn't cut before it is recognized
+        String s = SECRET_IN_TEXT.matcher(text.length() > max * 2 ? text.substring(0, max * 2) : text).replaceAll("$1" + MASK);
+        for (String secret : secrets) if (secret.length() >= 4) s = s.replace(secret, MASK);
+        return cut(s, max);
+    }
+
+    private static Object preview(LynResponse res, Set<String> secrets) {
         if (res.bodyBytes.length == 0) return null;
         String ct = String.valueOf(res.header("Content-Type")).toLowerCase(Locale.ROOT);
         if (ct.contains("json") && res.bodyBytes.length <= MAX_PARSED_RESPONSE) {
@@ -192,7 +205,7 @@ public final class Profiler {
             } catch (RuntimeException notJson) { /* shown as text */ }
         }
         if (!ct.contains("json") && !ct.startsWith("text/") && !ct.contains("xml") && !ct.contains("javascript")) return "(" + res.bodyBytes.length + " bytes)";
-        return cut(new String(res.bodyBytes, 0, Math.min(res.bodyBytes.length, 2048), java.nio.charset.StandardCharsets.UTF_8), 512);
+        return redactText(new String(res.bodyBytes, 0, Math.min(res.bodyBytes.length, 4096), java.nio.charset.StandardCharsets.UTF_8), secrets, 512);
     }
 
     /**

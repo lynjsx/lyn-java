@@ -148,7 +148,7 @@ public final class AdminPanelTest {
         ok(body.contains("rbacSelectedRoleId = newId;"), "rbacCreateRole auto-select fix present");
         assertNoEmojisOrUiGlyphs(body, "/_lyn/admin HTML");
 
-        LynAppTester.Result loginRes = t.get("/_lyn/admin/login").assertOk();
+        LynAppTester.Result loginRes = t.get("/_lyn/admin/login", Java8.mapOf("Host", "localhost:8084")).assertOk();
         ok(loginRes.body().contains("Admin Authentication"), "Login page renders");
         assertNoEmojisOrUiGlyphs(loginRes.body(), "/_lyn/admin/login HTML");
 
@@ -357,11 +357,13 @@ public final class AdminPanelTest {
         LynAppTester t = new LynAppTester(app);
 
         // Logged out: /_lyn/admin renders built-in login page with ONLY admin account in dev quick picker
-        LynAppTester.Result loginPage = t.get("/_lyn/admin").assertOk();
+        LynAppTester.Result loginPage = t.get("/_lyn/admin", Java8.mapOf("Host", "localhost:8084")).assertOk();
         loginPage.assertSee("Sign in to Lyn Admin")
                  .assertSee("\"devAccounts\":[{\"id\":")
                  .assertSee("Alice Admin")
                  .assertDontSee("Bob Viewer");
+
+        t.get("/_lyn/admin").assertOk().assertSee("\"devAccounts\":[]"); // a request that doesn't say which host it means
 
         // API returns 401 when unauthenticated
         t.get("/_lyn/admin/api/schema", adminHeaders()).assertStatus(401);
@@ -502,7 +504,7 @@ public final class AdminPanelTest {
 
         // Booting TaskBoard registers demo users, so login page shows Maya Lin (admin) in quick picker
         t.get("/").assertOk();
-        LynAppTester.Result loginRes = t.get("/_lyn/admin/login").assertOk();
+        LynAppTester.Result loginRes = t.get("/_lyn/admin/login", Java8.mapOf("Host", "localhost:8084")).assertOk();
         loginRes.assertSee("Maya Lin").assertDontSee("Carol Viewer");
 
         LynAppTester.Result devRes = t.request("POST", "/_lyn/admin/api/dev-login", adminJsonHeaders(),

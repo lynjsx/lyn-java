@@ -295,7 +295,7 @@ public final class AdminContractTest {
             keys("group " + g.get("name"), g, "name", "slug", "icon", "order", "description", "count", "types");
             groups.put((String) g.get("name"), g);
         }
-        eq(Java8.linkedMap("name", "Users", "slug", "users", "icon", "users", "order", 2, "description", "Accounts", "count", 3, "types", Arrays.asList("table", "form", "import")),
+        eq(Java8.linkedMap("name", "Users", "slug", "users", "icon", "users", "order", 2, "description", "Accounts", "count", 3, "types", Java8.linkedMap("table", 1, "form", 1, "import", 1)),
             groups.get("Users"), "a configured group");
         ok(groups.containsKey("Reports") && groups.containsKey("Operations"), "groups of routes and registered items: " + groups.keySet());
 
@@ -306,7 +306,8 @@ public final class AdminContractTest {
             for (Map<String, Object> p : (List<Map<String, Object>>) it.get("params")) {
                 keys("param " + p.get("name"), p, PARAM);
                 ok(Java8.listOf("int", "float", "bool", "string", "array", "mixed").contains(p.get("valueType")), "valueType " + p.get("valueType"));
-                ok(Java8.listOf("query", "path", "body", "file").contains(p.get("source")), "source " + p.get("source"));
+                ok((it.get("kind").equals("endpoint") ? Java8.listOf("query", "path", "body", "file") : Java8.listOf("arg")).contains(p.get("source")), "source " + p.get("source"));
+                ok(p.get("placeholder") instanceof String && p.get("help") instanceof String, "text, empty when it isn't set");
                 ok(Java8.listOf("text", "number", "checkbox", "select", "textarea", "json", "email", "password", "date", "datetime-local", "url", "tel", "color", "file")
                     .contains(p.get("input")), "input " + p.get("input"));
             }
@@ -318,10 +319,10 @@ public final class AdminContractTest {
                 "attributes", Arrays.asList("@Auth(\"admin\")", "@RateLimit(60/60s)", "@Admin(Users:table)")),
             ordered(list, "kind", "group", "groupSlug", "type", "title", "description", "order", "ability", "method", "path", "fn", "hasUpload", "columns",
                 "danger", "autoLoad", "submitLabel", "discovery", "attributes"), "an endpoint item");
-        ok(list.get("icon") == null && list.get("confirm") == null && list.get("groupOrder") == null, "what isn't set is null");
+        ok("".equals(list.get("icon")) && list.get("confirm") == null && list.get("groupOrder") == null, "what isn't set");
         eq("ui/api/users.lynj:6", list.get("source"), "source");
         Map<String, Map<String, Object>> p = params(list);
-        eq(Java8.linkedMap("input", "select", "valueType", "string", "source", "query", "required", false, "default", "", "help", "Filter", "placeholder", null, "rows", 3,
+        eq(Java8.linkedMap("input", "select", "valueType", "string", "source", "query", "required", false, "default", "", "help", "Filter", "placeholder", "", "rows", 3,
                 "options", Arrays.asList(Java8.linkedMap("value", "admin", "label", "Administrator"), Java8.linkedMap("value", "member", "label", "member"))),
             ordered(p.get("role"), "input", "valueType", "source", "required", "default", "help", "placeholder", "rows", "options"), "a parameter with options");
         eq("int number", p.get("page").get("valueType") + " " + p.get("page").get("input"), "int");
@@ -337,11 +338,11 @@ public final class AdminContractTest {
 
         eq("convention stats", items.get("endpoint:GET:/api/admin/reports/summary").get("discovery") + " "
             + items.get("endpoint:GET:/api/admin/reports/summary").get("type"), "found by its path");
-        eq("rpc body", items.get("rpc:greet").get("kind") + " " + params(items.get("rpc:greet")).get("name").get("source"), "a public server function");
+        eq("rpc arg", items.get("rpc:greet").get("kind") + " " + params(items.get("rpc:greet")).get("name").get("source"), "a public server function");
         eq("admin_rpc", items.get("admin_rpc:renameUser").get("kind"), "an admin-only function");
         eq(Arrays.asList("@Middleware(\"office\")", "@Admin(Operations:action)"), items.get("admin_rpc:renameUser").get("attributes"), "its annotations");
         Map<String, Object> reg = items.get("registered:flush");
-        eq("registered registered", reg.get("kind") + " " + reg.get("discovery"), "registered in code");
+        eq("admin_rpc registered", reg.get("kind") + " " + reg.get("discovery"), "registered in code");
         eq("string array mixed", params(reg).get("tag").get("valueType") + " " + params(reg).get("rows").get("valueType") + " " + params(reg).get("any").get("valueType"),
             "value types of a registered item");
     }
@@ -575,30 +576,43 @@ public final class AdminContractTest {
         for (String k : new String[] { "dbAvailable", "permissions", "roles", "groups", "users" }) ok(s.containsKey(k), "rbac has " + k);
         Map<String, Map<String, Object>> perms = new LinkedHashMap<>();
         for (Map<String, Object> p : (List<Map<String, Object>>) s.get("permissions")) {
-            for (String k : new String[] { "key", "label", "category", "description", "sources", "custom" }) ok(p.containsKey(k), "permission has " + k);
+            for (String k : new String[] { "key", "label", "category", "description", "sources", "isCustom" }) ok(p.containsKey(k), "permission has " + k);
             perms.put((String) p.get("key"), p);
             for (Map<String, Object> src : (List<Map<String, Object>>) p.get("sources")) {
                 ok(Java8.listOf("jsx_tag", "jsx_component", "jsx_flow", "component_body", "component_attr", "function_attr", "defined", "custom").contains(src.get("kind")), "source kind " + src.get("kind"));
             }
         }
         ok(perms.keySet().containsAll(Arrays.asList("notes.read", "notes.write", "notes.delete", "notes.export")), "found in tags, code and annotations: " + perms.keySet());
-        eq(true, perms.get("notes.export").get("custom"), "one made here");
-        eq(false, perms.get("notes.read").get("custom"), "one from the code");
+        eq(true, perms.get("notes.export").get("isCustom"), "one made here");
+        eq(false, perms.get("notes.read").get("isCustom"), "one from the code");
         Map<String, Object> r = ((List<Map<String, Object>>) s.get("roles")).get(0);
         for (String k : new String[] { "id", "name", "slug", "description", "permissions" }) ok(r.containsKey(k), "role has " + k);
+        eq(Java8.linkedMap("permissionCount", 1, "groupCount", 1), ordered(r, "permissionCount", "groupCount"), "the role's counts");
         Map<String, Object> g = ((List<Map<String, Object>>) s.get("groups")).get(0);
         for (String k : new String[] { "id", "name", "slug", "description", "roleIds", "memberIds", "effectivePermissions" }) ok(g.containsKey(k), "group has " + k);
         eq(Arrays.asList("7"), g.get("memberIds"), "its members");
+        eq(1, g.get("memberCount"), "how many");
+        Map<String, Object> held = ((List<Map<String, Object>>) g.get("roles")).get(0);
+        eq(Java8.linkedMap("id", role.get("id"), "name", "Editors", "permissionCount", 1), ordered(held, "id", "name", "permissionCount"), "the roles of a group");
         eq(Arrays.asList(Java8.linkedMap("id", "7", "name", "Eve", "email", "eve@example.com", "role", "editor")), s.get("users"), "the accounts, and nothing else of them");
 
         Map<String, Object> who = keys("inspect", answer(api(app, "GET", "rbac/inspect?userId=7&check=notes.write", null), "inspect"),
             "ok", "user", "roles", "groups", "effectivePermissions", "permissions", "check");
         eq(Java8.linkedMap("key", "notes.write", "allowed", true), who.get("check"), "the question asked");
         keys("the inspected user", who.get("user"), "id", "name", "email", "role");
-        eq(Arrays.asList("notes.*"), who.get("effectivePermissions"), "what they hold");
+        eq(Arrays.asList("notes.*"), who.get("permissions"), "what they hold");
+        eq(who.get("permissions"), who.get("effectivePermissions"), "under its older name too");
+        Map<String, Object> through = ((List<Map<String, Object>>) who.get("roles")).get(0);
+        eq(Java8.linkedMap("name", "Editors", "sources", Arrays.asList("group: Desk", "user.role (editor)")), ordered(through, "name", "sources"), "a role, and where it comes from");
         keys("inspect", answer(api(app, "GET", "rbac/inspect?userId=7", null), "inspect"), "ok", "user", "roles", "groups", "effectivePermissions", "permissions");
         refused(400, api(app, "GET", "rbac/inspect", null), "inspect nobody");
+        for (String nobody : new String[] { "8", "7.0", "-7", "9007199254740993", "99999999999999999999", "eve", "%F0%9F%99%82" }) {
+            String no = (String) refused(404, api(app, "GET", "rbac/inspect?check=notes.write&userId=" + nobody, null), "inspect " + nobody).get("error");
+            ok(no.startsWith("No account has the id "), no);
+        }
 
+        // Only a permission made here can be removed here
+        eq(Java8.linkedMap("ok", true, "deleted", false), answer(api(app, "DELETE", "rbac/permissions", Java8.linkedMap("key", "notes.nothing")), "one that isn't there"), "its answer");
         for (Object[] d : new Object[][] { { "rbac/groups", Java8.linkedMap("id", group.get("id")) }, { "rbac/roles", Java8.linkedMap("id", role.get("id")) },
             { "rbac/permissions", Java8.linkedMap("key", "notes.export") } }) {
             eq(Java8.linkedMap("ok", true, "deleted", true), answer(api(app, "DELETE", (String) d[0], d[1]), "delete from " + d[0]), "its answer");

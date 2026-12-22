@@ -437,13 +437,24 @@ public final class ProjectLayoutTest {
             t.get("/").assertOk().assertSee("home");
             t.app().project().close();
         }
-        // Wrong types are as if the key weren't there; keys nobody knows are left alone
+        // A key with a value of the wrong type is named and counts as not set; keys nobody knows are left alone
         Path dir = project("lyn.json", "{\"name\":5,\"sources\":7,\"pages\":[],\"components\":{},\"public\":false,\"cache\":1,\"navigation\":true,\"bootstrap\":9,\"database\":[],\"migrations\":0,"
-            + "\"port\":\"9000\",\"studio_hosts\":\"x\",\"trusted_proxies\":[1,\"10.0.0.1\"],\"dev\":\"yes\",\"future\":{\"key\":[1]}}", "ui/pages/index.lynj", PAGE);
-        LynConfig c = LynConfig.load(dir);
+            + "\"port\":\"9000\",\"studio_hosts\":\"x\",\"trusted_proxies\":[1,\"10.0.0.1\"],\"dev\":\"yes\",\"future\":{\"key\":[1]},\"hsts\":\"on\",\"host\":null}", "ui/pages/index.lynj", PAGE);
+        final LynConfig[] twice = new LynConfig[1];
+        String named = stderr(() -> { LynConfig.load(dir); twice[0] = LynConfig.load(dir); });
+        eq("[lyn] lyn.json: \"name\" must be text, \"sources\" must be an object or a list of folder names, \"pages\" must be text or false, \"components\" must be text, "
+            + "\"public\" must be text, \"cache\" must be text, \"navigation\" must be text, \"bootstrap\" must be text, \"database\" must be text, \"migrations\" must be text, "
+            + "\"port\" must be a number, \"dev\" must be true or false, \"hsts\" must be true, false or a number of seconds, \"studio_hosts\" must be a list of texts, "
+            + "\"trusted_proxies\" must be a list of texts (ignored: the default is used)", named.trim(), "each key by its name, once");
+        LynConfig c = twice[0];
         eq(Java8.listOf(null, dir.resolve("ui"), dir.resolve("ui/pages"), dir.resolve("ui/components"), dir.resolve("public"), dir.resolve(".lyn-cache"), "spa", null, null, dir.resolve("database/migrations"), 8080, true),
             Java8.listOf(c.name, c.uiDir, c.pagesDir(), c.componentsDir(), c.publicDir, c.cacheDir, c.navigation, c.bootstrap, c.database, c.migrationsDir, c.port, c.dev), "defaults for wrong types");
         eq(Java8.listOf("10.0.0.1"), c.trustedProxies, "a list keeps the entries it can use");
+        Path one = project("lyn.json", "{\"port\":\"x\",\"name\":\"Shop\",\"navigation\":\"mpa\",\"pages\":\"ui/screens\",\"sources\":[\"ui\",5],\"redirectHosts\":[\"a.example\",false]}");
+        named = stderr(() -> twice[0] = LynConfig.load(one));
+        c = twice[0];
+        eq(Java8.listOf("Shop", "mpa", one.resolve("ui/screens"), one.resolve("ui"), 8080), Java8.listOf(c.name, c.navigation, c.pagesDir(), c.uiDir, c.port), "one wrong key doesn't cost the others");
+        eq("[lyn] lyn.json: \"sources\" must be an object or a list of folder names, \"port\" must be a number, \"redirectHosts\" must be a list of texts (ignored: the default is used)", named.trim(), "and it is named");
         // As Windows editors write it: a BOM and \r\n
         Path windows = project("lyn.json", "\ufeff{\r\n  \"name\": \"Shop\",\r\n  \"port\": 9001\r\n}\r\n",
             "ui/pages/index.lynj", "public LynNode Home() {\r\n    int n = state(0);\r\n    return (\r\n        <p>\r\n            lines\r\n            <button onClick={() -> { n++; }}>{n}</button>\r\n        </p>\r\n    );\r\n}\r\n",
