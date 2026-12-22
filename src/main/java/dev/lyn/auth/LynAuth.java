@@ -328,6 +328,28 @@ public final class LynAuth {
         return out;
     }
 
+    /**
+     * The row of the account with this id in the users table, password column included; null when none has it. The id may
+     * be text for a number or a UUID: PostgreSQL compares no column with a value of another type, and MySQL takes "7x" for 7.
+     */
+    public static Map<String, Object> accountRow(Object id) {
+        String text = id == null ? "" : String.valueOf(id).trim();
+        if (text.isEmpty()) return null;
+        Object value = id instanceof String && text.matches("-?\\d{1,18}") ? (Object) Long.valueOf(text) : id;
+        LynDb.Conn db = LynDb.connection();
+        if (db.isJdbc()) {
+            String type = "";
+            for (Map<String, Object> c : db.columnDetails(tableName)) if (idColumn.equalsIgnoreCase((String) c.get("name"))) type = String.valueOf(c.get("type")).toLowerCase(Locale.ROOT);
+            if (type.contains("char") || type.contains("text")) value = text;
+            else if (type.equals("uuid")) {
+                try { value = UUID.fromString(text); } catch (IllegalArgumentException noUuid) { return null; }
+            } else if (value instanceof String) return null; // a number's column
+        }
+        Map<String, Object> row = db.table(tableName).where(idColumn, value).first();
+        if (row == null && value != id && !db.isJdbc()) row = db.table(tableName).where(idColumn, id).first(); // SQLite: digits in a column of texts
+        return row != null && text.equalsIgnoreCase(String.valueOf(row.get(idColumn))) ? row : null;
+    }
+
     public static Map<String, Object> stripPassword(Map<String, Object> row) {
         Map<String, Object> copy = new LinkedHashMap<>();
         if (row != null) {

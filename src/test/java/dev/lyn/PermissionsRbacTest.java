@@ -22,6 +22,7 @@ import java.util.*;
  *    top-body isAllowed + JSX-flow is_allowed), attribute stripping, <meta name="lyn-permissions">, and Node runtime
  *  - Static project discovery across .lynj files & /_lyn/admin/api/rbac* CRUD with live SSR reflection
  */
+@SuppressWarnings("unchecked")
 public final class PermissionsRbacTest {
     private static int assertions = 0;
 
@@ -35,6 +36,9 @@ public final class PermissionsRbacTest {
         runIsolated(PermissionsRbacTest::testWildcardOrGrantResolverAndAuthCanFallback);
         runIsolated(PermissionsRbacTest::testCrudAndInspectorInMemoryFallback);
         runIsolated(PermissionsRbacTest::testCrudAndInspectorSqlitePersistence);
+        runIsolated(PermissionsRbacTest::testChangesAreWholeOrNotAtAll);
+        runIsolated(PermissionsRbacTest::testAccountIds);
+        runIsolated(PermissionsRbacTest::testItemsOfTheConsole);
         runIsolated(PermissionsRbacTest::testCompilerSsrClientJsEndpointsAndNodeRuntime);
         runIsolated(PermissionsRbacTest::testDiscoveryAndAdminRbacApiLiveSsr);
         return assertions;
@@ -197,6 +201,149 @@ public final class PermissionsRbacTest {
 
         // Verify password column stripped in inspectUser
         ok(!((Map<?, ?>) insMaya.get("user")).containsKey("password"), "Inspector strips password column");
+    }
+
+    private static String refusal(Runnable change) {
+        try { change.run(); } catch (IllegalArgumentException e) { return e.getMessage(); }
+        return "nothing";
+    }
+
+    /** All that is stored about roles and groups. */
+    private static String stored() {
+        if (!LynDb.hasConnection()) return Permissions.listRoles() + " " + Permissions.listUserGroups();
+        StringBuilder out = new StringBuilder();
+        for (String t : LynDb.connection().tables()) if (t.startsWith("lyn_")) out.append(t).append(LynDb.connection().query("SELECT * FROM " + t + " ORDER BY 1, 2")).append('\n');
+        return out.toString();
+    }
+
+    private static void testChangesAreWholeOrNotAtAll() throws Exception {
+        for (boolean db : new boolean[] { false, true }) {
+            String in = db ? "in the database" : "in memory";
+            resetAll();
+            if (db) LynDb.connect(Files.createTempDirectory("lynj-rbac-").resolve("rbac.sqlite").toString());
+            eq("[] [] false false", Permissions.listRoles() + " " + Permissions.listUserGroups() + " " + Permissions.deleteRole(1) + " " + Permissions.deleteUserGroup(1), "nothing there " + in);
+            Permissions.inspectUser(1);
+            if (db) eq(Collections.emptyList(), LynDb.connection().tables(), "reading, and deleting what isn't there, makes no tables");
+            int role = ((Number) Permissions.createRole("Editor", null, "", Arrays.asList("posts.*")).get("id")).intValue();
+            int group = ((Number) Permissions.createUserGroup("Desk", null, "", Arrays.asList(role), Arrays.asList("7", "nobody")).get("id")).intValue();
+            String before = stored();
+            eq("Role #9 not found.", refusal(() -> Permissions.updateRole(9, "X", "", Arrays.asList("a"), null)), "a role that isn't there " + in);
+            eq("Role #9 not found.", refusal(() -> Permissions.setRolePermissions(9, Arrays.asList("a"))), "its permissions " + in);
+            eq("User group #9 not found.", refusal(() -> Permissions.updateUserGroup(9, "X", "", null, null, null)), "a group " + in);
+            eq("User group #9 not found.", refusal(() -> Permissions.setGroupMembers(9, Arrays.asList("7"))), "its members " + in);
+            eq("User group #9 not found.", refusal(() -> Permissions.setGroupRoles(9, Arrays.asList(role))), "its roles " + in);
+            eq("Role #9 not found.", refusal(() -> Permissions.updateUserGroup(group, "Renamed", "", Arrays.asList(role, 9), Arrays.asList("8"), null)), "a role of a group " + in);
+            eq("Role #9 not found.", refusal(() -> Permissions.createUserGroup("New", null, "", Arrays.asList(9), null)), "a new group " + in);
+            eq("Role #9 not found.", refusal(() -> Permissions.setUserRoles(7, Arrays.asList(role, 9))), "an account's " + in);
+            eq(before, stored(), "none of that changed anything " + in);
+            Permissions.setGroupRoles(group, Arrays.asList(role, null, role));
+            eq(Arrays.asList(role), Permissions.getUserGroup(group).get("roleIds"), "a role named twice is one " + in);
+
+            // Many at once: one role and one group for each, and none halfway
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+            List<java.util.concurrent.Future<?>> all = new ArrayList<>();
+            for (int i = 0; i < 12; i++) {
+                int n = i;
+                all.add(pool.submit(() -> {
+                    int r = ((Number) Permissions.createRole("R" + n, null, "", Arrays.asList("a" + n, "b" + n)).get("id")).intValue();
+                    Permissions.updateUserGroup(group, "Desk", "", Arrays.asList(role, r), Arrays.asList("m" + n), null);
+                    if (n % 2 == 0) Permissions.deleteRole(r);
+                }));
+            }
+            for (java.util.concurrent.Future<?> f : all) {
+                try { f.get(); } catch (java.util.concurrent.ExecutionException e) { throw new AssertionError("at once " + in, e.getCause()); }
+            }
+            pool.shutdown();
+            eq(7, Permissions.listRoles().size(), "every role once " + in);
+            Map<String, Object> g = Permissions.getUserGroup(group);
+            eq(1, ((List<?>) g.get("memberIds")).size(), "the group is as one of them left it " + in);
+            for (Object id : (List<?>) g.get("roleIds")) ok(Permissions.getRole(((Number) id).intValue()) != null, "no role of it is gone " + in);
+        }
+
+        // A change that fails halfway
+        LynDb.connection().execute("CREATE TRIGGER no_more BEFORE INSERT ON " + Permissions.TABLE_GROUP_MEMBERS + " WHEN NEW.user_id = 'bad' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+        int group = ((Number) Permissions.listUserGroups().get(0).get("id")).intValue(), role = ((Number) Permissions.listRoles().get(0).get("id")).intValue();
+        String before = stored();
+        for (Runnable change : new Runnable[] { () -> Permissions.updateUserGroup(group, "Renamed", "", Arrays.asList(role), Arrays.asList("ok", "bad"), null),
+            () -> Permissions.createUserGroup("Other", null, "", Arrays.asList(role), Arrays.asList("ok", "bad")), () -> Permissions.setGroupMembers(group, Arrays.asList("ok", "bad")) }) {
+            String said = "nothing";
+            try { change.run(); } catch (RuntimeException e) { said = String.valueOf(e.getMessage()); }
+            ok(said.contains("disk full"), "it fails: " + said);
+            eq(before, stored(), "and leaves all as it was");
+        }
+        // What an older version left behind: a role that a group names and nobody has
+        LynDb.connection().execute("INSERT INTO " + Permissions.TABLE_GROUP_ROLES + " (group_id, role_id) VALUES (" + group + ", 999)");
+        ok(!((List<?>) Permissions.getUserGroup(group).get("roleIds")).contains(999), "isn't listed");
+        Map<String, Object> back = Permissions.updateUserGroup(group, "Desk", "", (List<Integer>) Permissions.getUserGroup(group).get("roleIds"), null, null);
+        eq("Desk", back.get("name"), "so the group can be saved again");
+    }
+
+    /** An account is found by its id as the page has it, whatever type its column has and whatever the database compares. */
+    private static void testAccountIds() throws Exception {
+        String uuid = "0b5f4c1e-7a4e-4b57-9f8e-000000000007";
+        String[][] cases = { // the database, the column's type, what is stored, ids that find it, ids that don't
+            { null, "INTEGER", "7", "7", "eve", "7x", "7.0", "-7", "" }, { null, "TEXT", "'7'", "7", "eve", "07" }, { null, "TEXT", "'eve'", "eve", "7", "ev" },
+            { "PostgreSQL", "int8", "7", "7", "eve", uuid, "7.0", "99999999999999999999" }, { "PostgreSQL", "varchar", "'7'", "7", "eve", "07" },
+            { "PostgreSQL", "uuid", "'" + uuid + "'", uuid, "7", "eve" }, { "MySQL", "BIGINT", "7", "7", "7x", "eve", "7.0" }, { "MySQL", "VARCHAR", "'eve'", "eve", "7" },
+        };
+        for (String[] c : cases) {
+            resetAll();
+            String what = c[0] + " " + c[1] + " ";
+            Path file = Files.createTempDirectory("lynj-ids-").resolve("a.sqlite");
+            LynDb.Conn sqlite = new LynDb.Conn(file.toString(), false, null);
+            sqlite.execute("CREATE TABLE users (id " + c[1] + " PRIMARY KEY, email TEXT, password TEXT, role TEXT)");
+            sqlite.execute("INSERT INTO users VALUES (" + c[2] + ", 'e@x.example', '" + LynAuth.hashPassword("pw", 1000) + "', 'admin')");
+            FakeJdbc jdbc = c[0] == null ? null : new FakeJdbc(c[0], file);
+            if (jdbc == null) LynDb.connect(file.toString()); else LynDb.connectJdbc(jdbc.connection, "default");
+            Map<String, Object> found = Permissions.findAccount(c[3]);
+            eq("e@x.example", found == null ? null : found.get("email"), what + "finds " + c[3]);
+            ok(!found.containsKey("password"), what + "without its password");
+            for (int i = 4; i < c.length; i++) eq(null, Permissions.findAccount(c[i]), what + "has no " + c[i]);
+            eq(null, Permissions.findAccount(null), what + "nobody");
+            if (c[3].equals("7")) eq("e@x.example", LynAuth.accountRow(7L).get("email"), what + "by number");
+
+            // Signed in to the console: the session is found again at each request, until the account isn't what it was
+            LynApp app = LynApp.fromDir(home());
+            Map<String, String> h = Java8.stringMap("Host", "localhost:8080", "X-Lyn-Admin", "1", "Content-Type", "application/json");
+            dev.lyn.http.LynResponse in = app.handle(new dev.lyn.http.LynRequest("POST", "/_lyn/admin/api/login", "", h, "{\"email\":\"e@x.example\",\"password\":\"pw\"}".getBytes(StandardCharsets.UTF_8), "127.0.0.1"));
+            eq(200, in.status, what + "signs in: " + in.body());
+            Map<String, String> with = new LinkedHashMap<>(h);
+            with.put("Cookie", in.header("Set-Cookie").split(";")[0]);
+            java.util.function.IntSupplier ask = () -> app.handle(new dev.lyn.http.LynRequest("GET", "/_lyn/admin/api/rbac", "", with, null, "127.0.0.1")).status;
+            eq(200, ask.getAsInt(), what + "and is known at the next request");
+            sqlite.execute("UPDATE users SET role = 'member'");
+            ok(ask.getAsInt() >= 401, what + "demoted: not any more");
+            sqlite.execute("UPDATE users SET role = 'admin'");
+            eq(200, ask.getAsInt(), what + "back");
+            sqlite.execute("UPDATE users SET password = '" + LynAuth.hashPassword("new", 1000) + "'");
+            eq(401, ask.getAsInt(), what + "another password: signed out");
+            app.project().close();
+        }
+    }
+
+    private static Path home() throws Exception {
+        Path dir = Files.createTempDirectory("lynj-home-").toRealPath();
+        Files.createDirectories(dir.resolve("ui/pages"));
+        Java8.writeString(dir.resolve("lyn.json"), "{\"name\":\"Shop\",\"sources\":{\"ui\":\"\"}}");
+        Java8.writeString(dir.resolve("ui/pages/index.lynj"), "public LynNode Home() { return (<h1>x</h1>); }");
+        return dir;
+    }
+
+    /** What the console's page needs to call an item: a path it can fill in, and nothing that runs by itself and changes something. */
+    private static void testItemsOfTheConsole() throws Exception {
+        Path dir = home();
+        Java8.writeString(dir.resolve("ui/api.lynj"), String.join("\n",
+            "@Route(value = \"/api/users/{id}/notes/{note}\", methods = {\"GET\"})", "@Admin(group = \"A\", type = \"table\")", "public List<Object> notes(int id, String note) { return listOf(); }",
+            "@Admin(group = \"A\", type = \"action\", autoLoad = true)", "public String wipe() { return \"wiped\"; }",
+            "@Admin(group = \"A\", type = \"form\", autoLoad = true)", "public String save() { return \"saved\"; }",
+            "@Admin(group = \"A\", type = \"table\")", "public List<Object> rows() { return listOf(); }"));
+        LynApp app = LynApp.fromDir(dir);
+        Map<String, Object> schema = dev.lyn.json.LynJson.parseObject(new LynAppTester(app).withHeader("X-Lyn-Admin", "1").get("/_lyn/admin/api/schema").assertOk().body());
+        Map<String, Map<String, Object>> items = new HashMap<>();
+        for (Object i : (List<Object>) schema.get("items")) items.put(String.valueOf(((Map<String, Object>) i).get("fn")), (Map<String, Object>) i);
+        eq("/api/users/{id}/notes/{note}", items.get("notes").get("path"), "names in braces");
+        eq("false false true", items.get("wipe").get("autoLoad") + " " + items.get("save").get("autoLoad") + " " + items.get("rows").get("autoLoad"), "only what reads runs by itself");
+        app.project().close();
     }
 
     private static void testCompilerSsrClientJsEndpointsAndNodeRuntime() throws Exception {

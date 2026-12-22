@@ -301,7 +301,7 @@ public final class AdminPanel {
     /** The account's row (password column included) from the users table, or the registered accounts without one. */
     private Map<String, Object> accountById(Object id) {
         if (id == null) return null;
-        if (hasDbUsersTable()) return LynDb.table(LynAuth.tableName()).where(LynAuth.idColumn(), id).first();
+        if (hasDbUsersTable()) return LynAuth.accountRow(id);
         for (Map<String, Object> u : LynAuth.registeredUsersRaw()) {
             if (String.valueOf(id).equals(String.valueOf(accountId(u)))) return u;
         }

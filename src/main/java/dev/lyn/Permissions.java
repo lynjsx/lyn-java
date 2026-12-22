@@ -1294,10 +1294,7 @@ public final class Permissions {
     public static Map<String, Object> findAccount(Object userId) {
         String uidStr = userId == null ? "" : String.valueOf(userId).trim();
         if (useDb() && LynDb.hasTable(LynAuth.tableName())) {
-            Map<String, Object> row = LynDb.table(LynAuth.tableName()).where(LynAuth.idColumn(), userId).first();
-            if (row == null && userId instanceof String && ((String) userId).matches("\\d{1,18}")) {
-                row = LynDb.table(LynAuth.tableName()).where(LynAuth.idColumn(), Long.parseLong((String) userId)).first();
-            }
+            Map<String, Object> row = LynAuth.accountRow(userId);
             if (row != null) return LynAuth.stripPassword(row);
         }
         for (Map<String, Object> acc : LynAuth.impersonatableAccounts(200)) {
