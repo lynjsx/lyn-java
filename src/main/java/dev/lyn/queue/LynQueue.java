@@ -148,6 +148,7 @@ public final class LynQueue {
         public synchronized void updateProgress(String id, int percent, String message, String status) {
             Map<String, Object> rec = jobs.get(id);
             if (rec == null) return;
+            rec.put("reported", true);
             rec.put("percent", percent);
             if (message != null) rec.put("message", message);
             if (status != null) rec.put("status", status);
@@ -193,7 +194,7 @@ public final class LynQueue {
                 }
             }
             publish(rec);
-            if (spec == null) return fail(rec, "No job handler defined for '" + rec.get("name") + "'");
+            if (spec == null) return fail(rec, "No job handler defined for '" + rec.get("name") + "'", null);
 
             try {
                 JobContext ctx = new JobContext(this, rec);
@@ -212,7 +213,7 @@ public final class LynQueue {
                 return rec;
             } catch (Throwable e) {
                 // An Error too (a StackOverflowError on a hostile payload): the job fails, the worker goes on
-                return fail(rec, e.getMessage() != null ? e.getMessage() : e.toString());
+                return fail(rec, e.getMessage() != null ? e.getMessage() : e.toString(), e.getClass().getName());
             }
         }
 
@@ -349,10 +350,11 @@ public final class LynQueue {
             return out;
         }
 
-        private Map<String, Object> fail(Map<String, Object> rec, String msg) {
+        private Map<String, Object> fail(Map<String, Object> rec, String msg, String errorClass) {
             synchronized (this) {
                 if (!stillOurs(rec)) return lateResult(rec, "failed");
                 rec.put("error", msg);
+                rec.put("error_class", errorClass);
                 int att = ((Number) rec.get("attempts")).intValue();
                 int max = ((Number) rec.get("max_attempts")).intValue();
                 if (att < max) {
@@ -370,6 +372,187 @@ public final class LynQueue {
             return rec;
         }
 
+        // ---- What Lyn Studio's Queue tab shows and does ----
+
+        /**
+         * A job's number in Studio, whose page works with numbers: taken from its id's random digits. {@link #retry} and
+         * {@link #forget} take either.
+         */
+        public static long number(String id) {
+            String hex = id.startsWith("job_") && id.substring(4).matches("[0-9a-f]{13,}") ? id.substring(4) : dev.lyn.compiler.FileCompiler.sha1Hex(id);
+            return Long.parseLong(hex.substring(0, 13), 16);
+        }
+
+        private static final int MAX_REREAD = 2_000;
+
+        /** Brings memory up to date with the directory: workers in other processes take jobs, finish them and add new ones. */
+        private void syncFromDisk() {
+            if (storageDir == null) return;
+            loadNew();
+            int read = 0;
+            for (String id : new ArrayList<>(order)) {
+                Map<String, Object> known = jobs.get(id);
+                if (known == null || "completed".equals(known.get("status")) || ++read > MAX_REREAD) continue;
+                Map<String, Object> onDisk = readRecord(id);
+                if (onDisk != null) jobs.put(id, onDisk);
+                else if (!Files.exists(storageDir.resolve(id + ".json"))) drop(id);
+            }
+        }
+
+        private void drop(String id) {
+            jobs.remove(id);
+            order.remove(id);
+            finished.remove(id);
+        }
+
+        private static long longOf(Object v) { return v instanceof Number ? ((Number) v).longValue() : 0L; }
+
+        private static Long seconds(Object ms) { return ms instanceof Number ? (Long) (((Number) ms).longValue() / 1000L) : null; }
+
+        /** How many jobs wait ({@code pending}), wait for their time ({@code delayed}), run ({@code reserved}) and have {@code failed}. */
+        public synchronized Map<String, Object> counts() {
+            syncFromDisk();
+            long now = System.currentTimeMillis();
+            int pending = 0, delayed = 0, reserved = 0, failed = 0;
+            for (Map<String, Object> j : jobs.values()) {
+                String st = String.valueOf(j.get("status"));
+                if (st.equals("running")) reserved++;
+                else if (st.equals("failed")) failed++;
+                else if (st.equals("queued")) { if (longOf(j.get("available_at")) > now) delayed++; else pending++; }
+            }
+            int open = pending + delayed + reserved;
+            return Java8.linkedMap("pending", pending, "delayed", delayed, "reserved", reserved, "failed", failed,
+                "queues", open == 0 ? new LinkedHashMap<String, Object>() : Java8.linkedMap("default", open));
+        }
+
+        /** The jobs that wait or run, oldest first. Times are Unix seconds. */
+        public synchronized List<Map<String, Object>> openJobs(int limit) {
+            syncFromDisk();
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (String id : order) {
+                Map<String, Object> j = jobs.get(id);
+                if (j == null || !("queued".equals(j.get("status")) || "running".equals(j.get("status")))) continue;
+                if (out.size() >= limit) break;
+                boolean running = "running".equals(j.get("status"));
+                out.add(Java8.linkedMap("id", number(id), "jobId", id, "queue", "default", "name", j.get("name"), "payload", j.get("payload"),
+                    "attempts", j.get("attempts"), "maxAttempts", j.get("max_attempts"), "priority", 0,
+                    "availableAt", seconds(j.get("available_at")), "reservedAt", running ? seconds(longOf(j.get("lease_until")) - leaseMs) : null,
+                    "reservedBy", running ? j.get("reservation") : null, "uniqueKey", j.get("unique_key"),
+                    "lastError", j.get("error"), "createdAt", seconds(j.get("created_at"))));
+            }
+            return out;
+        }
+
+        /** The jobs that failed for good, newest first. */
+        public synchronized List<Map<String, Object>> failedList(int limit) {
+            syncFromDisk();
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Map<String, Object> j : newestFirst("failed")) {
+                if (out.size() >= limit) break;
+                String id = String.valueOf(j.get("id"));
+                out.add(Java8.linkedMap("id", number(id), "jobId", id, "queue", "default", "name", j.get("name"), "payload", j.get("payload"),
+                    "attempts", j.get("attempts"), "exception_class", j.get("error_class") == null ? "" : j.get("error_class"),
+                    "error_message", j.get("error") == null ? "" : j.get("error"), "failed_at", seconds(j.get("updated_at"))));
+            }
+            return out;
+        }
+
+        private List<Map<String, Object>> newestFirst(String status) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Map<String, Object> j : jobs.values()) if (status == null || status.equals(j.get("status"))) out.add(j);
+            out.sort((a, b) -> Long.compare(longOf(b.get("updated_at")), longOf(a.get("updated_at"))));
+            return out;
+        }
+
+        /** The progress of the jobs that reported some (job.progress), latest first. */
+        public synchronized List<Map<String, Object>> recentProgress(int limit) {
+            syncFromDisk();
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Map<String, Object> j : newestFirst(null)) {
+                if (!Boolean.TRUE.equals(j.get("reported"))) continue;
+                if (out.size() >= limit) break;
+                out.add(Java8.linkedMap("jobId", number(String.valueOf(j.get("id"))), "queue", "default", "name", j.get("name"), "status", j.get("status"),
+                    "progress", j.get("percent"), "message", j.get("message"), "error", j.get("error"), "updatedAt", seconds(j.get("updated_at"))));
+            }
+            return out;
+        }
+
+        /** Runs at most {@code maxJobs} due jobs and returns how many ran. */
+        public int work(int maxJobs) {
+            int ran = 0;
+            while (ran < maxJobs && workNext() != null) ran++;
+            return ran;
+        }
+
+        private String failedId(Object idOrNumber) {
+            syncFromDisk();
+            if (idOrNumber == null) return null;
+            String wanted = String.valueOf(idOrNumber);
+            for (Map<String, Object> j : jobs.values()) {
+                String id = String.valueOf(j.get("id"));
+                if ("failed".equals(j.get("status")) && (id.equals(wanted) || String.valueOf(number(id)).equals(wanted))) return id;
+            }
+            return null;
+        }
+
+        /** Puts a failed job back in the queue, with all its attempts. Its id, or null when there is no such failed job. */
+        public synchronized String retry(Object idOrNumber) {
+            return storageDir == null ? requeue(idOrNumber) : Java8.withDirectoryLock(storageDir, () -> requeue(idOrNumber));
+        }
+
+        private String requeue(Object idOrNumber) {
+            String id = failedId(idOrNumber);
+            if (id == null) return null;
+            Map<String, Object> rec = jobs.get(id);
+            rec.put("status", "queued");
+            rec.put("attempts", 0);
+            rec.put("percent", 0);
+            rec.put("message", "Queued");
+            rec.put("available_at", System.currentTimeMillis());
+            rec.remove("reservation");
+            rec.remove("lease_until");
+            finished.remove(id);
+            persist(rec);
+            publish(rec);
+            return id;
+        }
+
+        /** Puts every failed job back in the queue and says how many there were. */
+        public synchronized int retryAll() {
+            int n = 0;
+            for (String id : failedIds()) if (retry(id) != null) n++;
+            return n;
+        }
+
+        /** Deletes a failed job. False when there is no such failed job. */
+        public synchronized boolean forget(Object idOrNumber) {
+            return storageDir == null ? delete(idOrNumber) : Java8.withDirectoryLock(storageDir, () -> delete(idOrNumber));
+        }
+
+        private boolean delete(Object idOrNumber) {
+            String id = failedId(idOrNumber);
+            if (id == null) return false;
+            drop(id);
+            if (storageDir != null) {
+                try { Files.deleteIfExists(storageDir.resolve(id + ".json")); } catch (IOException e) { return false; }
+            }
+            return true;
+        }
+
+        /** Deletes every failed job and says how many there were. */
+        public synchronized int flushFailed() {
+            int n = 0;
+            for (String id : failedIds()) if (forget(id)) n++;
+            return n;
+        }
+
+        private List<String> failedIds() {
+            syncFromDisk();
+            List<String> ids = new ArrayList<>();
+            for (Map<String, Object> j : jobs.values()) if ("failed".equals(j.get("status"))) ids.add(String.valueOf(j.get("id")));
+            return ids;
+        }
+
         private void publish(Map<String, Object> rec) {
             String id = String.valueOf(rec.get("id"));
             LiveHub.global().notify("job:" + id, progressView(rec));
@@ -382,6 +565,7 @@ public final class LynQueue {
         }
 
         private void persist(Map<String, Object> rec) {
+            rec.put("updated_at", System.currentTimeMillis());
             if (storageDir == null) return;
             try {
                 Java8.writePrivate(storageDir.resolve(rec.get("id") + ".json"), LynJson.stringify(rec));
@@ -458,4 +642,10 @@ public final class LynQueue {
     public static int workOnce() { return MANAGER.workAll().size(); }
     public static Map<String, Object> stats() { return MANAGER.stats(); }
     public static List<Map<String, Object>> failedJobs() { return MANAGER.failedJobs(); }
+    /** Puts a failed job back in the queue; its id, or null when no failed job has this one. */
+    public static String retry(String id) { return MANAGER.retry(id); }
+    public static int retryAll() { return MANAGER.retryAll(); }
+    /** Deletes a failed job. */
+    public static boolean forget(String id) { return MANAGER.forget(id); }
+    public static int flushFailed() { return MANAGER.flushFailed(); }
 }

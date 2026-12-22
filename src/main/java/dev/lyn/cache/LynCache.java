@@ -40,6 +40,22 @@ public final class LynCache {
         }
     }
 
+    /** A store that can say which keys it holds, for Lyn Studio's Cache view: keys, sizes and expiry, never values. */
+    public interface Listing {
+        /** Up to {@code limit} entries that haven't expired, by key. */
+        List<Listed> entries(int limit);
+    }
+
+    /** One entry of {@link Listing}. */
+    public static final class Listed {
+        public final String key;
+        /** The size of the stored value in bytes (as JSON, for values kept in memory). */
+        public final long bytes;
+        /** Unix seconds, or null for an entry that stays until it is forgotten. */
+        public final Long expiresAt;
+        public Listed(String key, long bytes, Long expiresAt) { this.key = key; this.bytes = bytes; this.expiresAt = expiresAt; }
+    }
+
     private static volatile Store STORE = new MemoryStore();
 
     private LynCache() {}
@@ -55,7 +71,7 @@ public final class LynCache {
     public static void forget(String key) { STORE.forget(key); }
     public static void flush() { STORE.flush(); }
 
-    public static final class MemoryStore implements Store {
+    public static final class MemoryStore implements Store, Listing {
         private static final class Entry {
             final Object val;
             final Long expMs;
@@ -98,9 +114,28 @@ public final class LynCache {
 
         @Override public void forget(String key) { map.remove(key); }
         @Override public void flush() { map.clear(); }
+
+        @Override
+        public List<Listed> entries(int limit) {
+            long now = System.currentTimeMillis();
+            List<Listed> out = new ArrayList<>();
+            for (Map.Entry<String, Entry> e : new TreeMap<>(map).entrySet()) {
+                if (out.size() >= limit) break;
+                Entry v = e.getValue();
+                if (v.expMs != null && v.expMs < now) continue;
+                long bytes;
+                try {
+                    bytes = LynJson.stringify(v.val).getBytes(StandardCharsets.UTF_8).length;
+                } catch (RuntimeException notJson) {
+                    bytes = 0; // an object only this process can hold
+                }
+                out.add(new Listed(e.getKey(), bytes, v.expMs == null ? null : (Long) (v.expMs / 1000L)));
+            }
+            return out;
+        }
     }
 
-    public static final class FileStore implements Store {
+    public static final class FileStore implements Store, Listing {
         private final Path dir;
 
         public FileStore(Path dir) {
@@ -129,6 +164,7 @@ public final class LynCache {
         @Override
         public Object put(String key, Object val, Integer ttlSeconds) {
             Map<String, Object> rec = new LinkedHashMap<>();
+            rec.put("key", key);
             rec.put("val", val);
             rec.put("exp", ttlSeconds != null ? System.currentTimeMillis() + ttlSeconds * 1000L : null);
             try {
@@ -176,6 +212,32 @@ public final class LynCache {
             return deleted;
         }
 
+        /** Entries written by lyn-java 0.6 or older don't hold their key, and aren't listed. */
+        @Override
+        public List<Listed> entries(int limit) {
+            long now = System.currentTimeMillis();
+            Map<String, Listed> out = new TreeMap<>();
+            try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir, "*.cache")) {
+                for (Path p : ds) {
+                    if (out.size() >= limit) break;
+                    try {
+                        String json = Java8.readString(p);
+                        Map<String, Object> rec = LynJson.parseObject(json);
+                        Object exp = rec.get("exp");
+                        if (!(rec.get("key") instanceof String) || (exp instanceof Number && ((Number) exp).longValue() < now)) continue;
+                        String key = (String) rec.get("key");
+                        out.put(key, new Listed(key, LynJson.stringify(rec.get("val")).getBytes(StandardCharsets.UTF_8).length,
+                            exp instanceof Number ? (Long) (((Number) exp).longValue() / 1000L) : null));
+                    } catch (IOException | RuntimeException gone) {
+                        // removed meanwhile, or not ours
+                    }
+                }
+            } catch (IOException | DirectoryIteratorException e) {
+                throw new IllegalStateException("Can't list " + dir + ": " + e.getMessage(), e);
+            }
+            return new ArrayList<>(out.values());
+        }
+
         @Override public boolean shared() { return true; }
 
         @Override
@@ -214,7 +276,7 @@ public final class LynCache {
     }
 
     /** Pure-Java TCP RESP2 Redis client — zero Jedis/Lettuce dependencies! */
-    public static final class RedisStore implements Store {
+    public static final class RedisStore implements Store, Listing {
         private final String host, password, prefix;
         private final int port, timeoutMs;
 
@@ -262,7 +324,46 @@ public final class LynCache {
         }
 
         @Override public void forget(String key) { command("DEL", prefix + key); }
-        @Override public void flush() {}
+
+        /** Deletes the keys that start with this store's prefix; nothing when the prefix is empty (the server may hold more). */
+        @Override
+        public void flush() {
+            if (prefix.isEmpty()) return;
+            for (String key : keys(Integer.MAX_VALUE)) command("DEL", key);
+        }
+
+        @Override
+        public List<Listed> entries(int limit) {
+            long now = System.currentTimeMillis() / 1000L;
+            Map<String, Listed> out = new TreeMap<>();
+            for (String key : keys(limit)) {
+                Object bytes = command("STRLEN", key), ttl = command("TTL", key);
+                long left = ttl instanceof Number ? ((Number) ttl).longValue() : -1L;
+                if (left == -2L) continue; // expired meanwhile
+                String name = key.substring(prefix.length());
+                out.put(name, new Listed(name, bytes instanceof Number ? ((Number) bytes).longValue() : 0L, left < 0 ? null : (Long) (now + left)));
+            }
+            return new ArrayList<>(out.values());
+        }
+
+        /** This store's keys, prefix included, with SCAN: it doesn't stop the server as KEYS does. */
+        private List<String> keys(int limit) {
+            String pattern = prefix.replaceAll("([\\\\*?\\[\\]])", "\\\\$1") + "*";
+            Set<String> out = new LinkedHashSet<>();
+            String cursor = "0";
+            for (int round = 0; round < 100_000; round++) {
+                Object page = command("SCAN", cursor, "MATCH", pattern, "COUNT", "500");
+                if (!(page instanceof List<?>) || ((List<?>) page).size() < 2) break;
+                if (((List<?>) page).get(1) instanceof List<?>) {
+                    for (Object k : (List<?>) ((List<?>) page).get(1)) {
+                        if (String.valueOf(k).startsWith(prefix) && out.size() < limit) out.add(String.valueOf(k));
+                    }
+                }
+                cursor = String.valueOf(((List<?>) page).get(0));
+                if (cursor.equals("0") || out.size() >= limit) break;
+            }
+            return new ArrayList<>(out);
+        }
 
         public Object command(String... parts) {
             try (Socket sock = new Socket()) {

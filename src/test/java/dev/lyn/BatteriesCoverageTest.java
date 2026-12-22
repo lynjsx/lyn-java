@@ -320,6 +320,22 @@ public final class BatteriesCoverageTest {
                             } else if ("DEL".equals(op)) {
                                 kv.remove(cmd.get(1));
                                 out.write(":1\r\n".getBytes(StandardCharsets.UTF_8));
+                            } else if ("SCAN".equals(op)) {
+                                // SCAN 0 MATCH <prefix>* COUNT n: everything on the first page
+                                StringBuilder page = new StringBuilder();
+                                int found = 0;
+                                String prefix = cmd.get(3).substring(0, cmd.get(3).length() - 1);
+                                for (String k : kv.keySet()) {
+                                    if (!k.startsWith(prefix)) continue;
+                                    found++;
+                                    page.append("$").append(k.length()).append("\r\n").append(k).append("\r\n");
+                                }
+                                out.write(("*2\r\n$1\r\n0\r\n*" + found + "\r\n" + page).getBytes(StandardCharsets.UTF_8));
+                            } else if ("STRLEN".equals(op)) {
+                                String v = kv.get(cmd.get(1));
+                                out.write((":" + (v == null ? 0 : v.length()) + "\r\n").getBytes(StandardCharsets.UTF_8));
+                            } else if ("TTL".equals(op)) {
+                                out.write((":" + (cmd.get(1).endsWith("hits") ? 60 : -1) + "\r\n").getBytes(StandardCharsets.UTF_8));
                             } else if ("RAWBULK".equals(op)) {
                                 kv.put("lyn:raw", "not-json{");
                                 out.write("+OK\r\n".getBytes(StandardCharsets.UTF_8));
@@ -362,7 +378,16 @@ public final class BatteriesCoverageTest {
 
                 redis.forget("k2");
                 eq(null, redis.get("k2"), "Redis DEL");
-                redis.flush(); // no-op covered
+
+                List<LynCache.Listed> listed = redis.entries(10);
+                eq(3, listed.size(), "Redis entries: raw, hits and k");
+                eq("hits", listed.get(0).key, "Redis entries without the prefix, by name");
+                ok(listed.get(0).expiresAt > System.currentTimeMillis() / 1000L, "Redis TTL as a Unix time");
+                eq(null, listed.get(1).expiresAt, "Redis entry without an expiry");
+                redis.command("SET", "other:app", "1");
+                redis.flush();
+                eq(0, redis.entries(10).size(), "Redis flush removes this store's keys");
+                eq("1", redis.command("GET", "other:app"), "Redis flush leaves other applications' keys");
 
                 // Extra RESP2 types: array, null array, error, default prefix, EOF
                 Object arr = redis.command("ARR");

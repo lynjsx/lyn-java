@@ -159,6 +159,11 @@ public final class UiKit {
         } catch (RuntimeException notAPath) {
             // JSON text is not a valid path on every platform
         }
+        return installText(raw, destDir, overwrite);
+    }
+
+    /** {@link #install} for the bundle's JSON itself: what comes from a browser or GitHub is never taken for a path. */
+    public static Path installText(String raw, Path destDir, boolean overwrite) {
         Object parsed;
         try {
             parsed = LynJson.parse(raw);
@@ -181,6 +186,13 @@ public final class UiKit {
             throw new IllegalArgumentException("UI bundle '" + name + "' defines no component");
         }
         return writeComponent(name, (String) src, destDir, overwrite);
+    }
+
+    /** Writes a component's .lynj source to destDir as {@code <Name>.lynj} after checking that it compiles. */
+    static Path installSource(String name, String source, Path destDir, boolean overwrite) {
+        String safe = sanitizeName(name);
+        if (componentNames(source, safe + ".lynj").isEmpty()) throw new IllegalArgumentException(safe + ".lynj defines no component");
+        return writeComponent(safe, source, destDir, overwrite);
     }
 
     /** Component names a .lynj source defines; throws the compiler's error when it does not compile. */
