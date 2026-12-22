@@ -31,7 +31,7 @@ public final class AdminContractTest {
     public static int runAll() throws Exception {
         assertions = 0;
         for (Case c : new Case[] { AdminContractTest::pages, AdminContractTest::guards, AdminContractTest::schema, AdminContractTest::invoke,
-            AdminContractTest::docs, AdminContractTest::docsSamplesCompile, AdminContractTest::signIn, AdminContractTest::accessControl }) {
+            AdminContractTest::docs, AdminContractTest::docsSamplesCompile, AdminContractTest::textSamplesCompile, AdminContractTest::signIn, AdminContractTest::accessControl }) {
             reset();
             try {
                 c.run();
@@ -411,12 +411,17 @@ public final class AdminContractTest {
             }
             eq(count(html, "<div"), count(html, "</div>"), sec.get("id") + " closes its boxes");
             eq(count(html, "<pre>"), count(html, "<div class=\"code-wrap\">{{copy}}<pre>"), sec.get("id") + ": every sample can be copied");
-            ok(!html.contains("#[") && !html.contains("bootstrap.php") && !html.contains("$app"), sec.get("id") + " is about Java");
+            ok(!html.contains("#[") && !html.contains("bootstrap.") && !html.contains("$app") && !html.contains("ui/Api") && !html.contains("ntrusted Host"), sec.get("id") + " is about this version, in Java");
         }
         eq(Arrays.asList("quickstart", "discovery", "attributes", "groups", "types", "fields", "csv", "rbac", "security"), ids, "the nine sections, in order");
         eq(new TreeSet<>(Arrays.asList("icon", "copy", "prefix", "rpcPath", "mode", "count:total", "count:endpoints", "count:groups", "count:rpcsAll", "widget:discoveryRows")),
             tokens, "the page's tokens, all of them");
         eq(sections, PortInfo.adminDocs(), "what the page gets is the file");
+        ok(page.contains("slice(0, 5)") && sections.toString().contains("previews the first 5 rows"), "the CSV preview's size is the page's");
+        // The error the troubleshooting table explains is the one that is sent, and the hash it advises is one that works
+        ok(sections.toString().contains("Lyn Admin does not answer to Host"), "the Host error");
+        ok(call(app, "GET", "/_lyn/admin/api/schema", Java8.mapOf("X-Lyn-Admin", "1", "Host", "staging.example.com"), null, "127.0.0.1").body().contains("Lyn Admin does not answer to Host"), "is sent");
+        ok(LynAuth.hashPassword("secret", 1000).startsWith("pbkdf2$") && LynAuth.verifyPassword("secret", LynAuth.hashPassword("secret", 1000)), "the advised hash format");
     }
 
     private static boolean hasIcon(String icons, String name) {
@@ -480,6 +485,49 @@ public final class AdminContractTest {
             eq(dryRun ? 1 : 2, LynDb.table("users").count(), dryRun ? "a dry run writes nothing" : "a real one does");
         }
         eq("Lin, Maya", LynDb.table("users").where("email", "maya@example.com").first().get("name"), "a quoted cell");
+    }
+
+    /** What Studio and the console show as code to copy: the empty tabs' hints, the group snippet, the built-in middlewares. */
+    private static void textSamplesCompile() throws Exception {
+        Map<String, String> admin = PortInfo.adminText(), studio = PortInfo.studioText();
+        String snippet = admin.get("groupSnippet").replace("{nameJson}", "\"Night \\\"Ops\\\"\"").replace("{iconJson}", "\"users\"").replace("{descriptionJson}", "\"Who's on\"")
+            .replace("{order}", "20").replace("{nextOrder}", "30").replace("{slugIdent}", "night_ops").replace("{slug}", "night-ops").replace("{name}", "Night \"Ops\"");
+        ok(!snippet.contains("{name") && !snippet.contains("{slug"), "every token of the snippet is known: " + snippet);
+        int second = snippet.indexOf("// Add another endpoint");
+        // Every <code>Class.method(...)</code> of the texts, with what they leave to the reader
+        StringBuilder calls = new StringBuilder("  static void hints(LynApp app, java.sql.Connection connection, String secret, java.util.Map<String, Object> payload, LynQueue.JobContext job, int percent, String message) {\n");
+        int found = 0;
+        for (String text : studio.values()) {
+            Matcher m = Pattern.compile("<code>((?:Lyn[A-Za-z]+|job)\\.[a-zA-Z]+\\(.*?\\))</code>").matcher(text);
+            while (m.find()) {
+                calls.append("    ").append(m.group(1).replace("&gt;", ">").replace("-> ...)", "-> null)")).append(";\n");
+                found++;
+            }
+        }
+        ok(found >= 6, "calls found in the texts: " + calls);
+        StringBuilder annotated = new StringBuilder("public LynNode Built() { Page.header(\"X-Test\", \"1\"); return (<b>x</b>); }\n");
+        for (Map<String, Object> b : PortInfo.builtinMiddlewares()) {
+            String usage = (String) b.get("usage");
+            if (usage.startsWith("app.")) calls.append("    ").append(usage).append(";\n");
+            else if (usage.startsWith("Page.")) annotated.append("public LynNode ").append("Headers() { ").append(usage).append("; return (<b>x</b>); }\n");
+            else for (String one : usage.split(" or ")) annotated.append(one).append("\npublic String built").append(annotated.length()).append("() { return \"\"; }\n");
+        }
+        Path dir = project("lyn.json", LYN_JSON, "ui/pages/index.lynj", HOME,
+            "app/Texts.java", javaFile("Texts", snippet.substring(0, second)).replace("import dev.lyn.http.LynApp;",
+                "import dev.lyn.http.LynApp;\nimport dev.lyn.AdminGroups;\nimport dev.lyn.auth.LynAuth;\nimport dev.lyn.cache.LynCache;\nimport dev.lyn.db.LynDb;\nimport dev.lyn.queue.LynQueue;\nimport dev.lyn.service.LynService;")
+                .replaceFirst("\\}\\s*$", Matcher.quoteReplacement(calls + "  }\n}\n")),
+            "ui/api/snippet.lynj", snippet.substring(second),
+            "ui/api/empty.lynj", admin.get("emptyCode").replace("{ ... }", "{ return mapOf(\"items\", listOf()); }"),
+            "ui/api/annotated.lynj", annotated.toString());
+        LynApp app = LynApp.fromDir(dir);
+        Set<Object> ids = new HashSet<>();
+        for (Map<String, Object> it : (List<Map<String, Object>>) answer(api(app, "GET", "schema", null), "schema").get("items")) ids.add(it.get("id"));
+        ok(ids.containsAll(Arrays.asList("endpoint:GET:/api/admin/night-ops/example", "endpoint:GET:/api/admin/users", "endpoint:POST:/api/admin/users/import")), "the console finds them: " + ids);
+        // The bundle a new one is modelled on
+        Map<String, Object> bundle = dev.lyn.json.LynJson.parseObject(studio.get("bundlePlaceholder"));
+        bundle.put("source", String.valueOf(bundle.get("source")).replace("{ ... }", "{ return (<b>card</b>); }"));
+        eq(dir.resolve("ui/components/MyCard.lynj"), dev.lyn.ui.UiKit.installText(dev.lyn.json.LynJson.stringify(bundle), dir.resolve("ui/components"), false), "the bundle installs");
+        app.project().close();
     }
 
     private static String withoutComment(String jsx) { return jsx.replaceAll("(?m)^//.*$", "").trim(); }
