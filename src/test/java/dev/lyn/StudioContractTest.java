@@ -255,6 +255,11 @@ public final class StudioContractTest {
         // Studio's page has the referrer policy no-referrer, so a browser may send "null" with its own POST
         eq(200, call(app, "POST", "profiler/clear", with(studio, "Origin", "null", "Sec-Fetch-Site", "same-origin"), me).status, "Origin: null with Studio's header");
         eq(403, call(app, "GET", "overview", with(LOCAL, "Origin", "null"), me).status, "Origin: null without it");
+        for (String none : new String[] { "", "cross-origin", "same-origin, cross-site", "\u00ff" }) eq(403, call(app, "GET", "overview", with(LOCAL, "Sec-Fetch-Site", none), me).status, "a Sec-Fetch-Site no browser sends: " + none);
+        for (String none : new String[] { "local\0host", "\u00ff\u00fe", "localhost\0.evil.example", "a b", ":", "[", "http://localhost" }) {
+            eq(403, call(app, "GET", "overview", with(LOCAL, "Host", none), me).status, "a Host that is no name: " + none);
+            eq(403, call(app, "GET", "overview", with(LOCAL, "Origin", "http://" + none), me).status, "nor as an Origin");
+        }
         eq(200, call(app, "GET", "overview", with(LOCAL, "Host", "[::1]:8080", "Origin", "http://[::1]:8080"), "::1").status, "IPv6");
         eq(200, call(app, "GET", "overview", with(LOCAL, "Host", "shop.localhost", "Origin", "http://shop.localhost"), me).status, "*.localhost on port 80");
 

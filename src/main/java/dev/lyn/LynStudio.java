@@ -95,6 +95,8 @@ public final class LynStudio {
     // ---------------------------------------------------------------------------------------------
     // Who may use it
 
+    private static final List<String> SAME_SITE = Arrays.asList("same-origin", "same-site", "none");
+
     private static LynResponse error(String message, int status) { return LynResponse.json(Java8.linkedMap("error", message), status); }
 
     /**
@@ -115,7 +117,7 @@ public final class LynStudio {
                 + " a page on another site can't reach it through DNS rebinding. To open Studio at this name, add " + HOSTS_ENV + "=" + shown + " to .env.", 403);
         }
         String site = req.header("sec-fetch-site");
-        if (site != null && site.trim().equalsIgnoreCase("cross-site")) {
+        if (site != null && !SAME_SITE.contains(site.trim().toLowerCase(Locale.ROOT))) { // cross-site, or what no browser sends
             return error("Lyn dev tools do not answer requests from other sites. Open the URL directly.", 403);
         }
         LynResponse foreign = foreignOrigin(req);
