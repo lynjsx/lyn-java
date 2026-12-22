@@ -25,6 +25,7 @@ public final class FileCompiler {
         private final Map<String, CompMeta> meta;
         private final Analysis analysis;
         private int[] lineMap = new int[0];
+        private boolean[] rewritten = new boolean[0];
         private Set<String> serverCalls = Collections.emptySet();
 
         public CompiledFile(String file, String className, String fqcn, String hash, String javaCode,
@@ -53,6 +54,14 @@ public final class FileCompiler {
 
         /** lineMap()[g] is the .lynj line generated Java line g (1-based) came from, or 0 for framework code. */
         public int[] lineMap() { return lineMap; }
+
+        /**
+         * True when generated line g is code Lyn wrote for a .lynj line rather than a copy of it (a component's JSX
+         * return): it maps to the line its code starts on, so what is on it may come from that line or later ones.
+         */
+        public boolean isRewritten(int generatedLine) {
+            return generatedLine > 0 && generatedLine < rewritten.length && rewritten[generatedLine];
+        }
 
         /** The .lynj line for a generated Java line, or 0 when the line is framework code. */
         public int sourceLine(int generatedLine) {
@@ -100,6 +109,7 @@ public final class FileCompiler {
             file, cls, "dev.lyn.compiled." + cls, hash, javaCode, js.components(), js.meta(), analysis
         );
         cf.lineMap = buildLineMap(emitted.lineMarks(), javaCode);
+        cf.rewritten = buildRewrittenFlags(emitted.lineMarks(), cf.lineMap.length);
         cf.serverCalls = js.serverCalls();
         return cf;
     }
@@ -122,6 +132,18 @@ public final class FileCompiler {
             }
         }
         return map;
+    }
+
+    /** For each generated line: is it code Lyn wrote for a .lynj line (a mark that isn't line for line)? */
+    static boolean[] buildRewrittenFlags(List<int[]> marks, int size) {
+        boolean[] out = new boolean[size];
+        for (int k = 0; k < marks.size(); k++) {
+            int[] m = marks.get(k);
+            int end = k + 1 < marks.size() ? marks.get(k + 1)[0] : size;
+            if (m[1] == 0 || m[2] == 1) continue;
+            for (int g = m[0]; g < end && g < size; g++) out[g] = true;
+        }
+        return out;
     }
 
     private static String emitMetaMethods(Map<String, CompMeta> meta) {
