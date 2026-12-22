@@ -14,6 +14,7 @@ import dev.lyn.util.Java8;
 import javax.tools.*;
 import java.io.*;
 import java.lang.reflect.*;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +24,7 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.regex.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -307,8 +309,36 @@ public final class LynProject {
     /** The temp directory holding the classes currentLoader serves (deleted when a newer build replaces it). */
     private volatile Path currentWorkDir;
 
+    /** Set by {@link #inMemory}. */
+    private Consumer<Map<String, byte[]>> classCheck;
+
     public LynProject(LynConfig config) {
         this.config = config;
+    }
+
+    /**
+     * For code of somebody else (Studio's demos of online components): the build writes no file, runs no annotation
+     * processor, and {@code check} is given the compiled classes by name before the first of them is loaded.
+     */
+    public LynProject inMemory(Consumer<Map<String, byte[]>> check) {
+        classCheck = check;
+        return this;
+    }
+
+    /** Loads the classes of a build that is in memory. */
+    private static final class MemoryLoader extends URLClassLoader {
+        private final Map<String, byte[]> classes;
+
+        MemoryLoader(Map<String, byte[]> classes, ClassLoader parent) {
+            super(new URL[0], parent);
+            this.classes = classes;
+        }
+
+        @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
+            byte[] b = classes.get(name);
+            if (b == null) throw new ClassNotFoundException(name);
+            return defineClass(name, b, 0, b.length);
+        }
     }
 
     /** A class compiled from this project's app/ (or .lynj files) in the current build; null when there is none. */
@@ -678,7 +708,7 @@ public final class LynProject {
         }
 
         int buildId = BUILD_SEQ.incrementAndGet();
-        Path workDir = BuildDirs.create(buildId);
+        Path workDir = classCheck == null ? BuildDirs.create(buildId) : null; // null: in memory
         List<String> hashes = new ArrayList<>();
         Map<Path, CompiledFile> newCompiledFiles = new LinkedHashMap<>();
         Map<String, CompEntry> newComponents = new LinkedHashMap<>();
@@ -692,6 +722,7 @@ public final class LynProject {
         boolean built = false;
         try {
             List<File> javaFiles = new ArrayList<>();
+            Map<String, String> sources = new LinkedHashMap<>(); // in memory, by class name
             int seq = 0;
 
             // Every file analyzed first: browser code may call a server function another file defines
@@ -716,6 +747,10 @@ public final class LynProject {
                     CompiledFile cf = FileCompiler.compileAnalyzed(analyses.get(p), cls, projectFns);
                     newCompiledFiles.put(p, cf);
                     hashes.add(cf.hash());
+                    if (workDir == null) {
+                        sources.put(cf.fqcn(), cf.javaCode());
+                        continue;
+                    }
                     Path srcOut = workDir.resolve("dev/lyn/compiled/" + cls + ".java");
                     Java8.writeString(srcOut, cf.javaCode());
                     javaFiles.add(srcOut.toFile());
@@ -740,10 +775,12 @@ public final class LynProject {
             for (CompiledFile cf : newCompiledFiles.values()) {
                 byClass.put(cf.className(), cf);
             }
-            compileJavaBatch(javaFiles, workDir, byClass);
+            Map<String, byte[]> classes = compileJavaBatch(javaFiles, sources, workDir, byClass);
+            if (classCheck != null) classCheck.accept(classes);
 
             try {
-                nextLoader = new URLClassLoader(new URL[] { workDir.toUri().toURL() }, LynProject.class.getClassLoader());
+                nextLoader = workDir == null ? new MemoryLoader(classes, LynProject.class.getClassLoader())
+                    : new URLClassLoader(new URL[] { workDir.toUri().toURL() }, LynProject.class.getClassLoader());
 
                 for (Map.Entry<Path, CompiledFile> e : newCompiledFiles.entrySet()) {
                     Path path = e.getKey();
@@ -954,20 +991,39 @@ public final class LynProject {
         return (abs.startsWith(config.root) ? config.root.relativize(abs) : abs).toString().replace('\\', '/');
     }
 
-    private void compileJavaBatch(List<File> files, Path outDir, Map<String, CompiledFile> byClass) {
+    /** Compiles files, and sources by class name, into outDir; without one the classes are returned, by name. */
+    private Map<String, byte[]> compileJavaBatch(List<File> files, Map<String, String> sources, Path outDir, Map<String, CompiledFile> byClass) {
         JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
         if (javac == null) {
             throw new IllegalStateException("JDK JavaCompiler unavailable — run lyn-java with a JDK 8+ (not JRE-only)");
         }
         DiagnosticCollector<JavaFileObject> diags = new DiagnosticCollector<>();
+        Map<String, ByteArrayOutputStream> out = new LinkedHashMap<>();
         try (StandardJavaFileManager fm = javac.getStandardFileManager(diags, null, StandardCharsets.UTF_8)) {
-            Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromFiles(files);
+            List<JavaFileObject> units = new ArrayList<>();
+            for (JavaFileObject f : fm.getJavaFileObjectsFromFiles(files)) units.add(f);
+            for (Map.Entry<String, String> e : sources.entrySet()) {
+                units.add(new SimpleJavaFileObject(URI.create("mem:///" + e.getKey().replace('.', '/') + ".java"), JavaFileObject.Kind.SOURCE) {
+                    @Override public CharSequence getCharContent(boolean ignoreEncodingErrors) { return e.getValue(); }
+                });
+            }
             String cp = System.getProperty("java.class.path", "");
             // Compile for host JDK (supports Java 8 through Java 27+ natively without forcing a single version)
             // -g: local variable names too (javac's default is lines + source only), so debuggers and
             // NullPointerException messages say "s" instead of "<local3>"
-            List<String> opts = Arrays.asList("-g", "-d", outDir.toString(), "-classpath", cp);
-            boolean ok = Boolean.TRUE.equals(javac.getTask(null, fm, diags, opts, null, units).call());
+            List<String> opts = outDir != null ? Arrays.asList("-g", "-d", outDir.toString(), "-classpath", cp) : Arrays.asList("-g", "-proc:none", "-classpath", cp);
+            JavaFileManager to = outDir != null ? fm : new ForwardingJavaFileManager<JavaFileManager>(fm) {
+                @Override public JavaFileObject getJavaFileForOutput(Location location, String name, JavaFileObject.Kind kind, FileObject sibling) {
+                    return new SimpleJavaFileObject(URI.create("mem:///" + name.replace('.', '/') + kind.extension), kind) {
+                        @Override public OutputStream openOutputStream() {
+                            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                            out.put(name, bytes);
+                            return bytes;
+                        }
+                    };
+                }
+            };
+            boolean ok = Boolean.TRUE.equals(javac.getTask(null, to, diags, opts, null, units).call());
             if (!ok) {
                 // Report each javac error at the .lynj line it came from (generated files are an implementation detail)
                 List<CompileError> errors = new ArrayList<>();
@@ -996,6 +1052,9 @@ public final class LynProject {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+        Map<String, byte[]> classes = new LinkedHashMap<>();
+        for (Map.Entry<String, ByteArrayOutputStream> e : out.entrySet()) classes.put(e.getKey(), e.getValue().toByteArray());
+        return classes;
     }
 
     private static String guardsOf(AuthAnn auth, List<PermissionAnn> perms, RateLimitAnn rate) {

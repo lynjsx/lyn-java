@@ -6,32 +6,40 @@ import dev.lyn.LynProject.PageRoute;
 import dev.lyn.ui.UiKit;
 import dev.lyn.util.Java8;
 
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 /**
  * Runs the demo of a component from the online registry, which is somebody else's code: never in the dev server's own
- * process, but in a Java process of its own. That process gets no value of .env and no other setting of the app (only the
- * few environment variables Java itself needs), a temporary folder that is deleted afterwards, a minute, and room for
- * 4 MB of output. It still runs as the developer's user, so it can read what they can: a demo is code to trust before
- * it is opened.
+ * process, but in a Java process of its own, which
+ * <ul>
+ * <li>compiles it in memory and runs it only when all that its classes name is on a list ({@link DemoRules}): no files,
+ *     connections, programs, threads, reflection or native code, on every system;
+ * <li>gets no value of .env and no other setting of the app, only the few environment variables Java itself needs, and a
+ *     temporary folder that is deleted afterwards;
+ * <li>hands the page over through a pipe, and has {@value #SECONDS} seconds in all, {@value #RUN_SECONDS} of them for the
+ *     demo's own code, 512 MB for its objects and 4 MB for what it writes;
+ * <li>can't write a file on Linux and macOS, and on macOS is in the system's own sandbox besides: no connection, no other
+ *     program, no file but Java's own and the demo's.
+ * </ul>
+ * On Linux and Windows nothing but the list keeps it from the developer's files and the network.
  *
  * <p>Studio shows the page it makes in a sandboxed frame.
  */
 public final class RemoteDemo {
-    private static final int SECONDS = 60;
+    private static final int SECONDS = 60, RUN_SECONDS = 10;
     private static final long MAX_BYTES = 4L * 1024 * 1024;
     private static final int KEPT = 16;
     /** The environment variables passed on: what a Java process needs, nothing that could hold a secret. */
     private static final List<String> ENVIRONMENT = Arrays.asList("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "LYN_JAVA_HOME",
         "SystemRoot", "SystemDrive", "windir", "PATHEXT", "ComSpec");
-    private static final String PAGE = "page.html", LOG = "log.txt";
+    /** The program that puts another one in macOS's own sandbox. */
+    static final String SANDBOX = "/usr/bin/sandbox-exec";
     private static final Object ONE_AT_A_TIME = new Object();
     /** The pages made last, so that opening a demo again (or twice at once) runs nothing. */
     private static final Map<String, String> PAGES = new LinkedHashMap<String, String>(16, 0.75f, true) {
@@ -54,130 +62,126 @@ public final class RemoteDemo {
 
     static String run(String title, String component, String demo, long limitMs, long maxBytes) {
         Path dir = null;
+        Process p = null;
         try {
             // The real path: a compiler and a demo would see two when the temporary folder is a symlink
             dir = Files.createTempDirectory("lyn-studio-demo").toRealPath();
-            Path ui = Files.createDirectories(dir.resolve("ui")), tmp = Files.createDirectories(dir.resolve("tmp"));
+            Path ui = Files.createDirectories(dir.resolve("ui"));
+            Files.createDirectories(dir.resolve("tmp"));
             Java8.writeString(ui.resolve("component.lynj"), component);
             Java8.writeString(ui.resolve("demo.lynj"), demo);
             Java8.writeString(dir.resolve("title.txt"), title);
 
-            ProcessBuilder pb = new ProcessBuilder(Paths.get(System.getProperty("java.home"), "bin", "java").toString(),
-                "-Djava.io.tmpdir=" + tmp, "-Duser.home=" + tmp, "-Djava.awt.headless=true", "-Dfile.encoding=UTF-8",
-                "-Xmx512m", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData",
-                "-cp", framework(), RemoteDemo.class.getName(), dir.toString());
-            pb.environment().clear();
-            for (String name : ENVIRONMENT) if (System.getenv(name) != null) pb.environment().put(name, System.getenv(name));
-            for (String name : new String[] { "HOME", "TMPDIR", "TEMP", "TMP" }) pb.environment().put(name, tmp.toString());
-            Path log = dir.resolve(LOG), page = dir.resolve(PAGE);
-            pb.directory(dir.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
-
-            Process p = pb.start();
+            String home = Paths.get(System.getProperty("java.home")).toRealPath().toString();
+            p = process(command(System.getProperty("os.name"), SANDBOX, home, framework(), dir.toString()), dir).start();
             p.getOutputStream().close();
+            AtomicLong room = new AtomicLong(maxBytes);
+            Output page = new Output(p.getInputStream(), room), log = new Output(p.getErrorStream(), room);
             String stopped = null;
-            Set<Object> started = new LinkedHashSet<>();
             long until = System.nanoTime() + limitMs * 1_000_000L;
             try {
-                while (stopped == null && !p.waitFor(100, TimeUnit.MILLISECONDS)) {
-                    started.addAll(descendants(p)); // what outlives the process could not be found any more
-                    if (System.nanoTime() > until) stopped = "it took longer than " + limitMs / 1000 + " seconds";
-                    else if (size(log) + size(page) > maxBytes) stopped = "it wrote more than " + maxBytes / 1024 + " KB";
+                while (stopped == null && !(p.waitFor(50, TimeUnit.MILLISECONDS) && page.ended() && log.ended())) {
+                    if (room.get() < 0) stopped = "it wrote more than " + maxBytes / 1024 + " KB";
+                    else if (System.nanoTime() > until) stopped = "it took longer than " + limitMs / 1000 + " seconds";
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 stopped = NOBODY_WAITS;
-            } finally {
-                started.addAll(descendants(p));
-                p.destroyForcibly();
-                for (Object child : started) kill(child);
             }
-            if (stopped == null && size(page) > maxBytes) stopped = "its page is larger than " + maxBytes / 1024 + " KB";
+            if (stopped == null && room.get() < 0) stopped = "it wrote more than " + maxBytes / 1024 + " KB";
+            if (stopped == null && p.exitValue() == TOO_LONG) stopped = "it took longer than " + RUN_SECONDS + " seconds";
             if (stopped != null) throw new IllegalStateException("The demo was stopped: " + stopped);
-            if (p.exitValue() != 0) throw new IllegalStateException("The demo doesn't run: " + problem(log, dir));
-            if (!Files.exists(page)) throw new IllegalStateException("The demo doesn't run: it ended without a page");
-            return Java8.readString(page);
+            if (p.exitValue() != 0) throw new IllegalStateException("The demo doesn't run: " + problem(log.text(), dir));
+            return page.text();
         } catch (IOException e) {
             // Java 8 can notice the interrupt while it writes the files
             throw new IllegalStateException(Thread.currentThread().isInterrupted() ? "The demo was stopped: " + NOBODY_WAITS : "The demo could not be run: " + e.getMessage(), e);
         } finally {
+            if (p != null) p.destroyForcibly();
             if (dir != null) deleteTree(dir);
         }
     }
 
+    /** A process in {@code dir}, with the environment of a demo. */
+    static ProcessBuilder process(List<String> command, Path dir) {
+        ProcessBuilder pb = new ProcessBuilder(command).directory(dir.toFile());
+        pb.environment().clear();
+        for (String name : ENVIRONMENT) if (System.getenv(name) != null) pb.environment().put(name, System.getenv(name));
+        for (String name : new String[] { "HOME", "TMPDIR", "TEMP", "TMP" }) pb.environment().put(name, dir.resolve("tmp").toString());
+        return pb;
+    }
+
+    /** What a process writes to one of its pipes, read as it comes until there is no room left. */
+    private static final class Output extends Thread {
+        private final InputStream in;
+        private final AtomicLong room;
+        private final ByteArrayOutputStream read = new ByteArrayOutputStream();
+
+        Output(InputStream in, AtomicLong room) {
+            super("lyn-demo-output");
+            this.in = in;
+            this.room = room;
+            setDaemon(true);
+            start();
+        }
+
+        @Override public void run() {
+            byte[] some = new byte[8192];
+            try {
+                for (int n; (n = in.read(some)) >= 0 && room.addAndGet(-n) >= 0; ) read.write(some, 0, n);
+            } catch (IOException stopped) { /* no more is read */ }
+        }
+
+        boolean ended() throws InterruptedException {
+            join(1000);
+            return !isAlive();
+        }
+
+        String text() { return new String(read.toByteArray(), StandardCharsets.UTF_8); }
+    }
+
+    /**
+     * The command that starts the process in {@code dir}, with the limits that the system {@code os} has: on Linux and macOS
+     * no file grows (nor is there a core dump), on macOS its own sandbox comes on top.
+     */
+    static List<String> command(String os, String sandbox, String home, String framework, String dir) {
+        List<String> out = new ArrayList<>();
+        String java = Paths.get(home, "bin", "java").toString();
+        if (!os.startsWith("Windows")) out.addAll(Arrays.asList("/bin/sh", "-c", "ulimit -f 0; ulimit -c 0; exec \"$@\"", "sh"));
+        if (os.startsWith("Mac") && Files.exists(Paths.get(sandbox))) {
+            StringBuilder classes = new StringBuilder();
+            for (String part : framework.split(File.pathSeparator)) classes.append("(subpath ").append(quoted(part)).append(") ");
+            out.addAll(Arrays.asList(sandbox, "-p", "(version 1)\n(allow default)\n(deny network*)\n(deny process-fork)\n(deny process-exec*)\n"
+                + "(allow process-exec* (literal " + quoted(java) + "))\n(deny file-write*)\n(allow file-write* (literal \"/dev/null\"))\n(deny file-read-data)\n"
+                + "(allow file-read-data (literal \"/\") (subpath \"/System\") (subpath \"/usr/lib\") (subpath \"/usr/share\") (subpath \"/dev\")\n"
+                + "  (literal \"/private/etc/localtime\") (subpath \"/private/var/db/timezone\")\n"
+                // (Java 8's compiler is next to the folder that is java.home there)
+                + "  (subpath " + quoted(home.endsWith("/jre") ? home.substring(0, home.length() - 4) : home) + ") " + classes + "(subpath " + quoted(dir) + "))\n"));
+        }
+        Collections.addAll(out, java, "-Djava.io.tmpdir=" + dir + "/tmp", "-Duser.home=" + dir + "/tmp", "-Djava.awt.headless=true", "-Dfile.encoding=UTF-8",
+            "-Xmx512m", "-XX:MaxMetaspaceSize=256m", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData",
+            "-XX:+DisplayVMOutputToStderr", "-cp", framework, RemoteDemo.class.getName(), dir);
+        return out;
+    }
+
+    private static String quoted(String path) { return '"' + path.replace("\\", "\\\\").replace("\"", "\\\"") + '"'; }
+
     /** Where the classes of lyn-java itself are: the demo gets those, not the app's libraries. */
     private static String framework() {
         try {
-            return Paths.get(RemoteDemo.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+            return Paths.get(RemoteDemo.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath().toString();
         } catch (Exception insideAnotherArchive) {
             return System.getProperty("java.class.path");
         }
     }
 
-    private static long size(Path file) {
-        try { return Files.size(file); } catch (IOException notThereYet) { return 0; }
-    }
-
     /** What the process said last, without the temporary folder's name. */
-    private static String problem(Path log, Path dir) throws IOException {
-        String said = Java8.readString(log).trim();
+    private static String problem(String said, Path dir) {
+        said = said.trim();
         int from = said.lastIndexOf(FAILED);
         said = from >= 0 ? said.substring(from + FAILED.length()) : said.substring(Math.max(0, said.length() - 2000));
         said = said.replace(dir + "/", "").replace(dir.toString(), "").trim();
-        return said.isEmpty() ? "it said nothing" : said.length() > 4000 ? said.substring(0, 4000) + "…" : said;
-    }
-
-    /**
-     * The processes that {@code p} started, and those they started: ProcessHandles on Java 9 and later (by reflection:
-     * lyn-java is compiled for Java 8), their ids on Java 8 for Linux and macOS.
-     */
-    static List<Object> descendants(Process p) {
-        try {
-            Object handle = Process.class.getMethod("toHandle").invoke(p);
-            Object all = Class.forName("java.lang.ProcessHandle").getMethod("descendants").invoke(handle);
-            return Arrays.asList(((java.util.stream.Stream<?>) all).toArray());
-        } catch (ReflectiveOperationException java8) {
-            return new ArrayList<Object>(idsBelow(p));
-        }
-    }
-
-    static List<String> idsBelow(Process p) {
-        List<String> found = new ArrayList<>();
-        try {
-            java.lang.reflect.Field pid = p.getClass().getDeclaredField("pid");
-            pid.setAccessible(true);
-            return idsBelow(String.valueOf(pid.get(p)));
-        } catch (ReflectiveOperationException | RuntimeException unknown) {
-            return found; // Windows
-        }
-    }
-
-    /** The ids of the processes below one, as {@code ps} lists them. */
-    static List<String> idsBelow(String pid) {
-        List<String> found = new ArrayList<>(Collections.singletonList(pid));
-        Map<String, List<String>> of = new HashMap<>();
-        try {
-            Process ps = new ProcessBuilder("ps", "-A", "-o", "ppid=", "-o", "pid=").start();
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(ps.getInputStream(), StandardCharsets.UTF_8))) {
-                for (String line; (line = r.readLine()) != null; ) {
-                    String[] pair = line.trim().split("\\s+");
-                    if (pair.length == 2) of.computeIfAbsent(pair[0], k -> new ArrayList<>()).add(pair[1]);
-                }
-            }
-        } catch (IOException noSuchProgram) { /* none are found */ }
-        for (int i = 0; i < found.size(); i++) found.addAll(of.getOrDefault(found.get(i), Collections.<String>emptyList()));
-        found.remove(0);
-        return found;
-    }
-
-    /** Ends a process {@link #descendants} found. */
-    static void kill(Object child) {
-        try {
-            if (child instanceof String) new ProcessBuilder("kill", "-9", (String) child).start().waitFor();
-            else Class.forName("java.lang.ProcessHandle").getMethod("destroyForcibly").invoke(child);
-        } catch (IOException | ReflectiveOperationException goneAlready) { /* that is what was wanted */
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        return said.isEmpty() ? "it said nothing" : Mask.cut(said, 4000);
     }
 
     private static void deleteTree(Path dir) {
@@ -193,26 +197,46 @@ public final class RemoteDemo {
 
     private static final String FAILED = "[lyn-demo] ";
 
+    private static final int TOO_LONG = 3;
+
     public static void main(String[] args) {
+        PrintStream page = System.out;
+        System.setOut(System.err); // what the demo prints isn't its page
+        endAfter(SECONDS); // the dev server that would have stopped it may be gone
+        String html = render(Paths.get(args[0]), () -> endAfter(RUN_SECONDS));
+        if (html != null) {
+            byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
+            page.write(bytes, 0, bytes.length);
+        }
+        page.flush();
+        // halt: nothing of the demo must keep it open
+        Runtime.getRuntime().halt(html == null ? 1 : 0);
+    }
+
+    private static void endAfter(int seconds) {
         Thread limit = new Thread(() -> {
-            try { Thread.sleep(SECONDS * 1000L); } catch (InterruptedException e) { return; }
-            Runtime.getRuntime().halt(3); // the dev server that would have stopped it is gone
+            try { Thread.sleep(seconds * 1000L); } catch (InterruptedException e) { return; }
+            Runtime.getRuntime().halt(TOO_LONG);
         }, "lyn-demo-limit");
         limit.setDaemon(true);
         limit.start();
-        // halt: threads and shutdown hooks of the demo must not keep it open
-        Runtime.getRuntime().halt(render(Paths.get(args[0])));
     }
 
-    /** Compiles the two files in {@code dir} as an app of their own and writes the demo's page there; the exit code. */
-    static int render(Path dir) {
+    /**
+     * Compiles the two files in {@code dir} as an app of their own and returns the demo's page; null when it has none, and
+     * why is on stderr. {@code starts} is called when its code may run, before any of it does.
+     */
+    static String render(Path dir, Runnable starts) {
         LynProject one = null;
         try {
             LynConfig cfg = new LynConfig(dir);
             cfg.navigation = "mpa";
             cfg.dev = false;
             cfg.title = Java8.readString(dir.resolve("title.txt"));
-            one = new LynProject(cfg).load();
+            one = new LynProject(cfg).inMemory(classes -> {
+                DemoRules.check(classes);
+                starts.run();
+            }).load();
             String name = "Demo";
             if (!one.components().containsKey(name)) {
                 List<String> names = UiKit.componentNames(Java8.readString(dir.resolve("ui/demo.lynj")), "demo.lynj");
@@ -221,12 +245,11 @@ public final class RemoteDemo {
             }
             PageRoute route = new PageRoute("/", Pattern.compile("/"), Collections.<String>emptyList(), name, Collections.<String>emptyList(), "", true);
             String html = one.renderPage(route, Collections.<String, String>emptyMap(), "/", Collections.<String, String>emptyMap(), null).html();
-            Java8.writeString(dir.resolve(PAGE), html.replaceFirst("<body(?=[ >])",
-                "<body style=\"margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif\""));
-            return 0;
+            return html.replaceFirst("<body(?=[ >])",
+                "<body style=\"margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif\"");
         } catch (Throwable e) {
             System.err.println(FAILED + (e.getMessage() != null ? e.getMessage() : e.toString()));
-            return 1;
+            return null;
         } finally {
             if (one != null) one.close();
         }
