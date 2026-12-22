@@ -123,6 +123,10 @@ public final class LynJavaTestSuite {
             assertions += LspHostCheckTest.runAll();
         });
 
+        test("LSP javac check edge cases: no JDK compiler, timeout, loose files, CRLF, non-ASCII, a large page, close and newer edits", () -> {
+            assertions += dev.lyn.lsp.LspHostCheckEdgeTest.runAll();
+        });
+
         if (!FAILED.isEmpty()) {
             System.out.println(FAILED.size() + " TEST GROUP(S) FAILED, " + passed + " passed (" + assertions + " assertions):");
             for (String f : FAILED) System.out.println("  [FAIL] " + f);

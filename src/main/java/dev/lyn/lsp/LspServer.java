@@ -74,6 +74,8 @@ public final class LspServer {
     static final long CHANGE_DEBOUNCE_MS = 300;
     /** A javac check that takes longer than this is given up: the page then shows Lyn's own findings only. */
     static final long HOST_CHECK_TIMEOUT_MS = 20000;
+    /** The timeout in use (tests shorten it). */
+    static volatile long hostCheckTimeoutMs = HOST_CHECK_TIMEOUT_MS;
 
     // While run() serves a stream, javac checks run off the request path and publish when they finish;
     // without it (handleMessage called directly) they run inline, so the result is there on return.
@@ -264,10 +266,10 @@ public final class LspServer {
             List<Map<String, Object>> found;
             Future<List<Map<String, Object>>> f = javacRunner().submit(() -> hostDiagnostics(compiled, text, root));
             try {
-                found = f.get(HOST_CHECK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                found = f.get(hostCheckTimeoutMs, TimeUnit.MILLISECONDS);
             } catch (TimeoutException te) {
                 f.cancel(true);
-                System.err.println("lyn-java lsp: javac took over " + HOST_CHECK_TIMEOUT_MS + " ms on " + uri + "; showing Lyn's own diagnostics only");
+                System.err.println("lyn-java lsp: javac took over " + hostCheckTimeoutMs + " ms on " + uri + "; showing Lyn's own diagnostics only");
                 found = Collections.emptyList();
             } catch (Exception ex) {
                 found = Collections.emptyList();
