@@ -87,7 +87,7 @@ public final class LynStudio {
         try {
             return api(sub.substring(5), req);
         } catch (HttpError e) {
-            return error(Mask.message(e), e.status);
+            return error(e.getMessage(), e.status);
         } catch (Exception e) {
             return error(Mask.message(e), 500);
         }
@@ -98,7 +98,7 @@ public final class LynStudio {
 
     private static final List<String> SAME_SITE = Arrays.asList("same-origin", "same-site", "none");
 
-    private static LynResponse error(String message, int status) { return LynResponse.json(Java8.linkedMap("error", message), status); }
+    private static LynResponse error(String message, int status) { return LynResponse.json(Java8.linkedMap("error", Mask.message(message)), status); }
 
     /**
      * Why a request isn't answered, or null. In order: a Host name that DNS rebinding could use (only localhost,
@@ -698,7 +698,7 @@ public final class LynStudio {
             "failed", failed, "progress", readable(q.recentProgress(25)));
     }
 
-    private static final String[] JOB_ERRORS = { "lastError", "error_message", "trace", "error" };
+    private static final String[] JOB_ERRORS = { "lastError", "error_message", "trace", "error", "message" };
 
     /** A job's payload may hold a password or a token, and so may its errors: hidden here, as in the profiler. */
     private static List<Map<String, Object>> readable(List<Map<String, Object>> jobs) {

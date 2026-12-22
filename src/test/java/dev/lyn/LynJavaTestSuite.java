@@ -139,6 +139,11 @@ public final class LynJavaTestSuite {
             assertions += EdgeCasesTest.runAll();
         });
 
+        test("Studio's Activity tab and named connections: live channels and test events, scheduled tasks with Run now in a process of their own, sent mail, what a second connection may do, one masking function", () -> {
+            assertions += StudioActivityTest.runAll();
+            assertions += dev.lyn.studio.ActivityTest.runAll();
+        });
+
         test("Only the developer at this computer: Studio, the console without a password, quick sign-in and HMR for visitors of tunnels and proxies, every header and spelling, real sockets", () -> {
             assertions += LocalVisitorTest.runAll();
         });

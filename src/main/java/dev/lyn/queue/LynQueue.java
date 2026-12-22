@@ -389,8 +389,8 @@ public final class LynQueue {
         private static String trace(Throwable cause) {
             java.io.StringWriter out = new java.io.StringWriter();
             cause.printStackTrace(new java.io.PrintWriter(out, true));
-            String text = out.toString();
-            return text.length() > TRACE_CHARS ? text.substring(0, TRACE_CHARS) + "..." : text;
+            // Hidden before it is cut: half an address no longer looks like one
+            return dev.lyn.studio.Mask.cut(dev.lyn.studio.Mask.secrets(out.toString()), TRACE_CHARS);
         }
 
         // ---- What Lyn Studio's Queue tab shows and does ----
