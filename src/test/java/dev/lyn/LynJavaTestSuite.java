@@ -144,6 +144,8 @@ public final class LynJavaTestSuite {
 
     private static void test(String name, TestCase fn) throws Exception {
         if (ONLY != null && !ONLY.isEmpty() && !name.toLowerCase(Locale.ROOT).contains(ONLY.toLowerCase(Locale.ROOT))) return;
+        // Each group starts without the settings an earlier group's app loaded from its .env file
+        LynEnv.clear();
         if (!KEEP_GOING) {
             fn.run();
         } else {

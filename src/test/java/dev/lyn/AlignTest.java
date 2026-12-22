@@ -890,7 +890,7 @@ public final class AlignTest {
         ok(cli("make:widget", "X", "--dir", d).startsWith("1:Unknown generator"), "Unknown kind");
 
         // Everything generated compiles and runs together
-        Java8.writeString(dir.resolve("src/AppSetup.java"), String.join("\n",
+        Java8.writeString(dir.resolve("app/AppSetup.java"), String.join("\n",
             "package dev.lyn.compiled;",
             "import dev.lyn.http.LynApp;",
             "public final class AppSetup {",
@@ -1058,7 +1058,7 @@ public final class AlignTest {
             "    public static void configure(dev.lyn.http.LynApp app) { dev.lyn.db.LynDb.connect(\"" + file.toString().replace("\\", "/") + "\"); }",
             "}"));
         ok(cli("make:migration", "create_notes", "--dir", d).startsWith("0:Created"), "make:migration");
-        Java8.writeString(dir.resolve("src/migrations/M20990101000000_add_done_to_notes.java"), String.join("\n",
+        Java8.writeString(dir.resolve("database/migrations/M20990101000000_add_done_to_notes.java"), String.join("\n",
             "package dev.lyn.compiled;",
             "import dev.lyn.db.LynDb;",
             "public final class M20990101000000_add_done_to_notes implements LynDb.Migration {",
@@ -1076,7 +1076,7 @@ public final class AlignTest {
         ok(LynDb.columns("notes").contains("done") && cli("migrate:status", d).split("applied  ", -1).length == 3, "and stays applied");
 
         // A migration that fails half way leaves nothing behind
-        Java8.writeString(dir.resolve("src/migrations/M20990102000000_broken.java"), String.join("\n",
+        Java8.writeString(dir.resolve("database/migrations/M20990102000000_broken.java"), String.join("\n",
             "package dev.lyn.compiled;",
             "import dev.lyn.db.LynDb;",
             "public final class M20990102000000_broken implements LynDb.Migration {",
@@ -1086,8 +1086,8 @@ public final class AlignTest {
         String broken = cli("migrate", d);
         ok(!broken.startsWith("0:") && broken.contains("nowhere"), "The failure is reported: " + broken);
         ok(!LynDb.hasTable("half"), "Its CREATE TABLE was rolled back");
-        Java8.writeString(dir.resolve("src/migrations/M20990102000000_broken.java"),
-            Java8.readString(dir.resolve("src/migrations/M20990102000000_broken.java")).replace(" db.execute(\"INSERT INTO nowhere VALUES (1)\");", ""));
+        Java8.writeString(dir.resolve("database/migrations/M20990102000000_broken.java"),
+            Java8.readString(dir.resolve("database/migrations/M20990102000000_broken.java")).replace(" db.execute(\"INSERT INTO nowhere VALUES (1)\");", ""));
         ok(cli("migrate", d).contains("Migrated M20990102000000_broken") && LynDb.hasTable("half"), "Runs once fixed");
         ok(cli("migrate:rollback", d, "--step=1").contains("Rolled back M20990102000000_broken") && !LynDb.hasTable("half"), "migrate:rollback");
 
