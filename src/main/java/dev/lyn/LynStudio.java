@@ -293,7 +293,8 @@ public final class LynStudio {
         List<Map<String, Object>> entries = profiler.entries();
         int errors = 0;
         for (Map<String, Object> e : entries) if (((Number) e.get("status")).intValue() >= 500 || e.get("error") != null) errors++;
-        boolean db = LynDb.hasConnection();
+        List<String> tables = tables();
+        boolean db = tables != null;
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("root", project.config().root.toString());
@@ -307,7 +308,7 @@ public final class LynStudio {
         out.put("serverFunctionsCount", project.serverRegistry().browserCalled().size());
         out.put("dbConnected", db);
         out.put("dbDriver", db ? driver() : null);
-        out.put("tablesCount", db ? LynDb.connection().tables().size() : 0);
+        out.put("tablesCount", db ? tables.size() : 0);
         out.put("recentRequests", entries.size());
         out.put("recentErrors", errors);
         out.put("lastCompile", profiler.lastCompile());
@@ -317,6 +318,15 @@ public final class LynStudio {
         out.put("features", PortInfo.STUDIO_FEATURES);
         out.put("text", PortInfo.studioText());
         return out;
+    }
+
+    /** The database's tables; null without a database, or when it doesn't answer (the Database tab says why). */
+    private static List<String> tables() {
+        try {
+            return LynDb.hasConnection() ? LynDb.connection().tables() : null;
+        } catch (RuntimeException unreachable) {
+            return null;
+        }
     }
 
     private static String driver() { return LynDb.connection().dialect().name().toLowerCase(Locale.ROOT); }
@@ -487,7 +497,11 @@ public final class LynStudio {
         LynDb.Conn db = LynDb.connection();
         List<Map<String, Object>> out = new ArrayList<>();
         for (String table : db.tables()) {
-            out.add(Java8.linkedMap("name", table, "rows", db.rowCount(table), "columns", db.columnDetails(table)));
+            try {
+                out.add(Java8.linkedMap("name", table, "rows", db.rowCount(table), "columns", db.columnDetails(table)));
+            } catch (RuntimeException e) { // no permission, a missing extension: the other tables are still shown
+                out.add(Java8.linkedMap("name", table, "rows", null, "columns", Collections.emptyList(), "error", String.valueOf(e.getMessage())));
+            }
         }
         return Java8.linkedMap("connected", true, "driver", driver(), "tables", out);
     }
@@ -636,7 +650,8 @@ public final class LynStudio {
     /** The Java package that .lynj code compiles into, whatever folder a file is in. */
     private static final String NAMESPACE = "dev.lyn.compiled";
 
-    private boolean installed(String name) { return Files.isRegularFile(componentsDir().resolve(name + ".lynj")); }
+    /** The name may come from somebody's registry.json: only one that a component can have is looked up. */
+    private boolean installed(String name) { return name.matches("[A-Za-z0-9_-]+") && Files.isRegularFile(componentsDir().resolve(name + ".lynj")); }
 
     private Map<String, Object> uiCatalog() {
         List<Map<String, Object>> catalog = new ArrayList<>();
@@ -645,8 +660,9 @@ public final class LynStudio {
             m.put("installed", installed(e.name));
             catalog.add(m);
         }
-        List<String> tables = new ArrayList<>(), files = new ArrayList<>();
-        if (LynDb.hasConnection()) for (String t : LynDb.connection().tables()) if (!t.startsWith("_lyn_")) tables.add(t);
+        List<String> tables = tables(), files = new ArrayList<>();
+        if (tables == null) tables = new ArrayList<>();
+        tables.removeIf(t -> t.startsWith("_lyn_"));
         for (Path p : project.files()) files.add(project.displayPath(p));
         return Java8.linkedMap("catalog", catalog, "componentsDir", project.displayPath(componentsDir()), "componentsNamespace", NAMESPACE,
             "tables", tables, "files", files);

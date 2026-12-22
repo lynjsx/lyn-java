@@ -115,6 +115,10 @@ public final class LynJavaTestSuite {
             assertions += StudioContractTest.runAll();
         });
 
+        test("Database tab and SQL Runner over JDBC: MySQL, PostgreSQL, SQLite's driver; reads leave the connection as it was, SQL that databases read two ways", () -> {
+            assertions += JdbcTest.runAll();
+        });
+
         test("Demos of online components: run in a process of their own, without the app's secrets, for a minute and once at a time", () -> {
             assertions += dev.lyn.studio.RemoteDemoTest.runAll();
         });

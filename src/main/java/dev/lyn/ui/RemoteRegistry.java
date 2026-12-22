@@ -149,8 +149,11 @@ public final class RemoteRegistry {
         }
         Answer tree = fetch("https://api.github.com/repos/" + repo + "/git/trees/" + commit + "?recursive=1");
         if (tree.status == 404 || tree.status == 409) return result(repo, branch, "github", new ArrayList<>(), commit);
-        if (tree.status != 200) throw new IllegalStateException("Could not read GitHub repository " + repo + " (HTTP " + tree.status + ")");
-        return result(repo, branch, "github-tree", fromTree(repo, commit, LynJson.parseObject(tree.text())), commit);
+        if (tree.status != 200) throw new IllegalStateException("Could not read GitHub repository " + repo + " (HTTP " + tree.status + limited(tree) + ")");
+        Map<String, Object> files;
+        try { files = LynJson.parseObject(tree.text()); }
+        catch (RuntimeException notJson) { throw new IllegalStateException("Could not read GitHub repository " + repo + " (its answer is not JSON)"); }
+        return result(repo, branch, "github-tree", fromTree(repo, commit, files), commit);
     }
 
     private static List<Map<String, Object>> fromRegistry(String repo, String commit, List<?> entries) {
@@ -240,10 +243,12 @@ public final class RemoteRegistry {
         if (a.status >= 500) {
             // GitHub's file server is down for a moment: its API has the same file
             Answer api = fetch("https://api.github.com/repos/" + repo + "/contents/" + encodePath(path) + "?ref=" + commit);
-            Object content = api.status == 200 ? LynJson.parseObject(api.text()).get("content") : null;
-            if (content instanceof String) a = new Answer(200, Base64.getMimeDecoder().decode((String) content));
+            try {
+                Object content = api.status == 200 ? LynJson.parseObject(api.text()).get("content") : null;
+                if (content instanceof String) a = new Answer(200, Base64.getMimeDecoder().decode((String) content));
+            } catch (RuntimeException junk) { /* the first answer stands */ }
         }
-        if (a.status != 200) throw new IllegalStateException("Could not fetch " + path + " from " + repo + " (HTTP " + a.status + ")");
+        if (a.status != 200) throw new IllegalStateException("Could not fetch " + path + " from " + repo + " (HTTP " + a.status + limited(a) + ")");
         String text = a.text(), hash = sha256(a.body);
         if (path.endsWith(BUNDLE)) {
             Map<String, Object> bundle = null;
@@ -253,6 +258,8 @@ public final class RemoteRegistry {
         }
         return new Preview(repo, branch, commit, url, path, path.endsWith(".md") ? "markdown" : "lyn", text, null, hash, text);
     }
+
+    private static String limited(Answer a) { return a.status == 403 || a.status == 429 ? ": GitHub limits requests, try again later" : ""; }
 
     /** The commit a branch points at (a commit is returned as it is), or null when the repository has no such branch. */
     static String resolveCommit(String repo, String branch) {
@@ -267,7 +274,7 @@ public final class RemoteRegistry {
         if (a.status == 200) try { sha = LynJson.parseObject(a.text()).get("sha"); } catch (RuntimeException notJson) { /* below */ }
         if (!(sha instanceof String) || !COMMIT.matcher((String) sha).matches()) {
             // Not falling back to the branch name: nothing would say then which code was installed
-            throw new IllegalStateException("Could not find the commit of " + repo + "@" + branch + " (HTTP " + a.status + (a.status == 403 || a.status == 429 ? ": GitHub limits requests, try again later" : "") + ")");
+            throw new IllegalStateException("Could not find the commit of " + repo + "@" + branch + " (HTTP " + a.status + limited(a) + ")");
         }
         String commit = ((String) sha).toLowerCase(Locale.ROOT);
         if (COMMITS.size() > 500) COMMITS.clear();
@@ -412,7 +419,11 @@ public final class RemoteRegistry {
 
     private static Answer fetch(String url) {
         Function<String, Answer> test = fetcher;
-        if (test != null) return test.apply(url);
+        return test != null ? test.apply(url) : download(url);
+    }
+
+    /** One GET, tried three times when the server is down for a moment or can't be reached. */
+    static Answer download(String url) {
         Answer last = new Answer(503, "");
         for (int attempt = 1; attempt <= 3; attempt++) {
             try {
