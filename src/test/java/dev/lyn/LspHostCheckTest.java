@@ -39,7 +39,7 @@ public final class LspHostCheckTest {
         return assertions;
     }
 
-    static final String PAGE = String.join("\n",
+    public static final String PAGE = String.join("\n",
         "package app.ui.pages;",                                        // 1
         "",                                                             // 2
         "public List<Map<String, Object>> listItems() {",               // 3

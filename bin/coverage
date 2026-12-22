@@ -1,0 +1,46 @@
+#!/usr/bin/env sh
+# Runs the full test suite (bin/test) with JaCoCo and reports the line coverage of src/main/java: the whole library, and
+# Studio, the Admin Console, the project format and the CLI. Fails below the minimums in test/coverage.mjs.
+#
+#   bin/coverage            tests, report, check
+#   bin/coverage --report   only the report and check, from the last run
+#
+# JaCoCo is a tool for this script only: it is downloaded once to build/tools/ from Maven Central, checked against the
+# SHA-256 below, and is no dependency of Lyn Java. The HTML report is build/coverage/html/index.html.
+set -eu
+
+ROOT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+VERSION="0.8.16"
+AGENT_SHA="37ae2f374ad77e85c59c6e5b46565226c3ac3cb460ac19de0bcb844ac2f43e33"
+CLI_SHA="1f2a806225623fbd9f53d1ee0e42a6975323de0adebe01c12fc464ed147d756a"
+TOOLS="$ROOT_DIR/build/tools"
+OUT="$ROOT_DIR/build/coverage"
+AGENT="$TOOLS/org.jacoco.agent-$VERSION-runtime.jar"
+CLI="$TOOLS/org.jacoco.cli-$VERSION-nodeps.jar"
+
+if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then JAVA_BIN="$JAVA_HOME/bin/java"; else JAVA_BIN="java"; fi
+
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+
+# fetch FILE SHA256 URL
+fetch() {
+  if [ ! -f "$1" ] || [ "$(sha "$1")" != "$2" ]; then
+    mkdir -p "$TOOLS"
+    curl -fsSL --retry 3 -o "$1" "$3"
+    [ "$(sha "$1")" = "$2" ] || { echo "bin/coverage: $3 has another SHA-256 than expected" >&2; rm -f "$1"; exit 1; }
+  fi
+}
+
+MAVEN="https://repo1.maven.org/maven2/org/jacoco"
+fetch "$AGENT" "$AGENT_SHA" "$MAVEN/org.jacoco.agent/$VERSION/org.jacoco.agent-$VERSION-runtime.jar"
+fetch "$CLI" "$CLI_SHA" "$MAVEN/org.jacoco.cli/$VERSION/org.jacoco.cli-$VERSION-nodeps.jar"
+
+if [ "${1:-}" != "--report" ]; then
+  rm -rf "$OUT"
+  mkdir -p "$OUT"
+  LYN_TEST_JAVA_OPTS="-javaagent:$AGENT=destfile=$OUT/jacoco.exec,includes=dev.lyn.*,excludes=dev.lyn.compiled.*" "$ROOT_DIR/bin/test"
+fi
+
+"$JAVA_BIN" -jar "$CLI" report "$OUT/jacoco.exec" --classfiles "$ROOT_DIR/build/test-run/classes" \
+  --sourcefiles "$ROOT_DIR/src/main/java" --xml "$OUT/jacoco.xml" --html "$OUT/html" --name "Lyn Java" >/dev/null
+node "$ROOT_DIR/test/coverage.mjs" "$OUT/jacoco.xml"
