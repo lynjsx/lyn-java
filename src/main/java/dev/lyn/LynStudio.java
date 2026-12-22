@@ -123,7 +123,7 @@ public final class LynStudio {
         if (guard != null) return Boolean.TRUE.equals(guard.test(req)) ? null : error("Forbidden", 403);
         if (!local) return null;
         return LynApp.isLoopback(req.remoteAddr) && !LynApp.isProxied(req) ? null
-            : error("Lyn Studio is restricted to localhost unless an explicit guard is configured", 403);
+            : error("Lyn Studio is restricted to localhost unless an explicit guard is configured" + LynApp.whyRemote(req), 403);
     }
 
     private List<String> allowedNames() {

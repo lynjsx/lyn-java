@@ -566,8 +566,7 @@ public final class LynApp {
         if (ip == null) return false;
         String a = ip.trim();
         if (a.startsWith("[") && a.endsWith("]")) a = a.substring(1, a.length() - 1);
-        return a.startsWith("127.") || a.equals("::1") || a.equals("0:0:0:0:0:0:0:1") || a.equals("localhost")
-            || a.startsWith("::ffff:127.");
+        return a.matches("(?:::ffff:)?127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}") || a.equals("::1") || a.equals("0:0:0:0:0:0:0:1") || a.equals("localhost");
     }
 
     /**
@@ -613,17 +612,35 @@ public final class LynApp {
         return LynResponse.json(Java8.linkedMap("ok", false, "error", msg), 403);
     }
 
-    private static final Set<String> PROXY_HEADERS = Java8.setOf("forwarded", "x-real-ip", "x-client-ip", "x-cluster-client-ip", "x-original-host",
-        "x-original-forwarded-for", "true-client-ip", "cf-connecting-ip", "cf-connecting-ipv6", "cf-ray", "fastly-client-ip");
+    private static final Pattern PROXY_HEADER = Pattern.compile(".*forwarded.*|.*(?:real-ip|client-ip|connecting-ip|connecting-ipv6|cf-ray|original-host)");
 
     /**
      * Whether a proxy or tunnel passed this request on: it says so in a header (Forwarded, X-Forwarded-*, X-Real-IP,
      * CF-Connecting-IP ...). One on this computer makes every visitor's address 127.0.0.1, so what is open to this
-     * computer only (Studio, HMR, the Admin Console without a password) is closed to such requests.
+     * computer only (Studio, HMR, the Admin Console without a password) is closed to such requests. A header only ever
+     * makes a visitor less local: "X-Forwarded-For: 127.0.0.1" is what a visitor may have written there.
+     *
+     * <p>What passes on nothing (raw TCP such as ssh -R, nginx with only proxy_pass) can't be told from a local browser.
      */
-    public static boolean isProxied(LynRequest req) {
-        for (String name : req.headers.keySet()) if (name.startsWith("x-forwarded-") || PROXY_HEADERS.contains(name)) return true;
-        return false;
+    public static boolean isProxied(LynRequest req) { return proxyHeader(req) != null; }
+
+    /**
+     * The name of the header by which {@link #isProxied} knows, or null. Every spelling counts (X_Forwarded_For,
+     * X.Real.IP): servers and gateways exist that read them as one.
+     */
+    public static String proxyHeader(LynRequest req) {
+        for (String name : req.headers.keySet()) {
+            String plain = name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "-");
+            if (PROXY_HEADER.matcher(plain).matches()) return plain;
+        }
+        return null;
+    }
+
+    /** For a refusal: how it is known that the visitor isn't at this computer. Empty when no header says so. */
+    public static String whyRemote(LynRequest req) {
+        String header = proxyHeader(req);
+        return header == null ? "" : ". This request came through a proxy or tunnel (it has the header " + (header.length() > 60 ? header.substring(0, 60) : header)
+            + "): open it at localhost, on the port lynj serve shows";
     }
 
     /**

@@ -36,6 +36,8 @@ Studio exposes routes, the environment and data, so it answers only a local deve
 - the connection must come from loopback (`127.0.0.1`, `::1`), the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (this blocks DNS-rebinding pages), and the request must not carry proxy headers (`Forwarded`, any `X-Forwarded-*`, `X-Real-IP` and those of tunnels such as `CF-Connecting-IP`), because a reverse proxy on the same machine makes every visitor look local. Add other dev host names to `"studio_hosts"` or to `LYN_STUDIO_HOSTS` in `.env` (separated by commas), or set `"studio_remote": true` for a dev container you reach over the network (that lifts all three checks);
 - requests that another site's page sent are refused, and everything that changes something takes only `POST` with the `X-Lyn-Studio: 1` header (in tests, use `LynAppTester.studioPost(...)`).
 
+**What passes on no address opens Studio to everyone it lets in**, because nothing tells its visitors from you: a raw TCP forward (`ssh -R`, `ngrok tcp`, a port forwarded in a router), or a proxy that sends no `X-Forwarded-For`, such as nginx with only `proxy_pass`. Never put these in front of a development server that others can reach. A tunnel that says who it connects for (ngrok's and cloudflared's HTTP tunnels do) shows the app, but not Studio. On your own computer, open the port `lynj serve` shows, not a proxy's. To use Studio on a remote machine, bring its port to yours (`ssh -L 8080:127.0.0.1:8080 you@machine`) and open `http://localhost:8080/_lyn/studio`.
+
 To open it to other computers, or in production, give it a guard. Studio runs SQL and writes code into the project, so ask for more than a signed-in user:
 
 ```java

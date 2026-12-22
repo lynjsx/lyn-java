@@ -1475,19 +1475,11 @@ public final class AdminPanel {
         }
 
         if (allowLoopbackDev) {
-            if (!LynApp.isLoopback(req.remoteAddr)) {
-                return LynResponse.json(Java8.linkedMap(
-                    "ok", false,
-                    "error", "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured"
-                ), 403);
-            }
-            if (LynApp.isProxied(req)) {
-                return LynResponse.json(Java8.linkedMap(
-                    "ok", false,
-                    "error", "Lyn Admin refuses proxied requests in unguarded dev-loopback mode"
-                ), 403);
-            }
-            return null;
+            if (LynApp.isLoopback(req.remoteAddr) && !LynApp.isProxied(req)) return null;
+            return LynResponse.json(Java8.linkedMap(
+                "ok", false,
+                "error", "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" + LynApp.whyRemote(req)
+            ), 403);
         }
 
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Forbidden"), 403);

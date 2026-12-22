@@ -135,6 +135,10 @@ public final class LynJavaTestSuite {
             assertions += EdgeCasesTest.runAll();
         });
 
+        test("Only the developer at this computer: Studio, the console without a password, quick sign-in and HMR for visitors of tunnels and proxies, every header and spelling, real sockets", () -> {
+            assertions += LocalVisitorTest.runAll();
+        });
+
         test("Project layout: what lynj new writes, each lyn.json key, the older names, broken and Windows files, generators, serve's port, ui:crud and ui:add owner/repo:path", () -> {
             assertions += ProjectLayoutTest.runAll();
         });
