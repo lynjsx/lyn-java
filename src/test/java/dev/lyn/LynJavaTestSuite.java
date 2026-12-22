@@ -119,6 +119,10 @@ public final class LynJavaTestSuite {
             assertions += AlignTest.runAll();
         });
 
+        test("LSP javac checks: undeclared names, syntax and type errors at their .lynj line, nothing for pages that build, off the request path", () -> {
+            assertions += LspHostCheckTest.runAll();
+        });
+
         if (!FAILED.isEmpty()) {
             System.out.println(FAILED.size() + " TEST GROUP(S) FAILED, " + passed + " passed (" + assertions + " assertions):");
             for (String f : FAILED) System.out.println("  [FAIL] " + f);
