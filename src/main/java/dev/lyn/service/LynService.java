@@ -22,6 +22,8 @@ public final class LynService {
 
     private static final Map<String, Target> REGISTRY = new ConcurrentHashMap<>();
 
+    private static final int TIMEOUT_MS = 10_000;
+
     private LynService() {}
 
     public static void registerService(String name, String baseUrl) {
@@ -46,6 +48,32 @@ public final class LynService {
     public static Map<String, String> services() {
         Map<String, String> out = new LinkedHashMap<>();
         for (Map.Entry<String, Target> e : REGISTRY.entrySet()) out.put(e.getKey(), e.getValue().baseUrl());
+        return out;
+    }
+
+    /** This node's own name in the mesh: LYN_SERVICE, or "app". */
+    public static String selfName() {
+        String s = dev.lyn.env.LynEnv.get("LYN_SERVICE");
+        return s == null || s.trim().isEmpty() ? "app" : s.trim();
+    }
+
+    /** The registered services as Studio lists them, by name; never their secrets. */
+    public static List<Map<String, Object>> describe() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map.Entry<String, Target> e : new TreeMap<>(REGISTRY).entrySet()) {
+            Target t = e.getValue();
+            String url = t.baseUrl() + t.rpcPath();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", e.getKey());
+            m.put("url", url);
+            m.put("urls", Collections.singletonList(url));
+            m.put("replicas", 1);
+            m.put("prefixes", Collections.emptyList()); // functions name their service with @Service
+            m.put("timeoutSeconds", TIMEOUT_MS / 1000);
+            m.put("retries", 0);
+            m.put("signed", t.secret() != null && !t.secret().isEmpty());
+            out.add(m);
+        }
         return out;
     }
 
@@ -201,7 +229,7 @@ public final class LynService {
         }
 
         try {
-            return Java8.httpRequest("POST", t.baseUrl() + t.rpcPath(), hdrs, body.getBytes(StandardCharsets.UTF_8), 10000, MAX_RESPONSE_BYTES);
+            return Java8.httpRequest("POST", t.baseUrl() + t.rpcPath(), hdrs, body.getBytes(StandardCharsets.UTF_8), TIMEOUT_MS, MAX_RESPONSE_BYTES);
         } catch (RuntimeException re) { throw re; }
         catch (Exception e) { throw new RuntimeException(e); }
     }

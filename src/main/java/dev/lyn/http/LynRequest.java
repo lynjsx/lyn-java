@@ -29,6 +29,11 @@ public final class LynRequest {
     public boolean forwarded;
     /** The Admin Console session AdminPanel resolved for this request (empty: none; null: not looked at yet). */
     public Map<String, Object> adminSession;
+    /** The user Studio's "sign in as" put into {@link #user}, and the one it replaced (null: nobody was signed in). */
+    public Map<String, Object> impersonated;
+    public Object impersonator;
+    /** What Studio's profiler shows about this request; null when it isn't recorded. */
+    public dev.lyn.studio.Profiler.Details trace;
 
     private static final Pattern BOUNDARY_RE = Pattern.compile("boundary=(?:\"([^\"]+)\"|([^\\s;]+))", Pattern.CASE_INSENSITIVE);
     private static final Pattern NAME_RE = Pattern.compile("\\bname=\"([^\"]+)\"");

@@ -163,7 +163,7 @@ public final class SqlGuard {
     }
 
     /** {@code db/query}'s answer for SQL {@link #problem} accepted: the first {@code keep} rows and the count of all. */
-    static Map<String, Object> select(LynDb.Conn db, String sql, int keep) {
+    public static Map<String, Object> select(LynDb.Conn db, String sql, int keep) {
         // The sqlite3 program would read the text after the last semicolon as another statement of its own
         String one = sql.trim();
         while (one.endsWith(";")) one = one.substring(0, one.length() - 1).trim();

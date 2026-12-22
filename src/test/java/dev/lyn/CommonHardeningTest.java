@@ -117,11 +117,11 @@ public final class CommonHardeningTest {
         LynApp app = LynApp.fromDir(dir);
         Map<String, String> local = Java8.mapOf("Host", "localhost:8084");
         eq(200, app.handle(get("/_lyn/studio/api/overview", "", local, "127.0.0.1")).status, "Studio serves a local same-site request");
-        eq(404, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Sec-Fetch-Site", "cross-site"), "127.0.0.1")).status,
+        eq(403, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Sec-Fetch-Site", "cross-site"), "127.0.0.1")).status,
             "Studio refuses a cross-site GET (Fetch Metadata)");
-        eq(404, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Origin", "https://evil.example"), "127.0.0.1")).status,
+        eq(403, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Origin", "https://evil.example"), "127.0.0.1")).status,
             "Studio refuses a foreign Origin");
-        eq(404, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Origin", "null"), "127.0.0.1")).status,
+        eq(403, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Origin", "null"), "127.0.0.1")).status,
             "Studio refuses an opaque Origin");
         eq(200, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Origin", "http://localhost:8084", "Sec-Fetch-Site", "same-origin"), "127.0.0.1")).status,
             "Studio's own page still works");

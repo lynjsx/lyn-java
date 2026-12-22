@@ -111,6 +111,10 @@ public final class LynJavaTestSuite {
             assertions += StudioEnvTest.runAll();
         });
 
+        test("Studio contract: the shared page files, every action's guard and answer, app.studio(guard), sign in as, SQL, migrations, queue, cache, profiler, UI kit, CRUD, online components", () -> {
+            assertions += StudioContractTest.runAll();
+        });
+
         test("Studio component graph: props, what renders what, pages and layouts, context() and LynContext readers and writers, files that don't parse, /_lyn/studio/api/graph", () -> {
             assertions += ComponentGraphTest.runAll();
         });
@@ -283,15 +287,15 @@ public final class LynJavaTestSuite {
         // Health, runtime assets, Studio HTML & all Studio API endpoints
         app.get("/_lyn/health").assertOk().assertJsonPath("framework", "lyn-java");
         app.get("/_lyn/assets/lyn.js").assertOk().assertHeader("Content-Type", "application/javascript");
-        app.get("/_lyn/studio").assertOk().assertSee("Lyn Studio").assertSee("Jobs &amp; Queue");
-        app.get("/_lyn/studio/api/overview").assertOk().assertJsonPath("framework", "lyn-java");
+        app.get("/_lyn/studio").assertOk().assertSee("Lyn Studio").assertSee("Queue");
+        app.get("/_lyn/studio/api/overview").assertOk().assertJsonPath("framework.id", "lyn-java");
         app.get("/_lyn/studio/api/routes").assertOk().assertSee("TaskBoard");
         app.get("/_lyn/studio/api/graph").assertOk().assertSee("\"id\":\"TaskBoard\"").assertSee("\"problems\":[]");
         app.get("/_lyn/studio/api/live").assertOk().assertSee("tasks");
         app.studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "tasks", "payload", Java8.linkedMap("ping", true)))
            .assertOk().assertJsonPath("ok", true);
-        app.get("/_lyn/studio/api/queue").assertOk().assertSee("queued");
-        app.get("/_lyn/studio/api/diagnostics").assertOk().assertJsonPath("ok", true);
+        app.get("/_lyn/studio/api/queue").assertOk().assertJsonPath("connected", true);
+        app.get("/_lyn/studio/api/diagnostics").assertOk().assertJsonPath("problems", Collections.emptyList());
         app.get("/_lyn/studio/api/profiler").assertOk().assertSee("entries");
         app.studioPost("/_lyn/studio/api/profiler/clear", Collections.emptyMap()).assertOk().assertJsonPath("ok", true);
     }
@@ -774,11 +778,11 @@ public final class LynJavaTestSuite {
         devCfg.studio = true;
         LynApp devApp = new LynApp(devCfg);
         new LynAppTester(devApp).get("/_lyn/studio/api/overview").assertOk();
-        new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertStatus(404);
+        new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertStatus(403);
         new LynAppTester(devApp).postJson("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(403);
-        // (common hardening H-01: a cross-site request never reaches Studio at all, so it is a 404, not a 403)
+        // (common hardening H-01: a cross-site request never reaches Studio's API at all)
         new LynAppTester(devApp).withHeader("Sec-Fetch-Site", "cross-site")
-            .studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(404);
+            .studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(403);
         new LynAppTester(devApp).studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertOk();
         devCfg.studioRemote = true;
         new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertOk();
@@ -975,8 +979,8 @@ public final class LynJavaTestSuite {
         Map<String, String> none = Collections.<String, String>emptyMap();
 
         // R2-01: Studio needs a local Host and no proxy headers (DNS rebinding, same-host reverse proxy)
-        eq(404, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "attacker.example:8084"), null, "127.0.0.1")).status, "Studio refuses a foreign Host");
-        eq(404, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "X-Forwarded-For", "203.0.113.9"), null, "127.0.0.1")).status, "Studio refuses proxied requests");
+        eq(403, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "attacker.example:8084"), null, "127.0.0.1")).status, "Studio refuses a foreign Host");
+        eq(403, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "X-Forwarded-For", "203.0.113.9"), null, "127.0.0.1")).status, "Studio refuses proxied requests");
         eq(200, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084"), null, "127.0.0.1")).status, "Studio serves localhost");
         eq(200, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "devbox.internal:8084"), null, "127.0.0.1")).status, "studio_hosts entries are allowed");
         ok(LynApp.isLocalHostHeader("127.0.0.1:8084", null) && LynApp.isLocalHostHeader("[::1]:8084", null)

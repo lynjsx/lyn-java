@@ -44,7 +44,7 @@ public final class RemoteRegistry {
     /** The most bytes read of one file or listing: a component is a few KB. */
     private static final long MAX_BYTES = 5L * 1024 * 1024;
     private static final long CACHE_MS = 5 * 60_000L, COMMIT_MS = 60_000L;
-    private static final Pattern REPO = Pattern.compile("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+");
+    private static final Pattern REPO = Pattern.compile("(?!\\.\\.?/)[A-Za-z0-9_.-]+/(?!\\.\\.?$)[A-Za-z0-9_.-]+");
     private static final Pattern BRANCH = Pattern.compile("[A-Za-z0-9_./-]+");
     private static final Pattern COMMIT = Pattern.compile("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}");
     private static final Pattern IMAGE = Pattern.compile(".*\\.(?:svg|png|jpe?g|webp)", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);

@@ -108,14 +108,14 @@ public final class Profiler {
         synchronized (entries) { entries.clear(); }
     }
 
-    void recordCompile(double durationMs, int compiledFiles, int totalFiles) {
+    public void recordCompile(double durationMs, int compiledFiles, int totalFiles) {
         lastCompile = Java8.linkedMap("durationMs", round(durationMs), "compiledFiles", compiledFiles, "totalFiles", totalFiles,
             "time", LocalTime.now().format(CLOCK), "timestamp", System.currentTimeMillis() / 1000.0);
     }
 
-    Map<String, Object> lastCompile() { return lastCompile; }
+    public Map<String, Object> lastCompile() { return lastCompile; }
 
-    static double round(double ms) { return Math.round(ms * 100.0) / 100.0; }
+    public static double round(double ms) { return Math.round(ms * 100.0) / 100.0; }
 
     private static Map<String, Object> queryParams(LynRequest req) {
         try {
@@ -288,7 +288,7 @@ public final class Profiler {
     }
 
     /** A copy that is safe to keep and to show: sensitive keys hidden, long and deep values cut. */
-    static Object sanitize(Object value, int depth) {
+    public static Object sanitize(Object value, int depth) {
         if (value == null || value instanceof Number || value instanceof Boolean) return value;
         if (value instanceof CharSequence || value instanceof Character) return cut(value.toString(), 1024);
         if (depth > 6) return "…";

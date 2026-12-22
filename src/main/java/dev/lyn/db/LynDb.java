@@ -719,7 +719,8 @@ public final class LynDb {
                     watch.setDaemon(true);
                     watch.start();
                     try (OutputStream os = p.getOutputStream()) {
-                        os.write((".timeout " + BUSY_TIMEOUT_MS + "\n" + sql + "\n").getBytes(StandardCharsets.UTF_8));
+                        // .explain off: EXPLAIN's rows as JSON too, not as the program's own table
+                        os.write((".timeout " + BUSY_TIMEOUT_MS + "\n.explain off\n" + sql + "\n").getBytes(StandardCharsets.UTF_8));
                     } catch (IOException ended) { /* it stopped at an error: stderr says which */ }
                     final InputStream errors = p.getErrorStream();
                     final String[] stderr = { "" };

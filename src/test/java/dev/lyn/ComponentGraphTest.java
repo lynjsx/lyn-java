@@ -186,7 +186,7 @@ public final class ComponentGraphTest {
             eq(1, pages, "the page");
             eq(2, ((List<Object>) graph.get("contexts")).size(), "both contexts");
             eq(Collections.emptyList(), graph.get("problems"), "no problems");
-            t.fromIp("192.168.1.20").get("/_lyn/studio/api/graph").assertStatus(404);
+            t.fromIp("192.168.1.20").get("/_lyn/studio/api/graph").assertStatus(403);
         } finally {
             app.project().close();
         }

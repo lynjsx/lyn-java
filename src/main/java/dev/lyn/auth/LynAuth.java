@@ -149,6 +149,7 @@ public final class LynAuth {
     }
 
     public static dev.lyn.http.LynResponse startSession(dev.lyn.http.LynResponse res, Map<String, Object> user, long ttlSeconds, boolean secure) {
+        dev.lyn.studio.Impersonation.end(dev.lyn.runtime.Page.request()); // Studio's "sign in as" ends with a real sign-in
         res.headers.put("Set-Cookie", sessionCookie(SESSION_COOKIE, encodeSession(stripPassword(user), ttlSeconds), ttlSeconds, secure));
         return res;
     }
@@ -160,6 +161,7 @@ public final class LynAuth {
             java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:^|;\\s*)" + SESSION_COOKIE + "=([^;]+)").matcher(cookie);
             if (m.find()) revokeToken(m.group(1));
         }
+        dev.lyn.studio.Impersonation.end(req);
         logout();
         res.headers.put("Set-Cookie", clearSessionCookie(SESSION_COOKIE, req != null && req.secure));
         return res;
@@ -257,6 +259,15 @@ public final class LynAuth {
 
     public static boolean check() { return user() != null; }
     public static boolean guest() { return user() == null; }
+
+    /** Whether Studio's "sign in as" put another user in this request's place. */
+    public static boolean isImpersonating() {
+        dev.lyn.http.LynRequest req = dev.lyn.runtime.Page.request();
+        return req != null && req.impersonated != null;
+    }
+
+    /** The id of the user who acts as another one ({@link #isImpersonating}); null when they weren't signed in. */
+    public static Object impersonatorId() { return dev.lyn.studio.Impersonation.impersonatorId(dev.lyn.runtime.Page.request()); }
 
     public static void defineGate(String ability, Predicate<Object> gate) {
         if (ability == null || ability.trim().isEmpty()) throw new IllegalArgumentException("Gate ability cannot be empty");
@@ -358,29 +369,32 @@ public final class LynAuth {
     private static volatile boolean warnedDefault, warnedShort;
 
     /**
-     * The HMAC key for sessions: setSecret(), else LYN_APP_SECRET (process env or a .env loaded by LynEnv).
+     * The HMAC key for sessions: setSecret(), else LYN_APP_SECRET, else APP_KEY (process environment or .env; lynj new
+     * writes a random APP_KEY).
      * In production (LYN_ENV/APP_ENV=production, or lynj serve --prod) a missing secret is an error. Elsewhere a
      * random per-process key is used: never a key anyone can read in the source, at the cost of sessions not
      * surviving a restart until a secret is configured.
      */
     public static String secret() {
         String s = SECRET;
+        String name = "LYN_APP_SECRET";
         if (s == null || s.isEmpty()) s = dev.lyn.env.LynEnv.get("LYN_APP_SECRET");
+        if ((s == null || s.isEmpty()) && hasAppKey()) s = dev.lyn.env.LynEnv.get(name = "APP_KEY");
         if (s != null && !s.isEmpty()) {
             if (s.getBytes(StandardCharsets.UTF_8).length < 32) {
                 // A short key can be brute-forced offline from any token: production refuses it outright
                 if (dev.lyn.LynConfig.isProductionEnv()) {
-                    throw new IllegalStateException("LYN_APP_SECRET must be at least 32 bytes in production: refusing to sign or verify sessions with it");
+                    throw new IllegalStateException(name + " must be at least 32 bytes in production: refusing to sign or verify sessions with it");
                 }
                 if (!warnedShort) {
                     warnedShort = true;
-                    System.err.println("[lyn] WARNING: LYN_APP_SECRET is shorter than 32 bytes; use a long random value (production refuses it).");
+                    System.err.println("[lyn] WARNING: " + name + " is shorter than 32 bytes; use a long random value (production refuses it).");
                 }
             }
             return s;
         }
         if (dev.lyn.LynConfig.isProductionEnv()) {
-            throw new IllegalStateException("LYN_APP_SECRET must be set in production: refusing to sign or verify sessions without it");
+            throw new IllegalStateException("LYN_APP_SECRET (or APP_KEY) must be set in production: refusing to sign or verify sessions without it");
         }
         String d = devSecret;
         if (d == null) {
@@ -395,9 +409,20 @@ public final class LynAuth {
         }
         if (!warnedDefault) {
             warnedDefault = true;
-            System.err.println("[lyn] WARNING: LYN_APP_SECRET is not set; using a random per-process key (sessions end on restart).");
+            System.err.println("[lyn] WARNING: LYN_APP_SECRET (or APP_KEY) is not set; using a random per-process key (sessions end on restart).");
         }
         return d;
+    }
+
+    /** Whether LYN_APP_SECRET or APP_KEY has a value. */
+    public static boolean hasSecret() {
+        String s = dev.lyn.env.LynEnv.get("LYN_APP_SECRET");
+        return (s != null && !s.isEmpty()) || hasAppKey();
+    }
+
+    private static boolean hasAppKey() {
+        String s = dev.lyn.env.LynEnv.get("APP_KEY");
+        return s != null && !s.isEmpty();
     }
 
     /** OWASP (2023) guidance for PBKDF2-HMAC-SHA256. */

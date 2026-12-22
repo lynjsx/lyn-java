@@ -589,7 +589,21 @@ public final class LynProject {
     /** The project's .lynj files, sorted: what Studio lists. */
     public List<Path> files() { return discoverFiles(); }
 
+    private volatile double lastBuildMs;
+
+    /** How long the last build took, in milliseconds. */
+    public double lastBuildMs() { return lastBuildMs; }
+
     public synchronized void rebuild() {
+        long t0 = System.nanoTime();
+        try {
+            build();
+        } finally {
+            lastBuildMs = (System.nanoTime() - t0) / 1_000_000.0;
+        }
+    }
+
+    private void build() {
         String codeHash = hmrCodeFingerprint();
         List<Path> paths = discoverFiles();
 
@@ -1265,11 +1279,27 @@ public final class LynProject {
         return ComponentGraph.build(this);
     }
 
-    public CheckResult checkAll() {
+    public CheckResult checkAll() { return problemsOf(this::rebuild); }
+
+    /**
+     * What {@link #checkAll} finds, for Studio: a running build that is up to date stays, because new classes would
+     * start what the app keeps in memory anew.
+     */
+    public CheckResult check() {
+        if (config.hmrEnabled()) return problemsOf(this::reloadIfChanged);
+        LynProject other = new LynProject(config);
+        try {
+            return other.checkAll();
+        } finally {
+            other.close();
+        }
+    }
+
+    private CheckResult problemsOf(Runnable build) {
         List<Path> paths = discoverFiles();
         List<Map<String, Object>> diags = new ArrayList<>();
         try {
-            rebuild();
+            build.run();
         } catch (CompileError ce) {
             List<CompileError> all = ce instanceof LynErrors.CompileErrors ? ((LynErrors.CompileErrors) ce).errors : Collections.singletonList(ce);
             for (CompileError e : all) {
