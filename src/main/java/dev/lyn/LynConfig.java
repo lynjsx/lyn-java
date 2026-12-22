@@ -249,6 +249,46 @@ public final class LynConfig {
         return all.isEmpty() ? null : "lyn.json: " + String.join(", ", all) + " (ignored: the default is used)";
     }
 
+    private static final List<String> KEYS = Arrays.asList("name", "title", "sources", "ui", "uiDir", "pages", "components", "public", "publicDir", "cache", "cacheDir",
+        "navigation", "bootstrap", "database", "migrations", "port", "dev", "studio", "rpc_path", "rpcPath", "live_path", "livePath", "host", "max_body_bytes", "maxBodyBytes",
+        "max_json_bytes", "maxJsonBytes", "studio_remote", "studioRemote", "csrf", "login_path", "loginPath", "queue_worker", "queueWorker", "service_only", "serviceOnly", "hsts",
+        "studio_hosts", "studioHosts", "trusted_proxies", "trustedProxies", "redirect_hosts", "redirectHosts");
+    private String misspelled;
+
+    /** Names keys of lyn.json that nothing reads and that are almost one that is read; null when there are none. */
+    public String misspelledNotice() { return misspelled; }
+
+    private static String misspelled(Set<String> keys) {
+        List<String> all = new ArrayList<>();
+        for (String key : keys) {
+            String best = null;
+            int least = Math.min(2, (key.length() + 2) / 3) + 1;
+            for (String known : KEYS) {
+                int d = edits(key.toLowerCase(Locale.ROOT), known.toLowerCase(Locale.ROOT), least);
+                if (d < least) { least = d; best = known; }
+            }
+            if (best != null && !KEYS.contains(key)) all.add("\"" + LogText.line(key) + "\" isn't a setting: did you mean \"" + best + "\"?");
+        }
+        return all.isEmpty() ? null : "lyn.json: " + String.join(" ", all);
+    }
+
+    /** How many letters to add, drop or change to make b of a; {@code no} when their lengths say it is at least that. */
+    private static int edits(String a, String b, int no) {
+        if (Math.abs(a.length() - b.length()) >= no) return no;
+        int[] row = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) row[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            int corner = row[0];
+            row[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int up = row[j];
+                row[j] = Math.min(corner + (a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1), Math.min(up, row[j - 1]) + 1);
+                corner = up;
+            }
+        }
+        return row[b.length()];
+    }
+
     /** Without its source folders there is no app, and without its bootstrap it would run without its access rules. */
     private void stopWithout(Path file, String... keys) {
         for (String k : keys) if (wrongTypes.containsKey(k)) throw new IllegalStateException(file + ": \"" + k + "\" must be " + wrongTypes.get(k));
@@ -288,6 +328,7 @@ public final class LynConfig {
             cfg.studio = false;
         }
         cfg.say(cfg.wrongTypesNotice());
+        cfg.say(cfg.misspelledNotice());
         cfg.say(cfg.oldNamesNotice());
         return cfg;
     }
@@ -304,6 +345,7 @@ public final class LynConfig {
     private Path path(String value) { return root.resolve(value).normalize(); }
 
     private void read(Map<String, Object> m) {
+        misspelled = misspelled(m.keySet());
         String s = key(m, String.class, "name");
         if (s == null && (s = key(m, String.class, "title")) != null) oldNames.add("\"title\" is now \"name\"");
         if (s != null && !s.trim().isEmpty()) name = title = s;

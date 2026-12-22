@@ -646,6 +646,10 @@ public final class StudioActivityTest {
                 }
                 String kept = fetch(server.baseUrl() + "/_lyn/studio/api/mail"), runs = fetch(server.baseUrl() + "/_lyn/studio/api/schedules");
                 ok(kept.contains("Before the restart"), "through a real server, round " + round + ": " + kept);
+                // The server's own threads compile too, a page with much in it as well
+                Java8.writeString(dir.resolve("ui/pages/deep.lynj"), "public LynNode Deep() { return (" + Java8.repeat("<div>", 150) + "x" + Java8.repeat("</div>", 150) + "); }");
+                ok(fetch(server.baseUrl() + "/_lyn/studio/api/diagnostics").contains("{\"file\":\"ui/pages/deep.lynj\",\"errors\":0,\"warnings\":0}"), "diagnostics");
+                ok(fetch(server.baseUrl() + "/_lyn/studio/api/graph").contains("\"Deep\""), "and the graph");
                 ok(runs.contains("\"status\":\"ran\"") && runs.contains("\"scope\":\"shared\""), "the last run too: " + runs);
             } finally {
                 server.stop();

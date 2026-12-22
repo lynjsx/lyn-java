@@ -584,6 +584,8 @@ public final class LynCli {
         if ("1".equals(System.getenv("LYN_SPLIT_CHILD"))) exitWithParent();
 
         DevServer server = new DevServer(app, host, port, true);
+        String other = otherServer(host, port);
+        if (other != null) err.println(other);
         try {
             server.start();
         } catch (IOException | RuntimeException e) {
@@ -739,6 +741,21 @@ public final class LynCli {
             for (Process p : children) p.destroy();
             children.clear();
         }
+    }
+
+    /**
+     * What to say when another program answers at this port of this computer already. One that listens on all addresses
+     * (0.0.0.0) isn't in the way of a server on 127.0.0.1 on macOS and Windows, nor is one on ::1, but "localhost" may lead to it.
+     */
+    public static String otherServer(String host, int port) {
+        if (port <= 0 || !LynApp.isLoopback(host)) return null;
+        for (String address : new String[] { "127.0.0.1", "::1" }) {
+            try (java.net.Socket s = new java.net.Socket()) {
+                s.connect(new java.net.InetSocketAddress(address, port), 300);
+                return "WARNING: another program answers at port " + port + " already, and http://localhost:" + port + " may lead to it. Use another --port.";
+            } catch (IOException nobodyThere) { /* as it should be */ }
+        }
+        return null;
     }
 
     /** A --split child ends with the process that started it, even when that one was killed: its stdin closes. */

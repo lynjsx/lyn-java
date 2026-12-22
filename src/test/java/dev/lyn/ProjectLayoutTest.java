@@ -45,6 +45,7 @@ public final class ProjectLayoutTest {
             databaseKey();
             oldNames();
             brokenLynJson();
+            hints();
             envFile();
             generators();
             serve();
@@ -416,6 +417,32 @@ public final class ProjectLayoutTest {
         t.get("/").assertOk();
         t.app().project().close();
         eq(null, LynConfig.load(project("src/notes.txt", "x")).oldNamesNotice(), "a src/ without Java");
+        reset();
+    }
+
+    private static void hints() throws Exception {
+        String[][] cases = {
+            { "{\"trusted_proxis\":[\"10.0.0.1\"]}", "lyn.json: \"trusted_proxis\" isn't a setting: did you mean \"trusted_proxies\"?" },
+            { "{\"Studio\":false,\"prot\":80}", "lyn.json: \"Studio\" isn't a setting: did you mean \"studio\"? \"prot\" isn't a setting: did you mean \"port\"?" },
+            { "{\"source\":\"ui\"}", "lyn.json: \"source\" isn't a setting: did you mean \"sources\"?" },
+            { "{\"$schema\":\"x\",\"version\":\"1\",\"description\":\"\",\"ab\":1,\"\":1,\"scripts\":{}}", null },
+            { "{\"trusted_proxies\":[],\"trustedProxies\":[],\"port\":80,\"title\":\"x\"}", null },
+            { "{\"stud\\u0000io\":1}", "lyn.json: \"stud\\u0000io\" isn't a setting: did you mean \"studio\"?" },
+        };
+        for (String[] c : cases) eq(c[1], LynConfig.load(project("lyn.json", c[0])).misspelledNotice(), "what is said about " + c[0]);
+        Path crlf = project(".env", "\ufeffA_ONE=1\r\nA_TWO=\"two\"\r\n# note\r\nA_THREE=3 # three\r\n", "lyn.json", "{\r\n\"name\": \"Shop\"\r\n}\r\n");
+        eq("Shop", LynConfig.load(crlf).name, "Windows line endings in lyn.json");
+        eq("1 two 3", dev.lyn.env.LynEnv.get("A_ONE") + " " + dev.lyn.env.LynEnv.get("A_TWO") + " " + dev.lyn.env.LynEnv.get("A_THREE"), "and in .env");
+
+        try (java.net.ServerSocket all = new java.net.ServerSocket(0)) {
+            int port = all.getLocalPort();
+            eq("WARNING: another program answers at port " + port + " already, and http://localhost:" + port + " may lead to it. Use another --port.",
+                LynCli.otherServer("127.0.0.1", port), "a server on all addresses is noticed");
+            eq(null, LynCli.otherServer("0.0.0.0", port), "a server for other computers would fail to start by itself");
+            all.close();
+            eq(null, LynCli.otherServer("127.0.0.1", port), "nobody there");
+        }
+        eq(null, LynCli.otherServer("127.0.0.1", 0), "any free port");
         reset();
     }
 
