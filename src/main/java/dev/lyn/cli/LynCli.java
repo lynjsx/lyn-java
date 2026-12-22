@@ -1049,6 +1049,10 @@ public final class LynCli {
         for (CrudScaffold.Field f : made.fields) fields.add(f.name);
         out.println("Created " + made.path);
         out.println("  " + made.route + ": " + made.mode + " over the table \"" + made.table + "\" (" + String.join(", ", fields) + ")");
+        if (made.migration != null) {
+            out.println("Created " + made.migration);
+            out.println("  The table isn't there yet: make it with lynj migrate" + (pos.size() > 1 ? " " + pos.get(1) : ""));
+        }
         return 0;
     }
 

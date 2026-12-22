@@ -560,6 +560,9 @@ public final class ProjectLayoutTest {
         failed(cli("ui:crud"), "Usage: lynj ui:crud", "ui:crud without a model");
         Ran r = done(cli("ui:crud", "Book", dir, "--fields=title:string,price:float,mail:email,copies:int:nullable"), "ui:crud");
         ok(r.out.contains("ui/pages/books.lynj".replace('/', File.separatorChar)) && r.out.contains("/books: Paginated DataTable over the table \"books\" (title, price, mail, copies)"), "says what it wrote: " + r);
+        ok(r.out.contains("_create_books.java") && r.out.contains("make it with lynj migrate " + dir), "and the migration of the table: " + r);
+        ok(done(cli("migrate", dir), "lynj migrate").out.contains("_create_books"), "which lynj migrate runs");
+        eq(Arrays.asList("id", "title", "price", "mail", "copies", "created_at", "updated_at"), LynDb.connection().columns("books"), "makes the table");
         failed(cli("ui:crud", "Book", dir), "already exists", "ui:crud twice");
         done(cli("ui:crud", "Book", dir, "--virtual", "--auth", "--force"), "ui:crud --force");
         ok(Java8.readString(dir.resolve("ui/pages/books.lynj")).contains("@Auth"), "--auth");

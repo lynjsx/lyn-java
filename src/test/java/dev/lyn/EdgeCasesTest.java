@@ -369,6 +369,10 @@ public final class EdgeCasesTest {
         eq(dev.lyn.ui.UiKit.catalog().get("DataTable").source(), Java8.readString(dir.resolve("ui/components/DataTable.lynj")), "the file is whole");
         r = twice(app, "ui/crud", "{\"model\":\"Book\"}");
         ok(r.get(0).status == 200 && r.get(1).body().contains("already exists"), "ui/crud too: " + r.get(1).body());
+        eq(3, dir.resolve("database/migrations").toFile().list().length, "and the table that is there needs no migration");
+        r = twice(app, "ui/crud", "{\"model\":\"Shelf\"}");
+        ok(r.get(0).status == 200 && r.get(1).body().contains("already exists"), "ui/crud of a table that isn't there: " + r.get(1).body());
+        eq(4, dir.resolve("database/migrations").toFile().list().length, "one migration for it");
 
         LynQueue.define("fails", 1, (payload, job) -> { throw new IllegalStateException("no luck"); });
         String id = LynQueue.dispatch("fails", Java8.linkedMap("n", 1));
@@ -706,22 +710,26 @@ public final class EdgeCasesTest {
     private static void tooMuchSql() throws Exception {
         LynApp app = LynApp.fromDir(project("lyn.json", LYN_JSON, "ui/pages/index.lynj", HOME));
         ok(error(studio(app, "db/query", Java8.linkedMap("sql", "SELECT hex(zeroblob(40000000)) AS a")), 500, "80 MB in one value").contains("larger than 64 MB: add a LIMIT"), "a result too large to show says what to do");
-        Thread.currentThread().interrupt();
-        try {
-            LynDb.connection().readOnlySelect("SELECT 1 AS a", 1);
-            ok(false, "ran");
-        } catch (RuntimeException e) {
-            ok(Thread.interrupted(), "a request that is stopped stays stopped: " + e.getMessage());
-        } finally {
-            Thread.interrupted();
+        for (boolean write : new boolean[] { false, true }) {
+            Thread.currentThread().interrupt();
+            try {
+                if (write) LynDb.connection().statement("CREATE TABLE stopped (id INTEGER)");
+                else LynDb.connection().readOnlySelect("SELECT 1 AS a", 1);
+                ok(false, "ran");
+            } catch (RuntimeException e) {
+                ok(Thread.interrupted(), "a request that is stopped stays stopped: " + e.getMessage());
+            } finally {
+                Thread.interrupted();
+            }
         }
+        ok(!LynDb.connection().hasTable("stopped"), "and changes nothing");
         eq(1, ((Number) json(studio(app, "db/query", Java8.linkedMap("sql", "SELECT 1 AS a")), 200, "the next one").get("count")).intValue(), "works");
         app.project().close();
     }
 
     /** ui/crud: the page follows lyn.json and the table that is there, and the app still builds. */
     private static void generatedPages() throws Exception {
-        Path dir = project("lyn.json", "{\"name\":\"Shop\",\"pages\":\"web/screens\",\"components\":\"web/parts\",\"database\":\"data/shop.sqlite\"}", "web/screens/index.lynj", HOME);
+        Path dir = project("lyn.json", "{\"name\":\"Shop\",\"pages\":\"web/screens\",\"components\":\"web/parts\",\"migrations\":\"data/changes\",\"database\":\"data/shop.sqlite\"}", "web/screens/index.lynj", HOME);
         LynApp app = LynApp.fromDir(dir);
         LynDb.Conn db = LynDb.connection();
         ok(Files.exists(dir.resolve("data")), "lyn.json's database");
@@ -731,6 +739,7 @@ public final class EdgeCasesTest {
             if (m[1].isEmpty()) continue;
             Map<String, Object> r = json(studio(app, "ui/crud", Java8.linkedMap("model", m[0])), 200, "ui/crud " + m[0]);
             eq(m[1], r.get("table"), "the table that is there");
+            ok(!r.containsKey("migration") && !Files.exists(dir.resolve("data/changes")), "no second migration for it");
             eq(m[2], r.get("route"), "its page");
             ok(String.valueOf(r.get("path")).startsWith("web/screens/") && Files.exists(dir.resolve(String.valueOf(r.get("path")))), "in lyn.json's pages folder: " + r.get("path"));
             LynResponse page = send(app, "GET", m[2], null);
@@ -738,6 +747,32 @@ public final class EdgeCasesTest {
         }
         ok(error(studio(app, "ui/crud", "{\"model\":\"Ticket\"}"), 500, "text ids").contains("are not numbers (TEXT)"), "a table with text ids: says why not");
         ok(error(studio(app, "ui/crud", "{\"model\":\"logs\"}"), 500, "no id").contains("has no column id"), "a table without an id: says why not");
+        // A table that isn't there: its migration, in lyn.json's migrations folder; migrations/run and the page works
+        Map<String, Object> made = json(studio(app, "ui/crud", Java8.linkedMap("model", "Story", "fields", "title:string,body:text:nullable,words:int,Words:int,price:float,live:bool:nullable,mail:email:nullable,created_at:string,ID:int")), 200, "ui/crud of a new table");
+        String migration = String.valueOf(made.get("migration"));
+        ok(migration.matches("data/changes/M\\d{14}_create_stories\\.java"), "its migration: " + migration);
+        eq("/stories", made.get("route"), "its page");
+        eq(Collections.emptyList(), json(studio(app, "diagnostics", null), 200, "diagnostics").get("problems"), "both compile");
+        Map<String, Object> again = json(studio(app, "ui/crud", Java8.linkedMap("model", "Story", "fields", "title:string", "force", true)), 200, "once more, before it ran");
+        ok(!again.containsKey("migration"), "one migration makes it: " + again);
+        json(studio(app, "ui/crud", Java8.linkedMap("model", "Story", "fields", "title:string,body:text:nullable,words:int,price:float,live:bool:nullable,mail:email:nullable", "force", true)), 200, "and back");
+        String name = migration.substring("data/changes/".length(), migration.length() - ".java".length());
+        eq(Collections.singletonList(name), json(studio(app, "migrations/run", "{}"), 200, "migrations/run").get("applied"), "Studio runs it");
+        List<String> columns = new ArrayList<>();
+        for (Map<String, Object> c : db.columnDetails("stories")) columns.add(c.get("name") + " " + c.get("type") + (Boolean.TRUE.equals(c.get("nullable")) ? "?" : ""));
+        ok(columns.toString().contains("title VARCHAR(255), body TEXT?, words INTEGER, price REAL, live INTEGER?, mail VARCHAR(255)?, created_at VARCHAR(40)?, updated_at VARCHAR(40)?]"), "a column per field, one of each name: " + columns);
+        LynAppTester shop = new LynAppTester(app);
+        shop.rpc("saveStory", Java8.linkedMap("title", "Dune", "words", 9, "price", 1.5)).assertOk().assertJsonPath("result.id", 1);
+        shop.get("/stories").assertOk().assertSee("Dune");
+        eq(Collections.singletonList(name), json(studio(app, "migrations/rollback", "{}"), 200, "migrations/rollback").get("rolledBack"), "and takes it back");
+        ok(!json(studio(app, "ui/crud", Java8.linkedMap("model", "Story", "force", true)), 200, "after the rollback").containsKey("migration"), "the migration is still the one");
+        json(studio(app, "migrations/run", "{}"), 200, "migrations/run again");
+        // A migration that can't be written: no page of a table nobody can make
+        Files.write(dir.resolve("data/changes.txt"), new byte[0]);
+        app.config().migrationsDir = dir.resolve("data/changes.txt");
+        ok(error(studio(app, "ui/crud", "{\"model\":\"Poem\"}"), 500, "no folder for the migration").contains("Can't write data/changes.txt/"), "says what can't be written");
+        ok(!Files.exists(dir.resolve("web/screens/poems.lynj")), "and leaves no page");
+        app.config().migrationsDir = dir.resolve("data/changes");
         eq("web/parts/Pagination.lynj", json(studio(app, "ui/add", "{\"name\":\"Pagination\"}"), 200, "ui/add").get("path"), "lyn.json's components folder");
         eq(Collections.emptyList(), json(studio(app, "diagnostics", null), 200, "diagnostics").get("problems"), "the app still builds");
         eq(200, send(app, "GET", "/", null).status, "and runs");

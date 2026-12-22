@@ -7,7 +7,11 @@ import dev.lyn.util.Java8;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.regex.Pattern;
 
 /**
  * Writes a page that lists, searches, sorts, creates, edits and deletes the rows of a table: {@code lynj ui:crud} and
@@ -17,6 +21,7 @@ public final class CrudScaffold {
     private static final Set<String> TYPES = new HashSet<>(Arrays.asList("string", "text", "int", "integer", "float", "number",
         "bool", "boolean", "email"));
     private static final Set<String> KEPT_BY_THE_TABLE = new HashSet<>(Arrays.asList("id", "created_at", "updated_at", "deleted_at"));
+    private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
     private static final int PER_PAGE = 15, VIRTUAL_ROWS = 500, ROW_HEIGHT = 42, WINDOW = 22;
 
     private CrudScaffold() {}
@@ -38,8 +43,11 @@ public final class CrudScaffold {
         public final Path path;
         public final String component, table, route, mode;
         public final List<Field> fields;
-        Result(Path path, String component, String table, String route, String mode, List<Field> fields) {
+        /** The migration that makes the table; null when the table is there, or a migration for it is. */
+        public final Path migration;
+        Result(Path path, Path migration, String component, String table, String route, String mode, List<Field> fields) {
             this.path = path;
+            this.migration = migration;
             this.component = component;
             this.table = table;
             this.route = route;
@@ -58,7 +66,7 @@ public final class CrudScaffold {
         for (String part : (spec == null ? "" : spec).split(",")) {
             String[] bits = part.trim().split(":");
             String name = bits[0].trim().replaceAll("[^A-Za-z0-9_]", "");
-            if (name.isEmpty() || Character.isDigit(name.charAt(0)) || name.equals("id") || !seen.add(name)) continue;
+            if (name.isEmpty() || Character.isDigit(name.charAt(0)) || name.equalsIgnoreCase("id") || !seen.add(name.toLowerCase(Locale.ROOT))) continue;
             String type = bits.length > 1 ? bits[1].trim().toLowerCase(Locale.ROOT) : "string";
             boolean required = bits.length < 3 || !bits[2].trim().equalsIgnoreCase("nullable");
             out.add(new Field(name, type, required));
@@ -69,6 +77,7 @@ public final class CrudScaffold {
     /**
      * Writes {@code ui/pages/<plural>.lynj} for the model {@code name}: "Book" makes the page /books over the table
      * "books". A table that the database has already is used under its own name: "news_item", or "NewsItem" for it.
+     * For a table that isn't there a migration is written too, to run with {@code lynj migrate}.
      *
      * @param fields     null or empty: the table's own columns when it exists, else name and status
      * @param virtual    one scrolling list of up to 500 rows instead of a paginated table
@@ -94,17 +103,73 @@ public final class CrudScaffold {
         String page = table.toLowerCase(Locale.ROOT);
         Path file = dir.resolve(page + ".lynj");
         String component = plural + "Page";
+        Path writing = file, migration = null;
+        boolean isNew = false;
         try {
             Files.createDirectories(dir);
             String source = render(singular, plural, table, component, used, virtual, auth, cfg.pagesDir() == null ? page : null);
             if (overwrite) Java8.writeString(file, source);
-            else Files.write(file, source.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE); // also of two at once only one
-        } catch (FileAlreadyExistsException e) {
-            throw new IllegalArgumentException("CRUD page already exists: " + rel(cfg, file) + " (use force to overwrite it)");
+            else {
+                create(file, source); // also of two at once only one
+                isNew = true;
+            }
+            if (existing == null && !hasMigration(cfg.migrationsDir, table)) {
+                String cls = "M" + STAMP.format(ZonedDateTime.now(ZoneOffset.UTC)) + "_create_" + page;
+                writing = migration = cfg.migrationsDir.resolve(cls + ".java");
+                Files.createDirectories(cfg.migrationsDir);
+                create(migration, migration(cls, table, used));
+            }
         } catch (IOException e) {
-            throw new IllegalStateException("Can't write " + rel(cfg, file) + ": " + e.getMessage(), e);
+            if (writing != file && isNew) file.toFile().delete(); // all or nothing: the next try finds no page in its way
+            if (e instanceof FileAlreadyExistsException && writing == file) {
+                throw new IllegalArgumentException("CRUD page already exists: " + rel(cfg, file) + " (use force to overwrite it)");
+            }
+            throw new IllegalStateException("Can't write " + rel(cfg, writing) + ": " + e.getMessage(), e);
         }
-        return new Result(file, component, table, "/" + page, virtual ? "VirtualList" : "Paginated DataTable", used);
+        return new Result(file, migration, component, table, "/" + page, virtual ? "VirtualList" : "Paginated DataTable", used);
+    }
+
+    private static void create(Path file, String source) throws IOException {
+        Files.write(file, source.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+    }
+
+    /** Whether a migration of the app makes the table already: it hasn't run yet, or the table was dropped since. */
+    private static boolean hasMigration(Path dir, String table) throws IOException {
+        if (!Files.isDirectory(dir)) return false;
+        Pattern creates = Pattern.compile("(?i)Schema\\s*\\.\\s*create\\(\\s*(?:\\w+\\s*,\\s*)?\"" + table + "\"|CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?\\W{0,2}" + table + "\\b");
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(dir, "*.java")) {
+            for (Path f : files) if (creates.matcher(new String(Files.readAllBytes(f), StandardCharsets.UTF_8)).find()) return true;
+        }
+        return false;
+    }
+
+    private static String migration(String cls, String table, List<Field> fields) {
+        StringBuilder columns = new StringBuilder();
+        for (Field f : fields) {
+            if (f.name.equalsIgnoreCase("created_at") || f.name.equalsIgnoreCase("updated_at")) continue; // timestamps() makes them
+            String kind = f.type.startsWith("bool") ? "bool" : f.type.startsWith("int") ? "integer" : f.type.equals("float") || f.type.equals("number") ? "number"
+                : f.type.equals("text") ? "text" : "string";
+            columns.append("            t.").append(kind).append("(\"").append(f.name).append("\")").append(f.required ? "" : ".nullable()").append(";\n");
+        }
+        return String.join("\n",
+            "package dev.lyn.compiled;",
+            "",
+            "import dev.lyn.db.LynDb;",
+            "",
+            "public final class " + cls + " implements LynDb.Migration {",
+            "    @Override",
+            "    public void up(LynDb.Conn db) {",
+            "        LynDb.Schema.create(db, \"" + table + "\", t -> {",
+            "            t.id();",
+            columns + "            t.timestamps();",
+            "        });",
+            "    }",
+            "",
+            "    @Override",
+            "    public void down(LynDb.Conn db) {",
+            "        LynDb.Schema.drop(db, \"" + table + "\");",
+            "    }",
+            "}", "");
     }
 
     private static String rel(LynConfig cfg, Path file) {

@@ -711,6 +711,8 @@ public final class LynDb {
             }
             ensureWal();
             return waitForOtherTransaction(() -> {
+                // A thread that was told to stop doesn't start a statement: the waits below notice only while sqlite3 still runs
+                if (Thread.currentThread().isInterrupted()) throw new RuntimeException("SQLite execution was interrupted");
                 Process p = null;
                 try {
                     p = new ProcessBuilder(cliCommand(true, true)).redirectErrorStream(false).start();

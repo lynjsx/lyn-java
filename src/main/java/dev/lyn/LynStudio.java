@@ -748,8 +748,10 @@ public final class LynStudio {
         String fields = text(body, "fields");
         CrudScaffold.Result r = CrudScaffold.generate(project.config(), model, fields.isEmpty() ? null : CrudScaffold.parseFields(fields),
             flag(body, "virtual"), flag(body, "auth"), flag(body, "force"));
-        return written(Java8.linkedMap("ok", true, "path", project.displayPath(r.path), "component", r.component, "table", r.table,
-            "route", r.route, "mode", r.mode));
+        Map<String, Object> made = Java8.linkedMap("ok", true, "path", project.displayPath(r.path), "component", r.component, "table", r.table,
+            "route", r.route, "mode", r.mode);
+        if (r.migration != null) made.put("migration", project.displayPath(r.migration)); // the table isn't there yet: migrations/run makes it
+        return written(made);
     }
 
     /** A project file as a bundle. Only the project's own .lynj files: the path comes from the page. */

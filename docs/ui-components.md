@@ -766,6 +766,9 @@ lynj ui:crud Book --virtual      # one scrolling list of up to 500 rows instead 
 lynj ui:crud Book --auth         # the page and its functions need a signed-in user (@Auth)
 ```
 
+- **The table is there already:** without `--fields` the form gets an input per column. The table needs a number column called `id`.
+- **It isn't:** a migration for it is written too, to `database/migrations/` (lyn.json's `migrations`). Read it, then run `lynj migrate`; until then `/books` shows an error, because there is no table to read. In Studio, run it under **Database**.
+
 Without `--auth` anyone who can open the app can change the rows.
 
 From Java, the same operations are `dev.lyn.ui.UiKit.add(...)`, `export(...)` and `install(...)`.

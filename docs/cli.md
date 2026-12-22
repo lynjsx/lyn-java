@@ -22,7 +22,7 @@ Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or 
 | `lynj ui:list` | List the pre-built UI components ([UI Components](ui-components.md)) |
 | `lynj ui:add <Component>` | Copy a component into `ui/components/` (`--all` for every one, `--force` to overwrite) |
 | `lynj ui:add <owner/repo>:<path>` | Install a component from a GitHub repository, pinned to its commit in `lyn-ui.lock.json` (`--branch`, `--force`) |
-| `lynj ui:crud <Model>` | Write a page that lists, edits and deletes a table's rows (`--fields=title:string,price:float`, `--virtual`, `--auth`, `--force`) |
+| `lynj ui:crud <Model>` | Write a page that lists, edits and deletes a table's rows, and the migration of a table that isn't there yet (`--fields=title:string,price:float`, `--virtual`, `--auth`, `--force`) |
 | `lynj ui:export <file.lynj>` | Package a component as a shareable `.lyn-ui.json` bundle (`--out`, `--version`, `--author`, `--tags`) |
 | `lynj ui:install <bundle>` | Install a `.lyn-ui.json` bundle into `ui/components/` |
 | `lynj lsp` | Launch built-in stdio LSP 3.17 language server |
