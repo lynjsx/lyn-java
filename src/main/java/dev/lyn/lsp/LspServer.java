@@ -5,13 +5,17 @@ import dev.lyn.LynErrors.CompileError;
 import dev.lyn.compiler.Analyzer;
 import dev.lyn.compiler.Analyzer.*;
 import dev.lyn.compiler.FileCompiler;
+import dev.lyn.compiler.FileCompiler.CompiledFile;
 import dev.lyn.json.LynJson;
 import dev.lyn.util.Java8;
 
 import java.io.*;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.*;
+import java.util.concurrent.*;
 
 /**
  * Built-in zero-dependency LSP 3.17 Language Server for .lynj files over stdio (Java 8+).
@@ -66,6 +70,28 @@ public final class LspServer {
     private final List<Map<String, Object>> outgoingNotifications = new ArrayList<>();
     private boolean shutdownRequested = false;
 
+    /** After an edit, javac runs once typing pauses this long (didOpen and didSave check at once). */
+    static final long CHANGE_DEBOUNCE_MS = 300;
+    /** A javac check that takes longer than this is given up: the page then shows Lyn's own findings only. */
+    static final long HOST_CHECK_TIMEOUT_MS = 20000;
+
+    // While run() serves a stream, javac checks run off the request path and publish when they finish;
+    // without it (handleMessage called directly) they run inline, so the result is there on return.
+    private volatile OutputStream asyncOut;
+    private final Object writeLock = new Object();
+    private final Map<String, Long> generations = new ConcurrentHashMap<>();
+    private final Map<String, ScheduledFuture<?>> pendingChecks = new ConcurrentHashMap<>();
+    private ScheduledExecutorService scheduler;
+    private ExecutorService javacRunner;
+    private boolean loggedNoJavac;
+    private boolean hostChecks = true;
+
+    /** Turns javac checks off (only Lyn's own compiler runs), e.g. for a client that only wants Lyn's errors. */
+    public LspServer hostChecks(boolean on) {
+        this.hostChecks = on;
+        return this;
+    }
+
     public void runStdio() throws IOException {
         run(System.in, System.out);
     }
@@ -73,6 +99,17 @@ public final class LspServer {
     @SuppressWarnings("unchecked")
     public void run(InputStream in, OutputStream out) throws IOException {
         BufferedInputStream bin = new BufferedInputStream(in);
+        asyncOut = out;
+        try {
+            serve(bin, out);
+        } finally {
+            asyncOut = null;
+            stopWorkers();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void serve(BufferedInputStream bin, OutputStream out) throws IOException {
         while (true) {
             String raw = readMessage(bin);
             if (raw == null) break;
@@ -119,7 +156,7 @@ public final class LspServer {
             String uri = String.valueOf(td.getOrDefault("uri", ""));
             String text = String.valueOf(td.getOrDefault("text", ""));
             documents.put(uri, text);
-            publishDiagnostics(uri, text);
+            publishDiagnostics(uri, text, 0);
             return null;
         }
         if ("textDocument/didChange".equals(method)) {
@@ -130,7 +167,7 @@ public final class LspServer {
                 Map<?, ?> cm = (Map<?, ?>) changes.get(changes.size() - 1);
                 String text = String.valueOf(cm.get("text"));
                 documents.put(uri, text);
-                publishDiagnostics(uri, text);
+                publishDiagnostics(uri, text, CHANGE_DEBOUNCE_MS);
             }
             return null;
         }
@@ -139,13 +176,16 @@ public final class LspServer {
             String uri = String.valueOf(td.getOrDefault("uri", ""));
             String text = params.containsKey("text") ? String.valueOf(params.get("text")) : documents.getOrDefault(uri, "");
             documents.put(uri, text);
-            publishDiagnostics(uri, text);
+            publishDiagnostics(uri, text, 0);
             return null;
         }
         if ("textDocument/didClose".equals(method)) {
             Map<String, Object> td = params.get("textDocument") instanceof Map<?, ?> ? (Map<String, Object>) params.get("textDocument") : Collections.<String, Object>emptyMap();
             String uri = String.valueOf(td.getOrDefault("uri", ""));
             documents.remove(uri);
+            generations.merge(uri, 1L, Long::sum);
+            ScheduledFuture<?> pending = pendingChecks.remove(uri);
+            if (pending != null) pending.cancel(false);
             emitNotification("textDocument/publishDiagnostics", Java8.linkedMap("uri", uri, "diagnostics", Collections.emptyList()));
             return null;
         }
@@ -179,34 +219,145 @@ public final class LspServer {
 
     public boolean isShutdownRequested() { return shutdownRequested; }
 
-    private void publishDiagnostics(String uri, String text) {
-        List<Map<String, Object>> diags = new ArrayList<>();
+    /**
+     * Lyn's own compiler runs at once; when it accepts the page, javac checks the Java it generates (undeclared
+     * names, syntax and type errors in the page's Java). The page's diagnostics are published once, with both.
+     */
+    private void publishDiagnostics(String uri, String text, long delayMs) {
+        long gen = generations.merge(uri, 1L, Long::sum);
+        ScheduledFuture<?> pending = pendingChecks.remove(uri);
+        if (pending != null) pending.cancel(false);
+
+        String path = uriToPath(uri);
+        Path file = null;
         try {
-            FileCompiler.compileSource(text, uriToPath(uri), "LspCheck");
+            if (uri != null && uri.startsWith("file:")) file = Paths.get(path);
+        } catch (RuntimeException ignored) {}
+        Path root = file != null ? HostCheck.projectRoot(file) : null;
+        List<Map<String, Object>> diags = new ArrayList<>();
+        CompiledFile cf = null;
+        try {
+            if (root != null) {
+                Analysis a = FileCompiler.analyze(text, file.toAbsolutePath().normalize().toString());
+                cf = FileCompiler.compileAnalyzed(a, HostCheck.CLASS_NAME, HostCheck.projectFns(root, file));
+            } else {
+                cf = FileCompiler.compileSource(text, path, HostCheck.CLASS_NAME);
+            }
         } catch (CompileError ce) {
             int ln = Math.max(0, ce.line - 1);
             int col = Math.max(0, ce.col - 1);
-            diags.add(Java8.linkedMap(
-                "range", Java8.linkedMap(
-                    "start", Java8.linkedMap("line", ln, "character", col),
-                    "end", Java8.linkedMap("line", ln, "character", col + 1)
-                ),
-                "severity", 1,
-                "source", "lyn-java",
-                "message", ce.rawMessage
-            ));
+            diags.add(diagnostic(ln, col, col + 1, 1, ce.rawMessage, "lyn-java"));
         } catch (Exception ex) {
-            diags.add(Java8.linkedMap(
-                "range", Java8.linkedMap(
-                    "start", Java8.linkedMap("line", 0, "character", 0),
-                    "end", Java8.linkedMap("line", 0, "character", 1)
-                ),
-                "severity", 1,
-                "source", "lyn-java",
-                "message", String.valueOf(ex.getMessage())
-            ));
+            diags.add(diagnostic(0, 0, 1, 1, String.valueOf(ex.getMessage()), "lyn-java"));
         }
-        emitNotification("textDocument/publishDiagnostics", Java8.linkedMap("uri", uri, "diagnostics", diags));
+        if (cf == null || !hostChecks || !javacAvailable()) {
+            emitNotification("textDocument/publishDiagnostics", Java8.linkedMap("uri", uri, "diagnostics", diags));
+            return;
+        }
+        final CompiledFile compiled = cf;
+        if (asyncOut == null) {
+            emitNotification("textDocument/publishDiagnostics", Java8.linkedMap("uri", uri, "diagnostics", hostDiagnostics(compiled, text, root)));
+            return;
+        }
+        Runnable task = () -> {
+            if (!Long.valueOf(gen).equals(generations.get(uri))) return;
+            List<Map<String, Object>> found;
+            Future<List<Map<String, Object>>> f = javacRunner().submit(() -> hostDiagnostics(compiled, text, root));
+            try {
+                found = f.get(HOST_CHECK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException te) {
+                f.cancel(true);
+                System.err.println("lyn-java lsp: javac took over " + HOST_CHECK_TIMEOUT_MS + " ms on " + uri + "; showing Lyn's own diagnostics only");
+                found = Collections.emptyList();
+            } catch (Exception ex) {
+                found = Collections.emptyList();
+            }
+            if (!Long.valueOf(gen).equals(generations.get(uri))) return; // the page changed meanwhile: a newer check follows
+            sendAsync(Java8.linkedMap("jsonrpc", "2.0", "method", "textDocument/publishDiagnostics",
+                "params", Java8.linkedMap("uri", uri, "diagnostics", found)));
+        };
+        pendingChecks.put(uri, scheduler().schedule(task, delayMs, TimeUnit.MILLISECONDS));
+    }
+
+    /** javac's findings in a compiled page, as LSP diagnostics (empty when javac finds nothing or can't run). */
+    static List<Map<String, Object>> hostDiagnostics(CompiledFile cf, String text, Path root) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        try {
+            for (HostCheck.Problem p : HostCheck.check(cf, text, root)) {
+                out.add(diagnostic(p.line - 1, p.col - 1, p.endCol - 1, p.error ? 1 : 2, p.message, "javac"));
+            }
+        } catch (RuntimeException ex) {
+            System.err.println("lyn-java lsp: javac check failed: " + ex);
+        }
+        return out;
+    }
+
+    /**
+     * The diagnostics for a page's text, as the language server publishes them (Lyn's compiler, then javac):
+     * for tests and tools. {@code path} places the page in its project (helper classes, other pages' functions).
+     */
+    public static List<Map<String, Object>> diagnosticsFor(String path, String text) {
+        LspServer s = new LspServer();
+        s.publishDiagnostics(Paths.get(path).toAbsolutePath().normalize().toUri().toString(), text, 0);
+        List<Map<String, Object>> n = s.drainNotifications();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> d = (List<Map<String, Object>>) ((Map<String, Object>) n.get(n.size() - 1).get("params")).get("diagnostics");
+        return d;
+    }
+
+    private boolean javacAvailable() {
+        if (HostCheck.compiler() != null) return true;
+        if (!loggedNoJavac) {
+            loggedNoJavac = true;
+            System.err.println("lyn-java lsp: no JDK compiler (javax.tools) in this Java; only Lyn's own errors are reported. Run lynj with a JDK to see javac's.");
+        }
+        return false;
+    }
+
+    private static Map<String, Object> diagnostic(int line, int col, int endCol, int severity, String message, String source) {
+        return Java8.linkedMap(
+            "range", Java8.linkedMap(
+                "start", Java8.linkedMap("line", line, "character", col),
+                "end", Java8.linkedMap("line", line, "character", Math.max(endCol, col + 1))
+            ),
+            "severity", severity,
+            "source", source,
+            "message", message
+        );
+    }
+
+    private synchronized ScheduledExecutorService scheduler() {
+        if (scheduler == null) scheduler = Executors.newSingleThreadScheduledExecutor(daemon("lyn-lsp-check"));
+        return scheduler;
+    }
+
+    private synchronized ExecutorService javacRunner() {
+        if (javacRunner == null) javacRunner = Executors.newCachedThreadPool(daemon("lyn-lsp-javac"));
+        return javacRunner;
+    }
+
+    private static ThreadFactory daemon(String name) {
+        return r -> {
+            Thread t = new Thread(r, name);
+            t.setDaemon(true);
+            return t;
+        };
+    }
+
+    private synchronized void stopWorkers() {
+        if (scheduler != null) scheduler.shutdownNow();
+        if (javacRunner != null) javacRunner.shutdownNow();
+        scheduler = null;
+        javacRunner = null;
+        pendingChecks.clear();
+    }
+
+    private void sendAsync(Map<String, Object> note) {
+        OutputStream out = asyncOut;
+        if (out == null) return;
+        try {
+            writeMessage(out, note);
+        } catch (IOException ignored) {}
     }
 
     private List<Map<String, Object>> symbolsFor(String uri, String text) {
@@ -259,7 +410,7 @@ public final class LspServer {
 
     private static String uriToPath(String uri) {
         try {
-            if (uri != null && uri.startsWith("file://")) return new File(URI.create(uri)).getPath();
+            if (uri != null && uri.startsWith("file:")) return new File(URI.create(uri)).getPath();
         } catch (Exception ignored) {}
         return uri == null ? "<memory>.lynj" : uri;
     }
@@ -304,11 +455,13 @@ public final class LspServer {
         return new String(body, StandardCharsets.UTF_8);
     }
 
-    private static void writeMessage(OutputStream out, Map<String, Object> msg) throws IOException {
+    private void writeMessage(OutputStream out, Map<String, Object> msg) throws IOException {
         byte[] bytes = LynJson.stringify(msg).getBytes(StandardCharsets.UTF_8);
         String header = "Content-Length: " + bytes.length + "\r\n\r\n";
-        out.write(header.getBytes(StandardCharsets.US_ASCII));
-        out.write(bytes);
-        out.flush();
+        synchronized (writeLock) {
+            out.write(header.getBytes(StandardCharsets.US_ASCII));
+            out.write(bytes);
+            out.flush();
+        }
     }
 }

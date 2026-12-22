@@ -203,7 +203,12 @@ public final class JavaEmitter {
           .append("(").append(String.join(", ", sigs)).append(") {\n");
         // The body is copied as written (JSX placeholders keep their newlines), so its lines map one to one
         mark(sb, fn.bodyLine, true);
-        sb.append(body).append("\n    }\n");
+        sb.append(body).append('\n');
+        // The closing brace is on the line the body ends on (not the line after it)
+        int closing = fn.bodyLine;
+        for (int i = 0; i < body.length(); i++) if (body.charAt(i) == '\n') closing++;
+        mark(sb, closing, false);
+        sb.append("    }\n");
     }
 
     private void emitComponent(StringBuilder sb, CompDef comp, BindingPlan plan) {
