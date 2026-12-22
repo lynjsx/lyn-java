@@ -139,6 +139,10 @@ public final class LynJavaTestSuite {
             assertions += EdgeCasesTest.runAll();
         });
 
+        test("Studio's and the Admin Console's pages with what Lyn Java answers: every view, for an app with everything and one with nothing; lyn-php's cases for the pages, in a small DOM and in jsdom", () -> {
+            assertions += SharedPagesTest.runAll();
+        });
+
         test("Studio's Activity tab and named connections: live channels and test events, scheduled tasks with Run now in a process of their own, sent mail, what a second connection may do, one masking function, whose column a bound value is", () -> {
             assertions += StudioActivityTest.runAll();
             assertions += dev.lyn.studio.ActivityTest.runAll();
