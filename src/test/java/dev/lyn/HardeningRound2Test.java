@@ -506,7 +506,7 @@ public final class HardeningRound2Test {
     private static void adminDevPickerIsLocalOnly() throws Exception {
         Path dir = project("{\"dev\":true,\"studio\":false}", "ui/pages/index.lynj", HOME);
         LynAuth.registerUsers(Arrays.asList(user(1, "ann", "admin", "pw")));
-        withEnv("LYN_ADMIN_PASSWORD=dev-admin-pass\n", () -> {
+        withEnv("LYN_ADMIN_HOSTS=demo.tunnel.example,rebind.evil.example\n", () -> {
             LynApp app = LynApp.fromDir(dir);
             String pick = "{\"id\":\"1\"}";
             LynResponse tunnel = app.handle(req("POST", "/_lyn/admin/api/dev-login", "",

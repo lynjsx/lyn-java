@@ -96,7 +96,7 @@ Set `LYN_ENV=production` (`APP_ENV=production` and the value `prod` work too), o
 | `studio_remote` | `false` | Serve Lyn Studio (dev only) to any client, Host and proxy, e.g. inside a dev container |
 | `studio_hosts` | `[]` | Extra `Host` names Studio answers to besides `localhost`, `*.localhost`, `127.x.x.x` and `[::1]` |
 | `max_json_bytes` | `1048576` | Largest RPC call or `application/json` body; bigger ones get `413` |
-| `trusted_proxies` | `[]` | Proxies (IPs or CIDR ranges) whose `X-Forwarded-For`/`X-Forwarded-Proto` are believed; also `LYN_TRUSTED_PROXIES` |
+| `trusted_proxies` | `[]` | Proxies (IPs or CIDR ranges) whose `X-Forwarded-For`/`X-Forwarded-Proto` are believed (for rate limits and HTTPS, not for [who may open Studio](studio-lsp-testing.md#who-counts-as-this-computer)); also `LYN_TRUSTED_PROXIES` |
 | `hsts` | `false` | `true` (one year) or a max-age in seconds: `Strict-Transport-Security` on HTTPS requests |
 | `redirect_hosts` | `[]` | Other hosts `Page.redirect` may send users to (see [Pages](pages.md)) |
 

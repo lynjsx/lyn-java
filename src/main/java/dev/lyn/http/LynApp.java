@@ -456,13 +456,8 @@ public final class LynApp {
         }
     }
 
-    public static boolean isLoopback(String ip) {
-        if (ip == null) return false;
-        String a = ip.trim();
-        if (a.startsWith("[") && a.endsWith("]")) a = a.substring(1, a.length() - 1);
-        return a.startsWith("127.") || a.equals("::1") || a.equals("0:0:0:0:0:0:0:1") || a.equals("localhost")
-            || a.startsWith("::ffff:127.");
-    }
+    /** Whether an address is this computer's; what a request says about its visitor is {@link LocalVisitor#isLocal}'s. */
+    public static boolean isLoopback(String ip) { return LocalVisitor.isLoopback(ip); }
 
     /**
      * Cross-site request: the browser's Fetch Metadata says so, or (browsers without it) the Origin header names
@@ -507,18 +502,14 @@ public final class LynApp {
         return LynResponse.json(Java8.linkedMap("ok", false, "error", msg), 403);
     }
 
-    private static final String[] PROXY_HEADERS = { "forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip" };
-
     /**
-     * Studio answers only a local developer: dev mode, a loopback socket, a local Host name (DNS rebinding sends
-     * the attacker's name) and no proxy headers (a proxy on the same host makes every client look local).
-     * {@code studio_remote} lifts all three.
+     * Studio answers only a local developer: dev mode, a visitor at this computer ({@link LocalVisitor}) and a local
+     * Host name (DNS rebinding sends the attacker's name). {@code studio_remote} lifts both.
      */
     private boolean studioAllowed(LynRequest req) {
         if (!config.studioEnabled()) return false;
         if (config.studioRemote) return true;
-        if (!isLoopback(req.remoteAddr)) return false;
-        for (String h : PROXY_HEADERS) if (req.header(h) != null) return false;
+        if (!LocalVisitor.isLocal(req)) return false;
         // Another site's page (a link, an <img>, a form, a script tag) never reaches Studio, GET included
         String site = req.header("sec-fetch-site");
         if (site != null && site.trim().equalsIgnoreCase("cross-site")) return false;
@@ -536,12 +527,11 @@ public final class LynApp {
 
     /**
      * HMR answers only a local developer in dev mode (never in production): dev enabled, non-production
-     * environment, loopback peer, local Host header, no proxy headers, and no cross-site Origin / Sec-Fetch-Site.
+     * environment, a visitor at this computer, local Host header, and no cross-site Origin / Sec-Fetch-Site.
      */
     public boolean hmrAllowed(LynRequest req) {
         if (!config.hmrEnabled()) return false;
-        if (!isLoopback(req.remoteAddr)) return false;
-        for (String h : PROXY_HEADERS) if (req.header(h) != null) return false;
+        if (!LocalVisitor.isLocal(req)) return false;
         String site = req.header("sec-fetch-site");
         if (site != null && site.trim().equalsIgnoreCase("cross-site")) return false;
         String origin = req.header("origin");
@@ -559,18 +549,7 @@ public final class LynApp {
     /** Host header (port stripped) is localhost, *.localhost, 127.x.x.x, [::1], or listed in {@code extra}. */
     public static boolean isLocalHostHeader(String hostHeader, List<String> extra) {
         if (hostHeader == null) return true; // HTTP/1.0 clients and in-process tests send none
-        String h = hostHeader.trim().toLowerCase(Locale.ROOT);
-        if (h.startsWith("[")) {
-            int end = h.indexOf(']');
-            h = end > 0 ? h.substring(1, end) : h;
-        } else {
-            int colon = h.lastIndexOf(':');
-            if (colon >= 0 && h.indexOf(':') == colon) h = h.substring(0, colon);
-        }
-        if (h.endsWith(".")) h = h.substring(0, h.length() - 1);
-        if (h.equals("localhost") || h.endsWith(".localhost") || h.equals("::1") || h.equals("0:0:0:0:0:0:0:1")) return true;
-        if (h.matches("127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}")) return true;
-        return extra != null && extra.contains(h);
+        return LocalVisitor.isLocalHost(hostHeader) || (extra != null && extra.contains(LocalVisitor.hostName(hostHeader)));
     }
 
     private LynResponse dispatch(LynRequest req) {

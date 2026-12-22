@@ -88,6 +88,9 @@ public final class LynJavaTestSuite {
         test("Hardening round 2 (H-36..H-53): identity per request, hostile input cost, rate limits, admin logins/sessions/RBAC, framing, slow clients, caching, logs, queue, CSV", () -> {
             assertions += HardeningRound2Test.runAll();
         });
+        test("Local visitor: Studio, HMR, the Admin Console without a sign-in and quick sign-in answer only this computer, also through lynj serve", () -> {
+            assertions += LocalVisitorTest.runAll();
+        });
         test("CI regressions from Lyn PHP: Live notifications wait for COMMIT (transaction(), SAVEPOINTs, JDBC), cron across DST, Permissions cache per database", () -> {
             assertions += CiRegressionTest.runAll();
         });

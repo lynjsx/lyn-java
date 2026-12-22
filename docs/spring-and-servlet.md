@@ -38,6 +38,8 @@ public class LynSpringConfig {
 }
 ```
 
+In development, leave `server.forward-headers-strategy` and Tomcat's `RemoteIpValve` off: Lyn Studio and the Admin Console [need the connection's own address](studio-lsp-testing.md#who-counts-as-this-computer).
+
 ## 2. Embedding `.lynj` Islands in Thymeleaf / JSP / FreeMarker
 
 Expose a per-request `ViewHelper` to your templates:
