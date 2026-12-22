@@ -3,8 +3,8 @@
 //   node test/coverage.mjs build/coverage/jacoco.xml [--lines File.java]   (--lines: the uncovered lines of a file)
 import { readFileSync } from 'node:fs';
 
-const MIN_TOTAL = 95.6;
-const MIN_TOOLS = 96;
+const MIN_TOTAL = 95.9;
+const MIN_TOOLS = 96.6;
 
 // Studio, the Admin Console, the project format and what lynj new, make:* and ui:* write
 const TOOLS = [
