@@ -537,7 +537,8 @@ public final class LynApp {
      * Page.redirectExternal(url) skips this check.
      */
     boolean isAllowedRedirect(String url, LynRequest req) {
-        if (url == null || url.isEmpty()) return false;
+        // A browser drops spaces around an address: " //host" is "//host" to it
+        if (url == null || url.isEmpty() || url.charAt(0) == ' ') return false;
         for (int i = 0; i < url.length(); i++) {
             char c = url.charAt(i);
             if (c < 0x20 || c == 0x7f || c == '\\') return false;
