@@ -7,6 +7,7 @@ import dev.lyn.admin.AdminPanel;
 import dev.lyn.auth.LynAuth;
 import dev.lyn.compiler.Analyzer.Param;
 import dev.lyn.compiler.Analyzer.PermissionAnn;
+import dev.lyn.db.LynDb;
 import dev.lyn.json.LynJson;
 import dev.lyn.runtime.*;
 import dev.lyn.util.Java8;
@@ -70,9 +71,21 @@ public final class LynApp {
             );
         }
         runBootstrap();
+        connectProjectDatabase();
     }
 
-    /** The class lyn.json's "bootstrap" names, or src/AppSetup.java (package dev.lyn.compiled) by convention. */
+    /**
+     * lyn.json's "database", when the bootstrap connected none: the SQLite file becomes LynDb's default connection,
+     * opened on the first query (it runs the sqlite3 command-line program, or a SQLite JDBC driver on the classpath).
+     */
+    private void connectProjectDatabase() {
+        if (config.database != null && !LynDb.hasConnection() && LynDb.sqliteAvailable()) {
+            final Path file = config.database;
+            LynDb.register(() -> LynDb.openSqlite(file.toString()));
+        }
+    }
+
+    /** The class lyn.json's "bootstrap" names, or app/AppSetup.java (package dev.lyn.compiled) by convention. */
     public static final String DEFAULT_BOOTSTRAP = "dev.lyn.compiled.AppSetup";
 
     /**
@@ -81,12 +94,12 @@ public final class LynApp {
      * lyn.json names but that can't be found or run stops startup; the default name is optional.
      */
     private void runBootstrap() {
-        String name = config.bootstrap != null && !config.bootstrap.trim().isEmpty() ? config.bootstrap.trim() : null;
+        String name = project.bootstrapClass();
         Class<?> cls = project.projectClass(name != null ? name : DEFAULT_BOOTSTRAP);
         if (cls == null) {
             if (name == null) return;
             throw new IllegalStateException("lyn.json \"bootstrap\": no class " + name
-                + " in src/ (put it in src/ with its package, e.g. src/AppSetup.java with package dev.lyn.compiled;)");
+                + " in app/ (put it in app/ with its package, e.g. app/AppSetup.java with package dev.lyn.compiled;)");
         }
         java.lang.reflect.Method configure;
         try {
@@ -171,7 +184,7 @@ public final class LynApp {
         return this;
     }
 
-    /** A @Middleware entry: a registered name, or "AuditLog.class" (a class from src/ implementing Middleware). */
+    /** A @Middleware entry: a registered name, or "AuditLog.class" (a class from app/ implementing Middleware). */
     private Middleware resolveMiddleware(String name) {
         Middleware mw = namedMiddleware.get(name);
         if (mw != null) return mw;
@@ -193,7 +206,7 @@ public final class LynApp {
                 }
                 return mw;
             }
-            throw new IllegalStateException("@Middleware(" + name + "): no class " + cn + " in src/ that implements LynApp.Middleware");
+            throw new IllegalStateException("@Middleware(" + name + "): no class " + cn + " in app/ that implements LynApp.Middleware");
         }
         // Fail closed: a route that names a middleware nobody registered must not run without it
         throw new IllegalStateException("@Middleware(\"" + name + "\"): no middleware has this name; register it in AppSetup with app.middleware(\"" + name + "\", (req, next) -> ...)");

@@ -307,7 +307,7 @@ public final class LynProject {
         this.config = config;
     }
 
-    /** A class compiled from this project's src/ (or .lynj files) in the current build; null when there is none. */
+    /** A class compiled from this project's app/ (or .lynj files) in the current build; null when there is none. */
     public Class<?> projectClass(String name) {
         URLClassLoader loader = currentLoader;
         if (loader == null) return null;
@@ -319,21 +319,21 @@ public final class LynProject {
     }
 
     /**
-     * The classes in src/ that implement LynDb.Migration, by name: what `lynj migrate` runs. Only these are
-     * initialized; a migration needs a public no-argument constructor.
+     * The app's classes that implement LynDb.Migration, by name: what `lynj migrate` and Studio run. They are in the
+     * migrations folder (lyn.json "migrations", default database/migrations) or anywhere in app/ or src/. Only these
+     * are initialized; a migration needs a public no-argument constructor.
      */
     public synchronized Map<String, dev.lyn.db.LynDb.Migration> migrations() {
-        load();
+        if (currentLoader == null) load();
+        else reloadIfChanged();
         Map<String, dev.lyn.db.LynDb.Migration> out = new TreeMap<>();
-        Set<Path> sources = new TreeSet<>();
-        collectByExt(config.root.resolve("src"), sources, ".java");
-        for (Path p : sources) {
+        if (currentLoader == null) return out;
+        for (Path p : helperFiles()) {
             try {
-                Matcher pkg = PACKAGE_DECL.matcher(Java8.readString(p).replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " "));
-                if (!pkg.find()) continue;
-                String simple = p.getFileName().toString().replaceAll("\\.java$", "");
-                String pkgName = pkg.group().trim().replaceFirst("^package\\s+", "").replaceAll("[\\s;]+", "");
-                Class<?> cls = Class.forName(pkgName + "." + simple, false, currentLoader);
+                String name = classNameOf(p);
+                if (name == null) continue;
+                String simple = name.substring(name.lastIndexOf('.') + 1);
+                Class<?> cls = Class.forName(name, false, currentLoader);
                 if (!dev.lyn.db.LynDb.Migration.class.isAssignableFrom(cls) || cls.isInterface() || Modifier.isAbstract(cls.getModifiers())) continue;
                 if (out.put(simple, (dev.lyn.db.LynDb.Migration) cls.getDeclaredConstructor().newInstance()) != null) {
                     throw new IllegalStateException("Two migrations are called " + simple);
@@ -432,11 +432,49 @@ public final class LynProject {
 
     private String hmrCodeFingerprint() {
         Set<Path> files = new TreeSet<>();
-        collectByExt(config.uiDir, files, ".lynj", ".java");
-        collectByExt(config.root.resolve("src"), files, ".java");
+        for (Path dir : config.sourceDirs()) collectByExt(dir, files, ".lynj", ".java");
+        for (Path p : helperFiles()) files.add(p);
         Path lynJson = config.root.resolve("lyn.json").toAbsolutePath().normalize();
         if (Files.isRegularFile(lynJson)) files.add(lynJson);
         return digestPaths(files);
+    }
+
+    /** The app's own Java classes: app/, the migrations, src/ of older projects, .java files in ui/, and the bootstrap. */
+    Set<Path> helperFiles() {
+        Set<Path> out = new TreeSet<>();
+        for (Path dir : config.javaDirs()) collectByExt(dir, out, ".java");
+        for (Path dir : config.sourceDirs()) collectByExt(dir, out, ".java");
+        Path boot = bootstrapFile();
+        if (boot != null && Files.isRegularFile(boot)) out.add(boot);
+        return out;
+    }
+
+    /** lyn.json's "bootstrap" when it is a file ("app/AppSetup.java"); null when it is a class name or not given. */
+    Path bootstrapFile() {
+        String b = config.bootstrap == null ? "" : config.bootstrap.trim();
+        return b.endsWith(".java") ? config.root.resolve(b).toAbsolutePath().normalize() : null;
+    }
+
+    /** The class lyn.json's "bootstrap" names, given as a file or as a class name; null when it names none. */
+    public String bootstrapClass() {
+        Path file = bootstrapFile();
+        if (file == null) return config.bootstrap == null || config.bootstrap.trim().isEmpty() ? null : config.bootstrap.trim();
+        if (!Files.isRegularFile(file)) {
+            throw new IllegalStateException("lyn.json \"bootstrap\": no file " + displayPath(file));
+        }
+        try {
+            return classNameOf(file);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** The class a helper file declares: its package and its file name. Null when it has no package. */
+    private static String classNameOf(Path file) throws IOException {
+        Matcher pkg = PACKAGE_DECL.matcher(Java8.readString(file).replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " "));
+        if (!pkg.find()) return null;
+        String simple = file.getFileName().toString().replaceAll("\\.java$", "");
+        return pkg.group().trim().replaceFirst("^package\\s+", "").replaceAll("[\\s;]+", "") + "." + simple;
     }
 
     private String hmrCssFingerprint() {
@@ -533,24 +571,29 @@ public final class LynProject {
         return true;
     }
 
-    /** The project's .lynj files under ui/, sorted. */
+    /** The project's .lynj files in its source folders, sorted. */
     List<Path> discoverFiles() {
-        if (!Files.isDirectory(config.uiDir)) return Collections.emptyList();
-        try (Stream<Path> s = Files.walk(config.uiDir)) {
-            return s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".lynj"))
-                    .map(p -> p.toAbsolutePath().normalize())
-                    .sorted()
-                    .collect(Collectors.toList());
-        } catch (IOException e) {
-            return Collections.emptyList();
+        Set<Path> out = new TreeSet<>();
+        for (Path dir : config.sourceDirs()) {
+            if (!Files.isDirectory(dir)) continue;
+            try (Stream<Path> s = Files.walk(dir)) {
+                s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".lynj"))
+                 .forEach(p -> out.add(p.toAbsolutePath().normalize()));
+            } catch (IOException e) {
+                // a folder that can't be read has no files
+            }
         }
+        return new ArrayList<>(out);
     }
+
+    /** The project's .lynj files, sorted: what Studio lists. */
+    public List<Path> files() { return discoverFiles(); }
 
     public synchronized void rebuild() {
         String codeHash = hmrCodeFingerprint();
         List<Path> paths = discoverFiles();
 
-        if (paths.isEmpty()) {
+        if (paths.isEmpty() && helperFiles().isEmpty()) {
             for (String fqcn : sourceMapped) LynSourceMap.unregister(fqcn);
             sourceMapped.clear();
             compiledFiles.clear();
@@ -622,10 +665,7 @@ public final class LynProject {
             checkGuardsCanRun(newCompiledFiles, browserCalls);
             checkRouteFunctionsNotCalled(newCompiledFiles);
 
-            Set<Path> helperJava = new TreeSet<>();
-            collectByExt(config.root.resolve("src"), helperJava, ".java");
-            collectByExt(config.uiDir, helperJava, ".java");
-            for (Path hp : helperJava) {
+            for (Path hp : helperFiles()) {
                 checkHelperPackage(hp);
                 javaFiles.add(hp.toFile());
             }
@@ -824,7 +864,7 @@ public final class LynProject {
     private static final Pattern PACKAGE_DECL = Pattern.compile("(?m)^\\s*package\\s+[\\w.]+\\s*;");
 
     /**
-     * A helper class in src/ without a package is in Java's unnamed package, which code in a package (all .lynj code
+     * A helper class in app/ without a package is in Java's unnamed package, which code in a package (all .lynj code
      * compiles into dev.lyn.compiled) can't see or import: javac would only say "cannot find symbol" at the call.
      */
     static void checkHelperPackage(Path helper) {
@@ -909,7 +949,7 @@ public final class LynProject {
         List<CompileError> errors = new ArrayList<>();
         List<Path> files = new ArrayList<>(compiled.keySet());
         Collections.sort(files);
-        Path pagesDir = config.uiDir.resolve("pages").normalize();
+        Path pagesDir = config.pagesDir();
         Map<String, CompDef> comps = new HashMap<>();
         Map<String, String> places = new HashMap<>(); // "<Name>" or "name()" -> file:line of the first one
         Set<String> byName = new HashSet<>(browserCalls); // functions looked up by name: browsers, services, the Admin Console
@@ -930,7 +970,7 @@ public final class LynProject {
                     errors.add(sameName("<" + cd.name + ">", "component", "", places, cf.file(), cd.line));
                 }
                 places.putIfAbsent("<" + cd.name + ">", displayPath(p) + ":" + cd.line);
-                boolean routed = cd.route != null || (p.startsWith(pagesDir) && i == cds.size() - 1 && (!anyRoute || p.endsWith("layout.lynj")));
+                boolean routed = cd.route != null || (pagesDir != null && p.startsWith(pagesDir) && i == cds.size() - 1 && (!anyRoute || p.endsWith("layout.lynj")));
                 if (!cd.middleware.isEmpty() && !routed) {
                     errors.add(new CompileError("@Middleware has no effect on " + cd.name + ", which is neither a page nor a layout: put it on the page", cf.file(), cd.line, 1));
                 }
@@ -974,8 +1014,8 @@ public final class LynProject {
 
     private void buildFileRoutes(List<Path> paths, Map<Path, CompiledFile> compiled,
                                  List<PageRoute> outRoutes, PageRoute[] outNotFound) {
-        Path pagesDir = config.uiDir.resolve("pages").normalize();
-        if (!Files.isDirectory(pagesDir)) return;
+        Path pagesDir = config.pagesDir();
+        if (pagesDir == null || !Files.isDirectory(pagesDir)) return;
 
         Set<String> explicitFiles = new HashSet<>();
         for (PageRoute pr : outRoutes) if (pr.explicit()) explicitFiles.add(pr.file());
@@ -1021,10 +1061,10 @@ public final class LynProject {
 
     /** The layouts around a page file, outermost first: the last component of each layout.lynj from ui/pages down. */
     List<String> layoutsForFile(Path file, java.util.function.Function<Path, List<CompDef>> componentsOf) {
-        Path pagesDir = config.uiDir.resolve("pages").normalize();
+        Path pagesDir = config.pagesDir();
         Path dir = file.getParent().normalize();
         List<String> out = new ArrayList<>();
-        if (!dir.startsWith(pagesDir)) return out;
+        if (pagesDir == null || !dir.startsWith(pagesDir)) return out;
 
         Path rel = pagesDir.relativize(dir);
         Path cur = pagesDir;

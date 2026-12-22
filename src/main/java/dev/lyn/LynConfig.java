@@ -3,6 +3,7 @@ package dev.lyn;
 import dev.lyn.env.LynEnv;
 import dev.lyn.json.LynJson;
 import dev.lyn.util.Java8;
+import dev.lyn.util.LogText;
 
 import java.nio.file.*;
 import java.util.*;
@@ -11,23 +12,45 @@ public final class LynConfig {
     public static final String VERSION = "0.6.0";
 
     public Path root;
+    /** The first source folder: lyn.json's "sources" (default ui/). */
     public Path uiDir;
+    /** lyn.json "sources" with more than one folder: all of them, the first included. Empty: just {@link #uiDir}. */
+    public List<Path> moreSources = new ArrayList<>();
+    /** The pages folder (null: pages/ in the first source folder). See {@link #pagesDir()}. */
+    public Path pages;
+    /** "pages": false in lyn.json: no page comes from a file's place, only from @Route. */
+    public boolean filePages = true;
+    /** Where new components go (null: components/ in the first source folder). See {@link #componentsDir()}. */
+    public Path components;
     public Path publicDir;
     public Path cacheDir;
+    /**
+     * lyn.json "database": the SQLite file that becomes LynDb's default connection when the bootstrap connects none.
+     * Opened on the first query. Null: no database unless the app connects one.
+     */
+    public Path database;
+    /** lyn.json "migrations": the folder of LynDb.Migration classes (default database/migrations). */
+    public Path migrationsDir;
+    /** The app's name (lyn.json "name"): the page title's default and the Admin Console's title. Null: none given. */
+    public String name;
+    /** "spa": links load the next page in the background; "mpa": every link loads a whole page. */
     public String navigation = "spa";
     public boolean dev = true;
     public boolean studio = true;
     public String rpcPath = "/_lyn/rpc";
     public String livePath = "/_lyn/live";
+    /** The title of a page that sets none: the app's {@link #name} when it has one. */
     public String title = "Lyn Java App";
     /**
-     * A class in src/ with {@code public static void configure(LynApp app)} that every new {@code LynApp} for this
-     * project runs once ({@code lynj serve} included): sessions, middleware, auth checker, live allowlist.
-     * Defaults to {@code dev.lyn.compiled.AppSetup} when src/ has such a class.
+     * The code every new {@code LynApp} for this project runs once ({@code lynj serve} included), for sessions,
+     * middleware, the database, auth checker, live allowlist: a .java file ("app/AppSetup.java") or the name of a class
+     * in app/, with {@code public static void configure(LynApp app)}. Defaults to {@code dev.lyn.compiled.AppSetup}
+     * when app/ has such a class.
      */
     public String bootstrap;
     public String host = "127.0.0.1";
-    public int port = 8084;
+    /** The port {@code lynj serve} listens on unless --port is given. */
+    public int port = 8080;
     /** Maximum accepted request body in bytes (413 above it). */
     public long maxBodyBytes = 10L * 1024 * 1024;
     /** Serve Lyn Studio to non-loopback clients (dev only). Off by default. */
@@ -65,6 +88,7 @@ public final class LynConfig {
         this.uiDir = this.root.resolve("ui");
         this.publicDir = this.root.resolve("public");
         this.cacheDir = this.root.resolve(".lyn-cache");
+        this.migrationsDir = this.root.resolve("database/migrations");
         if (isProductionEnv()) {
             this.dev = false;
             this.studio = false;
@@ -106,6 +130,7 @@ public final class LynConfig {
         this.uiDir = norm(uiDir, this.root, "ui");
         this.publicDir = norm(publicDir, this.root, "public");
         this.cacheDir = norm(cacheDir, this.root, ".lyn-cache");
+        this.migrationsDir = this.root.resolve("database/migrations");
         this.title = title;
         this.navigation = navigation;
         this.rpcPath = rpcPath;
@@ -132,63 +157,179 @@ public final class LynConfig {
         return (use.isAbsolute() ? use : root.resolve(use)).toAbsolutePath().normalize();
     }
 
+    /** The folder whose files are pages at the URL of their path; null when lyn.json says "pages": false. */
+    public Path pagesDir() {
+        if (!filePages) return null;
+        return (pages != null ? pages : uiDir.resolve("pages")).toAbsolutePath().normalize();
+    }
+
+    /** Where {@code lynj ui:add}, Studio's UI kit and {@code make:component} put components. */
+    public Path componentsDir() {
+        return (components != null ? components : uiDir.resolve("components")).toAbsolutePath().normalize();
+    }
+
+    /** The folders .lynj files are read from: lyn.json's "sources". */
+    public List<Path> sourceDirs() {
+        LinkedHashSet<Path> out = new LinkedHashSet<>();
+        out.add(uiDir.toAbsolutePath().normalize());
+        for (Path p : moreSources) out.add(p.toAbsolutePath().normalize());
+        // A folder inside another one is already read with it
+        List<Path> dirs = new ArrayList<>(out);
+        dirs.removeIf(d -> {
+            for (Path o : out) if (!o.equals(d) && d.startsWith(o)) return true;
+            return false;
+        });
+        return dirs;
+    }
+
+    /**
+     * The folders whose .java files compile with the project: app/ (the server code), the migrations folder, and src/,
+     * where projects made before lyn-java 0.7 have both. An app/ that is a Gradle or Maven module of its own isn't Lyn's.
+     */
+    public List<Path> javaDirs() {
+        List<Path> out = new ArrayList<>();
+        Path app = root.resolve("app");
+        if (!isBuildModule(app)) out.add(app);
+        Path src = root.resolve("src");
+        if (Files.isDirectory(src)) out.add(src);
+        if (migrationsDir != null) out.add(migrationsDir);
+        return out;
+    }
+
+    private static boolean isBuildModule(Path dir) {
+        for (String f : new String[] { "build.gradle", "build.gradle.kts", "pom.xml" }) if (Files.exists(dir.resolve(f))) return true;
+        return false;
+    }
+
+    private final List<String> oldNames = new ArrayList<>();
+
+    /**
+     * One line that names what this project still calls by its old name and the new one, such as
+     * {@code lyn.json: "title" is now "name"}; null when there is nothing. The old names keep working.
+     */
+    public String oldNamesNotice() {
+        List<String> keys = new ArrayList<>(oldNames);
+        String src = usesOldSrc() ? "src/ is now app/ (migrations: database/migrations/)" : null;
+        if (keys.isEmpty() && src == null) return null;
+        String line = keys.isEmpty() ? src : "lyn.json: " + String.join(", ", keys) + (src != null ? "; " + src : "");
+        return line + " (the old names still work)";
+    }
+
+    /** src/ with Java files of the app in it; a Maven or Gradle source tree (src/main) keeps its name. */
+    private boolean usesOldSrc() {
+        Path src = root.resolve("src");
+        if (!Files.isDirectory(src) || Files.isDirectory(src.resolve("main"))) return false;
+        try (java.util.stream.Stream<Path> s = Files.walk(src, 3)) {
+            return s.anyMatch(p -> p.toString().endsWith(".java"));
+        } catch (java.io.IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static final Set<Path> NOTICED = Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<Path, Boolean>());
+
+    /**
+     * Reads the project in {@code dir}: its .env (values the process environment doesn't have) and then lyn.json. Old
+     * key and folder names are read too, and named once on stderr ({@link #oldNamesNotice}).
+     */
     public static LynConfig load(Path dir) {
+        // First: APP_ENV and LYN_TRUSTED_PROXIES of .env count for what follows
+        LynEnv.load(dir.toAbsolutePath().normalize().resolve(".env"));
         LynConfig cfg = new LynConfig(dir);
         Path jsonPath = cfg.root.resolve("lyn.json");
         if (Files.isRegularFile(jsonPath)) {
             try {
-                Map<String, Object> m = LynJson.parseObject(Java8.readString(jsonPath));
-                if (m.get("title") instanceof String) cfg.title = (String) m.get("title");
-                if (m.get("bootstrap") instanceof String) cfg.bootstrap = (String) m.get("bootstrap");
-                if (m.get("navigation") instanceof String) cfg.navigation = (String) m.get("navigation");
-                if (m.get("dev") instanceof Boolean) cfg.dev = (Boolean) m.get("dev");
-                if (m.get("studio") instanceof Boolean) cfg.studio = (Boolean) m.get("studio");
-                if (m.get("rpc_path") instanceof String) cfg.rpcPath = (String) m.get("rpc_path");
-                if (m.get("rpcPath") instanceof String) cfg.rpcPath = (String) m.get("rpcPath");
-                if (m.get("live_path") instanceof String) cfg.livePath = (String) m.get("live_path");
-                if (m.get("livePath") instanceof String) cfg.livePath = (String) m.get("livePath");
-                if (m.get("host") instanceof String) cfg.host = (String) m.get("host");
-                if (m.get("port") instanceof Number) cfg.port = ((Number) m.get("port")).intValue();
-                if (m.get("ui") instanceof String) cfg.uiDir = cfg.root.resolve((String) m.get("ui")).normalize();
-                if (m.get("uiDir") instanceof String) cfg.uiDir = cfg.root.resolve((String) m.get("uiDir")).normalize();
-                if (m.get("public") instanceof String) cfg.publicDir = cfg.root.resolve((String) m.get("public")).normalize();
-                if (m.get("publicDir") instanceof String) cfg.publicDir = cfg.root.resolve((String) m.get("publicDir")).normalize();
-                if (m.get("cache") instanceof String) cfg.cacheDir = cfg.root.resolve((String) m.get("cache")).normalize();
-                if (m.get("cacheDir") instanceof String) cfg.cacheDir = cfg.root.resolve((String) m.get("cacheDir")).normalize();
-                if (m.get("max_body_bytes") instanceof Number) cfg.maxBodyBytes = ((Number) m.get("max_body_bytes")).longValue();
-                if (m.get("maxBodyBytes") instanceof Number) cfg.maxBodyBytes = ((Number) m.get("maxBodyBytes")).longValue();
-                if (m.get("studio_remote") instanceof Boolean) cfg.studioRemote = (Boolean) m.get("studio_remote");
-                if (m.get("studioRemote") instanceof Boolean) cfg.studioRemote = (Boolean) m.get("studioRemote");
-                if (m.get("csrf") instanceof Boolean) cfg.csrf = (Boolean) m.get("csrf");
-                if (m.get("login_path") instanceof String) cfg.loginPath = (String) m.get("login_path");
-                if (m.get("loginPath") instanceof String) cfg.loginPath = (String) m.get("loginPath");
-                Object sh = m.containsKey("studio_hosts") ? m.get("studio_hosts") : m.get("studioHosts");
-                if (sh instanceof List<?>) {
-                    for (Object h : (List<?>) sh) if (h instanceof String) cfg.studioHosts.add(((String) h).trim().toLowerCase(Locale.ROOT));
-                }
-                if (m.get("queue_worker") instanceof Boolean) cfg.queueWorker = (Boolean) m.get("queue_worker");
-                if (m.get("queueWorker") instanceof Boolean) cfg.queueWorker = (Boolean) m.get("queueWorker");
-                if (m.get("service_only") instanceof Boolean) cfg.serviceOnly = (Boolean) m.get("service_only");
-                if (m.get("serviceOnly") instanceof Boolean) cfg.serviceOnly = (Boolean) m.get("serviceOnly");
-                if (m.get("max_json_bytes") instanceof Number) cfg.maxJsonBytes = ((Number) m.get("max_json_bytes")).longValue();
-                if (m.get("maxJsonBytes") instanceof Number) cfg.maxJsonBytes = ((Number) m.get("maxJsonBytes")).longValue();
-                if (m.get("hsts") instanceof Boolean) cfg.hstsMaxAge = (Boolean) m.get("hsts") ? 31536000L : 0L;
-                if (m.get("hsts") instanceof Number) cfg.hstsMaxAge = ((Number) m.get("hsts")).longValue();
-                Object tpj = m.containsKey("trusted_proxies") ? m.get("trusted_proxies") : m.get("trustedProxies");
-                if (tpj instanceof List<?>) {
-                    for (Object p : (List<?>) tpj) if (p instanceof String && !((String) p).trim().isEmpty()) cfg.trustedProxies.add(((String) p).trim());
-                }
-                Object rh = m.containsKey("redirect_hosts") ? m.get("redirect_hosts") : m.get("redirectHosts");
-                if (rh instanceof List<?>) {
-                    for (Object h : (List<?>) rh) if (h instanceof String) cfg.redirectHosts.add(((String) h).trim().toLowerCase(Locale.ROOT));
-                }
-            } catch (Exception ignored) {}
+                cfg.read(LynJson.parseObject(Java8.readString(jsonPath)));
+            } catch (Exception e) {
+                System.err.println("[lyn] " + jsonPath + " can't be read, so defaults are used: " + LogText.line(String.valueOf(e.getMessage())));
+            }
         }
         // LYN_ENV=production always wins over lyn.json: no dev mode, no Studio.
         if (isProductionEnv()) {
             cfg.dev = false;
             cfg.studio = false;
         }
+        String notice = cfg.oldNamesNotice();
+        if (notice != null && NOTICED.add(cfg.root)) System.err.println("[lyn] " + notice);
         return cfg;
+    }
+
+    /** A key's value under its first name that lyn.json has: the standard one, then the spellings read before it. */
+    private static <T> T key(Map<String, Object> m, Class<T> type, String... names) {
+        for (String n : names) if (type.isInstance(m.get(n))) return type.cast(m.get(n));
+        return null;
+    }
+
+    private Path path(String value) { return root.resolve(value).normalize(); }
+
+    private void read(Map<String, Object> m) {
+        String s = key(m, String.class, "name");
+        if (s == null && (s = key(m, String.class, "title")) != null) oldNames.add("\"title\" is now \"name\"");
+        if (s != null && !s.trim().isEmpty()) name = title = s;
+
+        readSources(m);
+        if (Boolean.FALSE.equals(m.get("pages"))) filePages = false;
+        else if ((s = key(m, String.class, "pages")) != null) pages = path(s);
+        if ((s = key(m, String.class, "components")) != null) components = path(s);
+        if ((s = key(m, String.class, "public")) != null) publicDir = path(s);
+        else if ((s = key(m, String.class, "publicDir")) != null) { publicDir = path(s); oldNames.add("\"publicDir\" is now \"public\""); }
+        if ((s = key(m, String.class, "cache")) != null) cacheDir = path(s);
+        else if ((s = key(m, String.class, "cacheDir")) != null) { cacheDir = path(s); oldNames.add("\"cacheDir\" is now \"cache\""); }
+        if ((s = key(m, String.class, "navigation")) != null) {
+            if (s.equals("ssr")) oldNames.add("\"navigation\": \"ssr\" is now \"mpa\"");
+            navigation = s.equals("ssr") ? "mpa" : s;
+        }
+        if ((s = key(m, String.class, "bootstrap")) != null) bootstrap = s;
+        if ((s = key(m, String.class, "database")) != null && !s.trim().isEmpty()) database = path(s);
+        if ((s = key(m, String.class, "migrations")) != null && !s.trim().isEmpty()) migrationsDir = path(s);
+        Number n = key(m, Number.class, "port");
+        if (n != null) port = n.intValue();
+
+        // lyn-java's own settings
+        Boolean b;
+        if ((b = key(m, Boolean.class, "dev")) != null) dev = b;
+        if ((b = key(m, Boolean.class, "studio")) != null) studio = b;
+        if ((s = key(m, String.class, "rpcPath", "rpc_path")) != null) rpcPath = s;
+        if ((s = key(m, String.class, "livePath", "live_path")) != null) livePath = s;
+        if ((s = key(m, String.class, "host")) != null) host = s;
+        if ((n = key(m, Number.class, "maxBodyBytes", "max_body_bytes")) != null) maxBodyBytes = n.longValue();
+        if ((n = key(m, Number.class, "maxJsonBytes", "max_json_bytes")) != null) maxJsonBytes = n.longValue();
+        if ((b = key(m, Boolean.class, "studioRemote", "studio_remote")) != null) studioRemote = b;
+        if ((b = key(m, Boolean.class, "csrf")) != null) csrf = b;
+        if ((s = key(m, String.class, "loginPath", "login_path")) != null) loginPath = s;
+        if ((b = key(m, Boolean.class, "queueWorker", "queue_worker")) != null) queueWorker = b;
+        if ((b = key(m, Boolean.class, "serviceOnly", "service_only")) != null) serviceOnly = b;
+        if (m.get("hsts") instanceof Boolean) hstsMaxAge = (Boolean) m.get("hsts") ? 31536000L : 0L;
+        if (m.get("hsts") instanceof Number) hstsMaxAge = ((Number) m.get("hsts")).longValue();
+        for (String h : strings(m, "studio_hosts", "studioHosts")) studioHosts.add(h.toLowerCase(Locale.ROOT));
+        trustedProxies.addAll(strings(m, "trusted_proxies", "trustedProxies"));
+        for (String h : strings(m, "redirect_hosts", "redirectHosts")) redirectHosts.add(h.toLowerCase(Locale.ROOT));
+    }
+
+    /** "sources": {"ui": ""} or ["ui"]; before it was "ui": "ui" (or "uiDir"). The value of a folder is not used. */
+    private void readSources(Map<String, Object> m) {
+        List<Path> dirs = new ArrayList<>();
+        Object v = m.get("sources");
+        Collection<?> folders = v instanceof Map<?, ?> ? ((Map<?, ?>) v).keySet() : v instanceof List<?> ? (List<?>) v : Collections.emptyList();
+        for (Object f : folders) if (f instanceof String && !((String) f).trim().isEmpty()) dirs.add(path(((String) f).trim()));
+        if (dirs.isEmpty()) {
+            for (String old : new String[] { "uiDir", "ui" }) {
+                String s = key(m, String.class, old);
+                if (s == null) continue;
+                dirs.add(path(s));
+                oldNames.add("\"" + old + "\" is now \"sources\"");
+                break;
+            }
+        }
+        if (dirs.isEmpty()) return;
+        uiDir = dirs.get(0);
+        moreSources = new ArrayList<>(dirs.subList(1, dirs.size()));
+    }
+
+    private static List<String> strings(Map<String, Object> m, String... names) {
+        List<String> out = new ArrayList<>();
+        List<?> list = key(m, List.class, names);
+        if (list != null) for (Object v : list) if (v instanceof String && !((String) v).trim().isEmpty()) out.add(((String) v).trim());
+        return out;
     }
 }

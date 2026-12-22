@@ -1491,14 +1491,7 @@ public final class Permissions {
     private static List<Path> collectLynjFiles(LynProject project) {
         Set<Path> out = new TreeSet<>();
         out.addAll(project.compiledFiles().keySet());
-        Path uiDir = project.config().uiDir;
-        if (uiDir != null && Files.isDirectory(uiDir)) {
-            try (Stream<Path> s = Files.walk(uiDir)) {
-                s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".lynj"))
-                 .map(p -> p.toAbsolutePath().normalize())
-                 .forEach(out::add);
-            } catch (IOException ignored) {}
-        }
+        out.addAll(project.files());
         return new ArrayList<>(out);
     }
 
