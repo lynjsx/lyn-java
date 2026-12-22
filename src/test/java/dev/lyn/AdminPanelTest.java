@@ -138,11 +138,13 @@ public final class AdminPanelTest {
         ok(body.contains("Access Control"), "Access Control tab present");
         ok(body.contains("Tab Docs"), "Contextual Tab Docs toggle present");
         ok(body.contains("id=\"btn-docs\""), "Topbar Docs button present");
-        ok(body.contains(".lynj"), "Admin Docs reference .lynj extension");
-        ok(!body.contains(".lynjava"), "Admin Docs must never reference .lynjava");
+        String docs = t.get("/_lyn/admin/api/docs", Java8.mapOf("X-Lyn-Admin", "1")).assertOk().body();
+        ok(docs.contains(".lynj"), "Admin Docs reference .lynj extension");
+        ok(!docs.contains(".lynjava"), "Admin Docs must never reference .lynjava");
         for (String docKey : Arrays.asList("quickstart", "discovery", "attributes", "groups", "types", "fields", "csv", "rbac", "security")) {
-            ok(body.contains("id: '" + docKey + "'"), "Doc section present: " + docKey);
+            ok(docs.contains("\"id\":\"" + docKey + "\""), "Doc section present: " + docKey);
         }
+        assertNoEmojisOrUiGlyphs(docs, "/_lyn/admin Docs");
         ok(body.contains("rbacSelectedRoleId = newId;"), "rbacCreateRole auto-select fix present");
         assertNoEmojisOrUiGlyphs(body, "/_lyn/admin HTML");
 
@@ -265,7 +267,7 @@ public final class AdminPanelTest {
         LynAppTester t = new LynAppTester(app);
 
         Map<String, Object> schema = t.get("/_lyn/admin/api/schema", adminHeaders()).assertOk().jsonMap();
-        eq("lyn-java", schema.get("framework"), "Schema reports lyn-java framework");
+        eq("lyn-java", ((Map<String, Object>) schema.get("framework")).get("id"), "Schema reports lyn-java framework");
         List<Map<String, Object>> groups = (List<Map<String, Object>>) schema.get("groups");
         List<Map<String, Object>> items = (List<Map<String, Object>>) schema.get("items");
 
@@ -357,7 +359,7 @@ public final class AdminPanelTest {
         // Logged out: /_lyn/admin renders built-in login page with ONLY admin account in dev quick picker
         LynAppTester.Result loginPage = t.get("/_lyn/admin").assertOk();
         loginPage.assertSee("Sign in to Lyn Admin")
-                 .assertSee("Localhost Dev Quick Admin Sign-In")
+                 .assertSee("\"devAccounts\":[{\"id\":")
                  .assertSee("Alice Admin")
                  .assertDontSee("Bob Viewer");
 
@@ -443,7 +445,7 @@ public final class AdminPanelTest {
         // Quick dev login strictly disabled in production
         t.request("POST", "/_lyn/admin/api/dev-login", adminJsonHeaders(),
             "{\"id\":\"1\"}".getBytes(StandardCharsets.UTF_8)).assertStatus(403);
-        t.get("/_lyn/admin/login").assertOk().assertDontSee("Localhost Dev Quick Admin Sign-In");
+        t.get("/_lyn/admin/login").assertOk().assertSee("\"devAccounts\":[]");
 
         // Env password login works
         LynAppTester.Result envLogin = t.request("POST", "/_lyn/admin/api/login", adminJsonHeaders(),

@@ -1421,20 +1421,21 @@ public final class HardeningRound2Test {
     }
 
     private static void csvExportIsNeutralised() throws Exception {
-        String html;
-        try (InputStream in = AdminPanel.class.getResourceAsStream("/dev/lyn/admin/admin.html")) {
-            html = new String(Java8.readAllBytes(in), StandardCharsets.UTF_8);
+        String html = dev.lyn.studio.SharedUi.file("admin.html");
+        // exportCsv() of the shared page escapes each cell with these two
+        StringBuilder fn = new StringBuilder();
+        for (String line : html.split("\n")) {
+            String l = line.trim();
+            if (l.startsWith("const csvText = ") || l.startsWith("const escCsv = ")) fn.append(l).append('\n');
         }
-        int at = html.indexOf("function csvCell(");
-        ok(at > 0, "admin.html has a csvCell() helper for exports");
-        String fn = html.substring(at, html.indexOf("\n}", at) + 2);
-        String js = fn + "\nconsole.log(JSON.stringify(['=1+1','+1','-cmd','@x','\\tx','\\r=x','  =1','-5','-5.25','+49 170','1e3',-7,null,'a\"b','ok'].map(csvCell)));";
+        ok(fn.indexOf("csvText = ") > 0 && fn.indexOf("escCsv = ") > 0, "admin.html has csvText and escCsv for exports");
+        String js = fn + "console.log(JSON.stringify(['=1+1','+1+1','-cmd','@x','\\tx','\\r=x','  =1','-5','-5.25','+49 170','1e3',-7,null,'a\"b','ok'].map(escCsv)));";
         Process p = new ProcessBuilder("node", "-e", js).redirectErrorStream(true).start();
         p.getOutputStream().close();
         String out = new String(Java8.readAllBytes(p.getInputStream()), StandardCharsets.UTF_8).trim();
         eq(0, p.waitFor(), "node ran: " + out);
-        eq("[\"\\\"'=1+1\\\"\",\"\\\"'+1\\\"\",\"\\\"'-cmd\\\"\",\"\\\"'@x\\\"\",\"\\\"'\\tx\\\"\",\"\\\"'\\r=x\\\"\",\"\\\"'  =1\\\"\",\"\\\"-5\\\"\",\"\\\"-5.25\\\"\",\"\\\"'+49 170\\\"\",\"\\\"1e3\\\"\",\"\\\"-7\\\"\",\"\\\"\\\"\",\"\\\"a\\\"\\\"b\\\"\",\"\\\"ok\\\"\"]",
+        eq("[\"\\\"'=1+1\\\"\",\"\\\"'+1+1\\\"\",\"\\\"'-cmd\\\"\",\"\\\"'@x\\\"\",\"\\\"'\\tx\\\"\",\"\\\"'\\r=x\\\"\",\"\\\"'  =1\\\"\",\"\\\"-5\\\"\",\"\\\"-5.25\\\"\",\"\\\"'+49 170\\\"\",\"\\\"1e3\\\"\",\"\\\"-7\\\"\",\"\\\"\\\"\",\"\\\"a\\\"\\\"b\\\"\",\"\\\"ok\\\"\"]",
             out, "Formula-like cells get a leading apostrophe, negative numbers don't");
-        ok(html.contains("rows.map(r => cols.map(c => csvCell("), "exportCsv() uses it for every cell");
+        ok(html.contains("cols.map(escCsv)") && html.contains("rows.map(r => cols.map(c => escCsv("), "exportCsv() uses it for every cell");
     }
 }

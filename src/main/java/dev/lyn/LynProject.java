@@ -196,6 +196,10 @@ public final class LynProject {
         public String docSummary() { return docSummary; }
         public String file() { return file; }
         public int line() { return line; }
+        private List<String> middleware = Collections.emptyList();
+        /** {@code @Middleware} names, outermost first. */
+        public List<String> middleware() { return middleware; }
+        public AdminFnEntry middleware(List<String> names) { this.middleware = names == null ? Collections.<String>emptyList() : new ArrayList<>(names); return this; }
     }
 
     public static final class RenderResult {
@@ -732,7 +736,7 @@ public final class LynProject {
                             newAdminOnly.add(new AdminFnEntry(
                                 fn.name, instance, m, fn.params, fn.auth, fn.rateLimit,
                                 fn.permissions, fn.admin, fn.docSummary, path.toString(), fn.line
-                            ));
+                            ).middleware(fn.middleware));
                             continue;
                         }
                         // private/protected helpers stay server-only: never reachable through /_lyn/rpc
@@ -995,7 +999,7 @@ public final class LynProject {
             Map<String, FnDef> fns = new HashMap<>();
             for (FnDef fn : cf.analysis().functions()) {
                 String guards = guardsOf(fn.auth, fn.permissions, fn.rateLimit);
-                if (fn.isPrivate && !fn.middleware.isEmpty() && fn.route == null) {
+                if (fn.isPrivate && !fn.middleware.isEmpty() && fn.route == null && fn.admin == null) {
                     errors.add(new CompileError("@Middleware on " + fn.name + "() never runs: it is private, so only your server code calls it, and middleware runs on requests", cf.file(), fn.line, 1));
                 }
                 if (fn.isPrivate && !guards.isEmpty() && fn.route == null && fn.admin == null) {

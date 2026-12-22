@@ -182,6 +182,7 @@ public final class Permissions {
         GRANTED.remove();
         CACHE.clear();
         tablesEnsured = false;
+        tablesSeen = null;
         synchronized (MEM_LOCK) {
             MEM_ROLE_SEQ.set(0);
             MEM_GROUP_SEQ.set(0);
@@ -324,12 +325,27 @@ public final class Permissions {
 
     public static boolean hasTables() {
         if (!useDb()) return false;
+        // Asked for on every page, and each question to a SQLite file runs the sqlite3 program
+        long generation = LynDb.generation(), now = System.currentTimeMillis();
+        TablesSeen seen = tablesSeen;
+        if (seen != null && seen.generation == generation && now - seen.at < DB_CACHE_MS && now >= seen.at) return seen.found;
+        boolean found;
         try {
-            return LynDb.hasTable(TABLE_ROLES) && LynDb.hasTable(TABLE_ROLE_PERMISSIONS);
+            found = LynDb.hasTable(TABLE_ROLES) && LynDb.hasTable(TABLE_ROLE_PERMISSIONS);
         } catch (RuntimeException e) {
             return false;
         }
+        tablesSeen = new TablesSeen(generation, now, found);
+        return found;
     }
+
+    private static final class TablesSeen {
+        final long generation, at;
+        final boolean found;
+        TablesSeen(long generation, long at, boolean found) { this.generation = generation; this.at = at; this.found = found; }
+    }
+
+    private static volatile TablesSeen tablesSeen;
 
     /** Creates the 7 RBAC tables idempotently when a DB is connected (no-op in memory mode). */
     public static synchronized void ensureTables() {
@@ -403,6 +419,7 @@ public final class Permissions {
             + "UNIQUE(user_id, role_id));"
         );
         tablesEnsured = true;
+        tablesSeen = null;
     }
 
     // -------------------------------------------------------------------------
@@ -575,6 +592,7 @@ public final class Permissions {
                 entry.put("category", !cat.isEmpty() ? cat : categoryOf(single));
                 entry.put("description", desc);
                 entry.put("isCustom", isCustom);
+                entry.put("custom", isCustom);
                 entry.put("sources", new ArrayList<Map<String, Object>>());
                 catalog.put(single, entry);
             } else {
@@ -589,6 +607,7 @@ public final class Permissions {
                 }
                 if (isCustom) {
                     entry.put("isCustom", true);
+                    entry.put("custom", true);
                 }
             }
             List<Map<String, Object>> sources = (List<Map<String, Object>>) entry.get("sources");
@@ -646,7 +665,8 @@ public final class Permissions {
                     "label", finalLabel,
                     "category", finalCat,
                     "description", finalDesc,
-                    "isCustom", true
+                    "isCustom", true,
+                    "custom", true
                 ));
             }
         }
@@ -656,7 +676,8 @@ public final class Permissions {
             "label", finalLabel,
             "category", finalCat,
             "description", finalDesc,
-            "isCustom", true
+            "isCustom", true,
+            "custom", true
         );
     }
 

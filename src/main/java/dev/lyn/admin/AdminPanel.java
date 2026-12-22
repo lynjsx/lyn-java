@@ -24,18 +24,18 @@ import dev.lyn.json.LynJson;
 import dev.lyn.runtime.ComponentContext;
 import dev.lyn.runtime.ContextStore;
 import dev.lyn.runtime.ServerRegistry;
+import dev.lyn.studio.Attributes;
+import dev.lyn.studio.PortInfo;
+import dev.lyn.studio.SharedUi;
 import dev.lyn.util.Java8;
 import dev.lyn.util.LogText;
 
-import java.io.*;
 import java.lang.reflect.Method;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -75,8 +75,15 @@ public final class AdminPanel {
         Object authenticate(String identifier, String password, LynRequest request);
     }
 
+    /** Runs {@code inner} inside a route's {@code @Middleware}. {@link LynApp#admin(Config)} supplies it. */
+    @FunctionalInterface
+    public interface MiddlewareRunner {
+        LynResponse run(List<String> names, LynRequest request, Function<LynRequest, LynResponse> inner);
+    }
+
     public static final class Config {
-        private String title = "Lyn Admin";
+        private String title;
+        private String defaultTitle = "Lyn Admin";
         private Predicate<LynRequest> guard;
         private String ability;
         private Authenticator authenticate;
@@ -89,9 +96,15 @@ public final class AdminPanel {
         private String prefix = PREFIX;
         private String rpcPath = "/_lyn/rpc";
         private Supplier<String> studioUrl;
+        private MiddlewareRunner middleware;
 
         public Config title(String title) {
             if (title != null && !title.trim().isEmpty()) this.title = title.trim();
+            return this;
+        }
+        /** The title without a {@link #title(String)}: "&lt;name&gt; Admin" when lyn.json names the app. */
+        public Config defaultTitle(String title) {
+            if (title != null && !title.trim().isEmpty()) this.defaultTitle = title.trim();
             return this;
         }
         public Config guard(Predicate<LynRequest> guard) { this.guard = guard; return this; }
@@ -129,6 +142,7 @@ public final class AdminPanel {
         }
         public Config studioUrl(Supplier<String> studioUrl) { this.studioUrl = studioUrl; return this; }
         public Config studioUrl(String url) { this.studioUrl = () -> url; return this; }
+        public Config middleware(MiddlewareRunner middleware) { this.middleware = middleware; return this; }
 
         public Predicate<LynRequest> guard() { return guard; }
         public String ability() { return ability; }
@@ -154,6 +168,12 @@ public final class AdminPanel {
             this.adminFn = adminFn;
             this.registered = registered;
             this.meta = meta;
+        }
+
+        List<String> middleware() {
+            if (endpoint != null) return endpoint.middleware();
+            if (rpc != null) return rpc.middleware();
+            return adminFn != null ? adminFn.middleware() : Collections.<String>emptyList();
         }
     }
 
@@ -188,11 +208,12 @@ public final class AdminPanel {
     private final String prefix;
     private final String rpcPath;
     private final Supplier<String> studioUrl;
+    private final MiddlewareRunner middleware;
 
     public AdminPanel(LynProject project, Config cfg) {
         Config c = cfg != null ? cfg : new Config();
         this.project = project;
-        this.title = c.title;
+        this.title = c.title != null ? c.title : c.defaultTitle;
         this.guard = c.guard;
         this.ability = c.ability;
         this.authenticate = c.authenticate;
@@ -206,6 +227,7 @@ public final class AdminPanel {
         this.prefix = c.prefix;
         this.rpcPath = c.rpcPath;
         this.studioUrl = c.studioUrl;
+        this.middleware = c.middleware;
     }
 
     public String prefix() { return prefix; }
@@ -424,7 +446,8 @@ public final class AdminPanel {
                 null,
                 af.docSummary(),
                 project.displayPath(Paths.get(af.file())) + ":" + af.line(),
-                "attribute"
+                "attribute",
+                Attributes.of(af.auth(), af.rateLimit(), af.middleware(), af.admin(), af.permissions())
             );
             if (filterByCurrentUser && !canUserAccessItem(item, activeUser)) continue;
             items.add(item);
@@ -468,16 +491,16 @@ public final class AdminPanel {
                 gm.put("order", reg != null ? reg.order() : (itemGroupOrder != null ? itemGroupOrder : itemOrder));
                 gm.put("description", reg != null ? reg.description() : "");
                 gm.put("count", 0);
-                gm.put("types", new LinkedHashMap<String, Integer>());
+                gm.put("types", new ArrayList<String>());
                 groupMap.put(key, gm);
             } else if (reg == null && itemGroupOrder != null && itemGroupOrder < toInt(gm.get("order"), 100)) {
                 gm.put("order", itemGroupOrder);
             }
             gm.put("count", toInt(gm.get("count"), 0) + 1);
             @SuppressWarnings("unchecked")
-            Map<String, Integer> types = (Map<String, Integer>) gm.get("types");
+            List<String> types = (List<String>) gm.get("types");
             String t = strVal(item.get("type"));
-            types.put(t, types.getOrDefault(t, 0) + 1);
+            if (!types.contains(t)) types.add(t);
         }
 
         List<Map<String, Object>> groups = new ArrayList<>(groupMap.values());
@@ -496,14 +519,14 @@ public final class AdminPanel {
         if (ep.admin() != null) {
             if (ep.admin().hidden) return null;
             return buildItem(id, "endpoint", ep.name(), ep.method(), ep.fnParams(), ep.auth(), ep.permissions(),
-                ep.admin(), ep, primaryMethod, ep.docSummary(), source, "attribute");
+                ep.admin(), ep, primaryMethod, ep.docSummary(), source, "attribute", Attributes.of(ep));
         }
         if (!includeAll && !(autoDiscover && matchesConvention(ep.name(), ep.pattern(), ep.auth()))) {
             return null;
         }
         AdminMeta inferred = inferMeta(ep.name(), ep.method(), ep.fnParams(), ep, primaryMethod);
         return buildItem(id, "endpoint", ep.name(), ep.method(), ep.fnParams(), ep.auth(), ep.permissions(),
-            inferred, ep, primaryMethod, ep.docSummary(), source, includeAll ? "all" : "convention");
+            inferred, ep, primaryMethod, ep.docSummary(), source, "convention", Attributes.of(ep));
     }
 
     private Map<String, Object> inspectRpc(ServerRegistry.Entry rpc) {
@@ -512,14 +535,14 @@ public final class AdminPanel {
         if (rpc.admin() != null) {
             if (rpc.admin().hidden) return null;
             return buildItem(id, "rpc", rpc.name(), rpc.method(), rpc.params(), rpc.auth(), rpc.permissions(),
-                rpc.admin(), null, null, rpc.docSummary(), source, "attribute");
+                rpc.admin(), null, null, rpc.docSummary(), source, "attribute", Attributes.of(rpc));
         }
         if (!includeAll && !(autoDiscover && matchesConvention(rpc.name(), null, rpc.auth()))) {
             return null;
         }
         AdminMeta inferred = inferMeta(rpc.name(), rpc.method(), rpc.params(), null, "POST");
         return buildItem(id, "rpc", rpc.name(), rpc.method(), rpc.params(), rpc.auth(), rpc.permissions(),
-            inferred, null, null, rpc.docSummary(), source, includeAll ? "all" : "convention");
+            inferred, null, null, rpc.docSummary(), source, "convention", Attributes.of(rpc));
     }
 
     private boolean matchesConvention(String fnName, String path, AuthAnn auth) {
@@ -559,7 +582,7 @@ public final class AdminPanel {
             }
         }
 
-        String lower = fnName == null ? "" : fnName.toLowerCase(Locale.ROOT);
+        String lower = snake(fnName);
         String m = httpMethod == null ? "POST" : httpMethod.toUpperCase(Locale.ROOT);
         boolean hasParams = false;
         boolean hasUpload = false;
@@ -572,7 +595,7 @@ public final class AdminPanel {
         String pathLower = ep != null && ep.pattern() != null ? ep.pattern().toLowerCase(Locale.ROOT) : "";
         String type;
         if ((hasUpload && (lower + " " + pathLower).matches(".*(import|csv|bulk).*"))
-            || lower.matches("^(import_|csv_import|bulk_import|import[a-z]).*")) {
+            || lower.matches("^(import_|csv_import|bulk_import).*")) {
             type = Admin.IMPORT;
         } else if (lower.matches(".*(stats|metrics|kpi|summary|overview|counts).*")) {
             type = Admin.STATS;
@@ -602,7 +625,7 @@ public final class AdminPanel {
     private Map<String, Object> buildItem(String id, String kind, String fn, Method method, List<Param> declared,
                                           AuthAnn auth, List<PermissionAnn> permissions, AdminMeta admin,
                                           EndpointRoute ep, String primaryMethod, String docSummary,
-                                          String source, String discovery) {
+                                          String source, String discovery, List<String> attributes) {
         String itemTitle = (admin.title != null && !admin.title.trim().isEmpty()) ? admin.title.trim() : humanize(fn);
         String desc = !admin.description.isEmpty() ? admin.description : (docSummary != null ? docSummary : "");
         List<String> placeholders = ep != null ? ep.paramNames() : Collections.<String>emptyList();
@@ -646,7 +669,7 @@ public final class AdminPanel {
         item.put("type", admin.type);
         item.put("title", itemTitle);
         item.put("description", desc);
-        item.put("icon", admin.icon);
+        item.put("icon", orNull(admin.icon));
         item.put("order", admin.order);
         item.put("ability", authAbility);
         item.put("method", ep != null ? primaryMethod : "POST");
@@ -656,6 +679,7 @@ public final class AdminPanel {
         item.put("hasUpload", hasUpload);
         item.put("params", params);
         item.put("columns", new ArrayList<>(admin.columns));
+        item.put("attributes", attributes);
         item.put("source", source);
         item.put("confirm", admin.confirm);
         item.put("danger", admin.danger);
@@ -685,14 +709,14 @@ public final class AdminPanel {
 
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("id", "registered:" + reg.id());
-        item.put("kind", "admin_rpc");
+        item.put("kind", "registered");
         item.put("group", admin.group);
         item.put("groupSlug", slugify(admin.group));
         item.put("groupOrder", admin.groupOrder);
         item.put("type", admin.type);
         item.put("title", itemTitle);
         item.put("description", admin.description);
-        item.put("icon", admin.icon);
+        item.put("icon", orNull(admin.icon));
         item.put("order", admin.order);
         item.put("ability", admin.ability);
         item.put("method", "POST");
@@ -702,6 +726,7 @@ public final class AdminPanel {
         item.put("hasUpload", hasUpload);
         item.put("params", params);
         item.put("columns", new ArrayList<>(admin.columns));
+        item.put("attributes", Collections.emptyList());
         item.put("source", reg.source());
         item.put("confirm", admin.confirm);
         item.put("danger", admin.danger);
@@ -741,13 +766,7 @@ public final class AdminPanel {
                 ? strVal(ov.get("type")).trim().toLowerCase(Locale.ROOT)
                 : (isUpload ? "file" : inferInputType(name, typeKind));
 
-            String source = "arg";
-            if (ep != null) {
-                if (pathSet.contains(name)) source = "path";
-                else if (isUpload) source = "file";
-                else if (takesBody) source = "body";
-                else source = "query";
-            }
+            String source = isUpload ? "file" : pathSet.contains(name) ? "path" : ep == null || takesBody ? "body" : "query";
 
             List<Map<String, String>> options = normalizeOptions(ov.get("options"));
             if (!options.isEmpty() && !(ov.get("type") instanceof String && !strVal(ov.get("type")).isEmpty())) {
@@ -772,14 +791,14 @@ public final class AdminPanel {
             pm.put("name", name);
             pm.put("label", ov.get("label") instanceof String && !strVal(ov.get("label")).isEmpty() ? ov.get("label") : humanize(name));
             pm.put("javaType", javaType);
-            pm.put("typeKind", typeKind);
+            pm.put("valueType", typeKind);
             pm.put("input", input);
             pm.put("source", source);
             pm.put("required", required);
             pm.put("nullable", nullable);
             pm.put("default", finalDefault);
-            pm.put("placeholder", ov.get("placeholder") instanceof String ? ov.get("placeholder") : "");
-            pm.put("help", ov.get("help") instanceof String ? ov.get("help") : "");
+            pm.put("placeholder", orNull(ov.get("placeholder")));
+            pm.put("help", orNull(ov.get("help")));
             pm.put("options", options);
             pm.put("min", ov.get("min"));
             pm.put("max", ov.get("max"));
@@ -808,14 +827,14 @@ public final class AdminPanel {
             pm.put("name", spec.name);
             pm.put("label", ov.get("label") instanceof String && !strVal(ov.get("label")).isEmpty() ? ov.get("label") : humanize(spec.name));
             pm.put("javaType", spec.javaType);
-            pm.put("typeKind", typeKind);
+            pm.put("valueType", typeKind);
             pm.put("input", input);
-            pm.put("source", "arg");
+            pm.put("source", "UploadedFile".equals(spec.javaType) ? "file" : "body");
             pm.put("required", ov.get("required") instanceof Boolean ? ov.get("required") : spec.required);
             pm.put("nullable", spec.nullable);
             pm.put("default", ov.containsKey("default") ? ov.get("default") : spec.defaultValue);
-            pm.put("placeholder", ov.get("placeholder") instanceof String ? ov.get("placeholder") : "");
-            pm.put("help", ov.get("help") instanceof String ? ov.get("help") : "");
+            pm.put("placeholder", orNull(ov.get("placeholder")));
+            pm.put("help", orNull(ov.get("help")));
             pm.put("options", options);
             pm.put("min", ov.get("min"));
             pm.put("max", ov.get("max"));
@@ -866,6 +885,7 @@ public final class AdminPanel {
         if (t.equals("boolean") || t.equals("Boolean")) return "bool";
         if (t.equals("int") || t.equals("Integer") || t.equals("long") || t.equals("Long") || t.equals("short") || t.equals("byte")) return "int";
         if (t.equals("double") || t.equals("Double") || t.equals("float") || t.equals("Float") || t.equals("BigDecimal")) return "float";
+        if (t.equals("Object") || t.equals("java.lang.Object")) return "mixed";
         if (t.startsWith("List") || t.startsWith("Map") || t.startsWith("Set") || t.endsWith("[]")) return "array";
         return "string";
     }
@@ -874,13 +894,18 @@ public final class AdminPanel {
         if ("bool".equals(typeKind)) return "checkbox";
         if ("int".equals(typeKind) || "float".equals(typeKind)) return "number";
         if ("array".equals(typeKind)) return "json";
-        String low = name == null ? "" : name.toLowerCase(Locale.ROOT);
-        if (low.contains("password") || low.contains("secret") || low.contains("token")) return "password";
+        String low = snake(name);
+        if (low.matches(".*(password|passwd|secret|token).*")) return "password";
         if (low.contains("email")) return "email";
-        if (low.contains("url") || low.contains("uri") || low.contains("link") || low.contains("website")) return "url";
-        if (low.endsWith("date") && !low.contains("datetime")) return "date";
-        if (low.matches(".*(body|content|message|description|notes|bio|reason|markdown|html|sql|csv).*")) return "textarea";
+        if (low.matches("(.*_)?date")) return "date";
+        if (low.matches("(.*_)?(url|uri|link)|.*(website|endpoint|webhook).*")) return "url";
+        if (low.matches(".*(body|content|description|notes|bio|message|reason|sql|json|payload|markdown|html|csv).*")) return "textarea";
         return "text";
+    }
+
+    /** {@code dueDate} as {@code due_date}, so that names are recognised in Java's spelling as in the other languages'. */
+    private static String snake(String name) {
+        return name == null ? "" : name.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(Locale.ROOT);
     }
 
     private static String defaultSubmitLabel(String type) {
@@ -899,6 +924,7 @@ public final class AdminPanel {
         try {
             if ("schema".equals(action)) return apiSchema(req, activeUser, rawUser);
             if ("invoke".equals(action)) return apiInvoke(req, rawUser);
+            if ("docs".equals(action)) return apiDocs(req);
             if (action.equals("rbac") || action.startsWith("rbac/")) {
                 // Opening the console is one thing, deciding who may do what another
                 if (!isFullAdmin(rawUser) && !LynAuth.can(RBAC_PERMISSION, rawUser)) {
@@ -952,14 +978,15 @@ public final class AdminPanel {
         out.put("ok", true);
         out.put("title", title);
         out.put("prefix", prefix);
-        out.put("framework", "lyn-java");
-        out.put("javaVersion", System.getProperty("java.version"));
         out.put("rpcPath", rpcPath);
         out.put("studioUrl", sUrl);
         out.put("mode", hasExplicitAuth() ? "guarded" : "dev-loopback");
         out.put("loggedIn", activeUser != null);
         out.put("loginAvailable", hasAuthBackend());
         out.put("user", activeUser);
+        out.put("framework", PortInfo.framework());
+        out.put("features", PortInfo.ADMIN_FEATURES);
+        out.put("text", PortInfo.adminText());
         out.put("rbacSummary", Java8.linkedMap(
             "permissions", permObjects.size(),
             "roles", rolesCount,
@@ -976,6 +1003,66 @@ public final class AdminPanel {
         out.put("groups", groups);
         out.put("items", items);
         return LynResponse.json(out);
+    }
+
+    /** The Docs tab: guide sections for Lyn Java, in the shared page's markup. */
+    private static LynResponse apiDocs(LynRequest req) {
+        if (!"GET".equals(req.method)) {
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "GET"));
+        }
+        return LynResponse.json(Java8.linkedMap("ok", true, "sections", PortInfo.adminDocs()));
+    }
+
+    /** What a middleware answered in place of the function, in the invoke envelope. */
+    private static LynResponse middlewareAnswer(LynResponse res, Object body, double ms) {
+        String error = null;
+        if (body instanceof Map<?, ?>) error = orNull(((Map<?, ?>) body).get("error"));
+        else if (body instanceof String && ((String) body).length() <= 300 && !((String) body).contains("<")) error = orNull(body);
+        return LynResponse.json(Java8.linkedMap(
+            "ok", false,
+            "status", res.status,
+            "error", error != null ? error : "Refused by middleware (HTTP " + res.status + ")",
+            "durationMs", ms
+        ), res.status);
+    }
+
+    /** Every field's problems as a list: validate() keeps the first one as text. */
+    private static Map<String, Object> errorLists(Map<String, Object> errors) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : errors.entrySet()) {
+            out.put(e.getKey(), e.getValue() instanceof Collection<?> ? e.getValue() : Collections.singletonList(e.getValue()));
+        }
+        return out;
+    }
+
+    /** Runs the target inside its {@code @Middleware}, after the target's own guards as on its public route. */
+    private Object throughMiddleware(HandlerTarget target, LynRequest req, Object user, Supplier<Object> call) {
+        List<String> names = target.middleware();
+        if (names.isEmpty()) return call.get();
+        if (middleware == null) {
+            // Fail closed: a function that names a middleware must not run without it
+            throw new IllegalStateException("@Middleware on " + target.meta.get("fn") + "() needs a console opened with app.admin()");
+        }
+        ServerRegistry registry = project.serverRegistry();
+        if (target.endpoint != null) {
+            registry.checkAuth(target.endpoint.auth(), user);
+            registry.checkPermissions(target.endpoint.permissions(), user);
+        } else if (target.rpc != null) {
+            registry.checkAuth(target.rpc.auth(), user);
+            registry.checkPermissions(target.rpc.permissions(), user);
+        } else {
+            registry.checkAuth(target.adminFn.auth(), user);
+            registry.checkPermissions(target.adminFn.permissions(), user);
+        }
+        final Object[] box = new Object[1];
+        final LynResponse done = LynResponse.text("", 200);
+        LynResponse res = middleware.run(names, req, r -> { box[0] = call.get(); return done; });
+        return res == done ? box[0] : new MiddlewareAnswer(res);
+    }
+
+    private static final class MiddlewareAnswer {
+        final LynResponse response;
+        MiddlewareAnswer(LynResponse response) { this.response = response; }
     }
 
     @SuppressWarnings("unchecked")
@@ -1004,7 +1091,7 @@ public final class AdminPanel {
         long t0 = System.nanoTime();
         ComponentContext ctx = new ComponentContext(new ContextStore(), project.liveHub(), rawUser);
         try {
-            Object result = ComponentContext.withContext(ctx, () -> {
+            Object result = ComponentContext.withContext(ctx, () -> throughMiddleware(target, req, rawUser, () -> {
                 if (target.registered != null) {
                     try {
                         return target.registered.handler().invoke(new LinkedHashMap<>(args), req);
@@ -1039,11 +1126,11 @@ public final class AdminPanel {
                     );
                 }
                 throw new HttpError("No handler bound for " + id, 500);
-            });
+            }));
 
             double ms = Math.round(((System.nanoTime() - t0) / 1_000_000.0) * 100.0) / 100.0;
-            if (result instanceof LynResponse) {
-                LynResponse lr = (LynResponse) result;
+            if (result instanceof LynResponse || result instanceof MiddlewareAnswer) {
+                LynResponse lr = result instanceof LynResponse ? (LynResponse) result : ((MiddlewareAnswer) result).response;
                 Object bodyVal = lr.body();
                 try {
                     String s = lr.body().trim();
@@ -1051,6 +1138,7 @@ public final class AdminPanel {
                         bodyVal = LynJson.parse(s);
                     }
                 } catch (Exception ignored) {}
+                if (result instanceof MiddlewareAnswer && lr.status >= 400) return middlewareAnswer(lr, bodyVal, ms);
                 return LynResponse.json(Java8.linkedMap(
                     "ok", lr.status < 400,
                     "status", lr.status,
@@ -1070,7 +1158,7 @@ public final class AdminPanel {
                 "ok", false,
                 "status", 422,
                 "error", ve.getMessage(),
-                "errors", ve.errors,
+                "errors", errorLists(ve.errors),
                 "durationMs", ms
             ), 422);
         } catch (HttpError he) {
@@ -1268,6 +1356,7 @@ public final class AdminPanel {
         return ids != null ? ids : Collections.<Integer>emptyList();
     }
 
+    @SuppressWarnings("unchecked")
     private LynResponse apiRbacInspect(LynRequest req) {
         if (!"GET".equals(req.method)) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "GET"));
@@ -1287,7 +1376,13 @@ public final class AdminPanel {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", true);
-        out.putAll(info);
+        Map<String, Object> user = (Map<String, Object>) info.get("user");
+        out.put("user", Java8.linkedMap("id", accountId(user), "name", user.get("name"), "email", user.get("email"), "role", user.get("role")));
+        out.put("roles", info.get("roles"));
+        out.put("groups", info.get("groups"));
+        out.put("effectivePermissions", info.get("permissions"));
+        out.put("permissions", info.get("permissions")); // the shared page reads this name
+        if (info.containsKey("check")) out.put("check", info.get("check"));
         return LynResponse.json(out);
     }
 
@@ -1468,7 +1563,7 @@ public final class AdminPanel {
         // Guesses at one account are limited whatever address they come from, except from an address its owner has
         // signed in from: an attack must not lock them out
         String account = LynAuth.hmacHex("lyn-admin-login:" + identity.toLowerCase(Locale.ROOT), LynAuth.secret());
-        long accountRetry = KNOWN_ADDRESSES.contains(account + "|" + address) ? 0L : accountLimitedFor(account);
+        long accountRetry = isKnownAddress(account + "|" + address) ? 0L : accountLimitedFor(account);
         if (accountRetry > 0) {
             return LynResponse.json(
                 Java8.linkedMap("ok", false, "error", "Too many failed sign-ins for this account. Try again in " + accountRetry + "s."),
@@ -1572,8 +1667,12 @@ public final class AdminPanel {
         }
 
         // The address keeps its count: clearing it let anyone with an account of their own guess at others without limit
-        if (KNOWN_ADDRESSES.size() >= 10_000) KNOWN_ADDRESSES.clear();
-        KNOWN_ADDRESSES.add(account + "|" + address);
+        if (KNOWN_ADDRESSES.size() >= 10_000) {
+            long oldest = System.currentTimeMillis() - KNOWN_ADDRESS_MS;
+            KNOWN_ADDRESSES.values().removeIf(since -> since < oldest);
+            if (KNOWN_ADDRESSES.size() >= 10_000) KNOWN_ADDRESSES.clear();
+        }
+        KNOWN_ADDRESSES.put(account + "|" + address, System.currentTimeMillis());
         String cookie = buildSessionCookie(user, session, req);
         return LynResponse.json(Java8.linkedMap("ok", true, "user", user), 200, Java8.mapOf("Set-Cookie", cookie));
     }
@@ -1724,10 +1823,17 @@ public final class AdminPanel {
     }
 
     private static final int ACCOUNT_FAILURES_MAX = 20;
-    private static final long ACCOUNT_WINDOW_MS = 15 * 60_000L;
+    private static final long ACCOUNT_WINDOW_MS = 300_000L;
     /** Recent failed sign-ins per account (an HMAC of its name), and addresses a right password has come from. */
     private static final Map<String, Deque<Long>> ACCOUNT_FAILURES = new ConcurrentHashMap<>();
-    private static final Set<String> KNOWN_ADDRESSES = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private static final Map<String, Long> KNOWN_ADDRESSES = new ConcurrentHashMap<>();
+    private static final long KNOWN_ADDRESS_MS = 30L * 24 * 3600_000L;
+
+    /** Whether a right password for the account has come from this address in the last 30 days. */
+    private static boolean isKnownAddress(String key) {
+        Long since = KNOWN_ADDRESSES.get(key);
+        return since != null && since > System.currentTimeMillis() - KNOWN_ADDRESS_MS;
+    }
 
     private static long accountLimitedFor(String account) {
         Deque<Long> q = ACCOUNT_FAILURES.get(account);
@@ -1846,82 +1952,23 @@ public final class AdminPanel {
     }
 
     // -------------------------------------------------------------------------
-    // HTML Templates (pure inline SVG icons — zero emojis or Unicode UI glyphs)
+    // Pages (lyn-php's, shared by every port: src/main/resources/dev/lyn/studio/ui)
 
-    private String renderAdminHtml() {
-        String tpl = loadTemplate("admin.html");
-        return tpl
-            .replace("__ADMIN_TITLE__", LynProject.escHtml(title))
-            .replace("__ADMIN_PREFIX__", LynProject.escHtml(prefix))
-            .replace("__BASE_JSON__", LynJson.quote(prefix));
-    }
+    private String renderAdminHtml() { return SharedUi.adminPage(title, prefix); }
+
+    private String renderForbiddenHtml(String reason) { return SharedUi.adminForbiddenPage(title, prefix, reason); }
 
     private String renderLoginHtml(LynRequest req) {
-        String tpl = loadTemplate("login.html");
-        String sUrl = studioUrl != null ? studioUrl.get() : null;
-        String studioLink = "";
-        if (sUrl != null && !sUrl.isEmpty()) {
-            studioLink = "<a class=\"pill\" href=\"" + LynProject.escHtml(sUrl) + "\">"
-                + "<span>Studio</span>"
-                + "<svg class=\"ico\" width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6\"/><polyline points=\"15 3 21 3 21 9\"/><line x1=\"10\" y1=\"14\" x2=\"21\" y2=\"3\"/></svg>"
-                + "</a>";
+        List<Map<String, Object>> accounts = new ArrayList<>();
+        for (Map<String, Object> acc : devAdminAccounts(req)) {
+            accounts.add(Java8.linkedMap(
+                "id", strVal(accountId(acc)),
+                "name", orNull(acc.get("name")),
+                "email", orNull(acc.get("email")),
+                "role", orNull(acc.get("role"))
+            ));
         }
-
-        String devPickerHtml = "";
-        List<Map<String, Object>> devAdmins = devAdminAccounts(req);
-        if (!devAdmins.isEmpty()) {
-            StringBuilder sb = new StringBuilder();
-            sb.append("<div class=\"dev-box\">")
-              .append("<div class=\"dev-head\">")
-              .append("<svg class=\"ico\" width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><polygon points=\"13 2 3 14 12 14 11 22 21 10 12 10 13 2\"/></svg>")
-              .append("<span>Localhost Dev Quick Admin Sign-In</span></div>")
-              .append("<div class=\"dev-list\">");
-            for (Map<String, Object> acc : devAdmins) {
-                Object aid = acc.get(LynAuth.idColumn()) != null ? acc.get(LynAuth.idColumn()) : acc.get("id");
-                String idStr = aid == null ? "" : String.valueOf(aid);
-                String email = strVal(acc.get("email"));
-                String name = strVal(acc.get("name"));
-                if (name.isEmpty()) name = !email.isEmpty() ? email : ("#" + idStr);
-                String role = strVal(acc.get("role"));
-                sb.append("<button type=\"button\" class=\"dev-acc\" data-dev-id=\"").append(LynProject.escHtml(idStr)).append("\">")
-                  .append("<span class=\"dev-acc-info\"><strong>").append(LynProject.escHtml(name)).append("</strong>")
-                  .append("<span class=\"dev-acc-mail\">").append(LynProject.escHtml(email)).append("</span></span>")
-                  .append("<span class=\"dev-acc-right\"><span class=\"badge-admin\">").append(LynProject.escHtml(role)).append("</span>")
-                  .append("<span class=\"dev-go\">Sign In</span></span>")
-                  .append("</button>");
-            }
-            sb.append("</div></div>");
-            devPickerHtml = sb.toString();
-        }
-
-        return tpl
-            .replace("__ADMIN_TITLE__", LynProject.escHtml(title))
-            .replace("__ADMIN_PREFIX__", LynProject.escHtml(prefix))
-            .replace("__STUDIO_LINK__", studioLink)
-            .replace("__DEV_PICKER__", devPickerHtml)
-            .replace("__BASE_JSON__", LynJson.quote(prefix));
-    }
-
-    private String renderForbiddenHtml(String reason) {
-        String tpl = loadTemplate("forbidden.html");
-        return tpl
-            .replace("__ADMIN_TITLE__", LynProject.escHtml(title))
-            .replace("__FORBIDDEN_REASON__", LynProject.escHtml(reason))
-            .replace("__BASE_JSON__", LynJson.quote(prefix));
-    }
-
-    private static String loadTemplate(String name) {
-        String resPath = "/dev/lyn/admin/" + name;
-        try (InputStream is = AdminPanel.class.getResourceAsStream(resPath)) {
-            if (is != null) {
-                return new String(Java8.readAllBytes(is, 2L * 1024 * 1024), StandardCharsets.UTF_8);
-            }
-        } catch (IOException ignored) {}
-        Path disk = Paths.get("src/main/resources/dev/lyn/admin/" + name);
-        if (Files.isRegularFile(disk)) {
-            try { return Java8.readString(disk); } catch (IOException ignored) {}
-        }
-        throw new IllegalStateException("Missing Lyn Admin template resource: " + resPath);
+        return SharedUi.adminLoginPage(title, prefix, orNull(studioUrl != null ? studioUrl.get() : null), accounts);
     }
 
     // -------------------------------------------------------------------------
@@ -2019,6 +2066,10 @@ public final class AdminPanel {
             sb.append(Character.toUpperCase(p.charAt(0))).append(p.substring(1).toLowerCase(Locale.ROOT));
         }
         return sb.toString();
+    }
+
+    private static String orNull(Object o) {
+        return o == null || String.valueOf(o).isEmpty() ? null : String.valueOf(o);
     }
 
     private static String strVal(Object o) {

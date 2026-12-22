@@ -69,10 +69,11 @@ public final class LynApp {
         this.studio = new LynStudio(project, profiler).app(this::middlewareNames, this::effectiveUser);
         if (config.dev && !LynConfig.isProductionEnv()) {
             this.adminPanel = new AdminPanel(project, AdminPanel.config()
-                .title(adminTitle())
+                .defaultTitle(adminTitle())
                 .allowLoopbackDev(true)
                 .rpcPath(config.rpcPath)
                 .studioUrl(() -> studioOn() ? LynStudio.PREFIX : null)
+                .middleware(this::withRouteMiddleware)
             );
         }
         runBootstrap();
@@ -162,7 +163,7 @@ public final class LynApp {
      * MUST be configured (fail-closed).
      */
     public LynApp admin() {
-        return admin(AdminPanel.config().title(adminTitle()));
+        return admin(AdminPanel.config());
     }
 
     public LynApp admin(String ability, String title) {
@@ -182,6 +183,8 @@ public final class LynApp {
         }
         c.rpcPath(config.rpcPath);
         c.studioUrl(() -> studioOn() ? LynStudio.PREFIX : null);
+        c.defaultTitle(adminTitle());
+        c.middleware(this::withRouteMiddleware);
         this.adminPanel = new AdminPanel(project, c);
         return this;
     }

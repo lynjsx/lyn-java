@@ -115,6 +115,10 @@ public final class LynJavaTestSuite {
             assertions += StudioContractTest.runAll();
         });
 
+        test("Admin contract: the shared pages, every action's guard and answer, items and parameters, invoke through @Middleware, the Docs tab and its samples, sign-in limits, Access Control", () -> {
+            assertions += AdminContractTest.runAll();
+        });
+
         test("Studio component graph: props, what renders what, pages and layouts, context() and LynContext readers and writers, files that don't parse, /_lyn/studio/api/graph", () -> {
             assertions += ComponentGraphTest.runAll();
         });
