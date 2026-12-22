@@ -10,9 +10,11 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.*;
 
 /**
@@ -208,11 +210,11 @@ public final class UiKit {
         try {
             Files.createDirectories(destDir);
             Path path = destDir.resolve(safe + ".lynj");
-            if (Files.exists(path) && !overwrite) {
-                throw new IllegalStateException("Component already exists: " + path + " (pass --force to overwrite)");
-            }
-            Java8.writeString(path, source);
+            if (overwrite) Java8.writeString(path, source);
+            else Files.write(path, source.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE); // also of two at once only one
             return path;
+        } catch (FileAlreadyExistsException e) {
+            throw new IllegalStateException("Component already exists: " + destDir.resolve(safe + ".lynj") + " (pass --force to overwrite)");
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

@@ -119,6 +119,10 @@ public final class LynJavaTestSuite {
             assertions += JdbcTest.runAll();
         });
 
+        test("Online components: registry.json and the file tree, GitHub down, limited or answering junk, lock file, two installs at once", () -> {
+            assertions += dev.lyn.ui.RemoteRegistryTest.runAll();
+        });
+
         test("Demos of online components: run in a process of their own, without the app's secrets, for a minute and once at a time", () -> {
             assertions += dev.lyn.studio.RemoteDemoTest.runAll();
         });

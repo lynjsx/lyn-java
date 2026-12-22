@@ -190,7 +190,7 @@ public final class RemoteRegistry {
                 if (isComponent(path)) alone.add(path);
                 continue;
             }
-            Map<String, String> c = found.computeIfAbsent(category + "/" + name, k -> Java8.stringMap("name", name, "category", category));
+            Map<String, String> c = found.computeIfAbsent(category + "/" + name, k -> new LinkedHashMap<>(Java8.stringMap("name", name, "category", category)));
             boolean fits = part.equals("component") ? isComponent(path) : part.equals("preview") ? image(path) != null : asset(path) != null;
             if (fits) c.putIfAbsent(part, path);
         }
