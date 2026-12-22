@@ -465,6 +465,10 @@ public final class StudioActivityTest {
         going.ended(Activity.LastRun.ended(Activity.now() + 5_000_000, 1, new RuntimeException("late")), keys);
         eq("late", ((Map<String, Object>) task(app, "7:clean-up").get("lastRun")).get("error"), "and failed there");
         eq("ran", ((Map<String, Object>) task(app, "0:clean-up").get("lastRun")).get("status"), "which isn't the first one's");
+        LynSchedule.tasks().get(7).ran(Activity.LastRun.ended(Activity.now() - 3_600_000_000L, 1, null));
+        eq("late", ((Map<String, Object>) task(app, "7:clean-up").get("lastRun")).get("error"), "this process's own run was before that one");
+        LynSchedule.tasks().get(7).ran(Activity.LastRun.ended(Activity.now() + 60_000_000L, 1, null));
+        eq("ran", ((Map<String, Object>) task(app, "7:clean-up").get("lastRun")).get("status"), "and this one after it");
 
         CountDownLatch running = new CountDownLatch(1), end = new CountDownLatch(1);
         LynSchedule.everyMinute("here", () -> { running.countDown(); try { end.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); } });
@@ -551,6 +555,16 @@ public final class StudioActivityTest {
         eq("skipped", answer(app, "schedules/run", body("id", "13:exits alone")).get("status"), "while the scheduler runs it, it isn't run");
         eq(false, LynCache.store().add("lyn:schedule:running:exits alone", 1, 60), "and the scheduler's lock stays");
         LynCache.store().forget("lyn:schedule:running:exits alone");
+        // A lock in this process's memory is another one than the task's, which is in files
+        LynCache.Store files = LynCache.store();
+        LynCache.use(new LynCache.MemoryStore());
+        LynCache.store().add("lyn:schedule:running:exits alone", 1, 60);
+        eq("failed", answer(app, "schedules/run", body("id", "13:exits alone")).get("status"), "it ran, and exited");
+        eq(false, LynCache.store().add("lyn:schedule:running:exits alone", 1, 60), "this process's lock stays");
+        files.forget("lyn:schedule:running:exits alone");
+        LynCache.use(files);
+        eq(Arrays.asList("-Xmx1g", "-Dx=y", "-cp"), StudioActivity.jvmOptions(Arrays.asList("-Xmx1g", "-agentlib:jdwp=transport=dt_socket", "-javaagent:x.jar", "-Dx=y", "-Xdebug", "-Xrunjdwp:x",
+            "-Dcom.sun.management.jmxremote.port=9010", "-cp")), "the server's own options, without those only one process can have");
 
         // Longer than Studio waits: it goes on
         long wait = StudioActivity.runNowSeconds;
@@ -588,6 +602,10 @@ public final class StudioActivityTest {
         ok(broken.get("status").equals("failed") && broken.get("error").toString().contains("no password=" + DOTS), "says why: " + broken);
         Java8.writeString(setup, good.replace("Path dir = app.config().root;", "Path dir = app.config().root; if (true) System.exit(4);"));
         eq("The app ended before it ran the task (exit code 4): the server's log may say why", answer(app, "schedules/run", body("id", "0:clean-up")).get("error"), "one that ends at once");
+        LynCache.store().add("lyn:schedule:running:exits alone", 1, 60);
+        answer(app, "schedules/run", body("id", "13:exits alone"));
+        eq(false, LynCache.store().add("lyn:schedule:running:exits alone", 1, 60), "it never had the lock, so it is still the scheduler's");
+        LynCache.store().forget("lyn:schedule:running:exits alone");
         Java8.writeString(setup, good.replace("\"clean-up\"", "\"tidy\""));
         eq("`lynj schedule:run` doesn't know this task: register it in app/AppSetup.java", answer(app, "schedules/run", body("id", "0:clean-up")).get("error"), "one that doesn't have the task");
         Java8.writeString(setup, good);

@@ -132,13 +132,16 @@ public final class RemoteDemoTest {
             { "dev.lyn.runtime.LynBase.env", "env(\"HOME\", \"\")" },
             { "dev.lyn.runtime.LynBase.dispatchJob", "dispatchJob(\"x\", null)" },
             { "dev.lyn.runtime.LynBase.env", "home()" },
+            { "dev.lyn.runtime.LynBase.env", "grandchild()" },
             { "dev.lyn.runtime.LynBase.env", "ask(LynBase::env)" },
         };
         String home = "private static String home() { class Mine extends LynBase { String env(int other) { return \"\"; } String home() { return env(\"HOME\", \"\"); } } return new Mine().home(); }\n", extra = "private static String text(Runnable r) { r.run(); return \"ran\"; }\n"
             + "private static String ask(java.util.function.BinaryOperator<String> of) { return of.apply(\"HOME\", \"\"); }\n";
+        // (asked of a class of the demo whose parent is one too)
+        String grandchild = "private static String grandchild() { class A extends LynBase { } class B extends A { String ask() { return this.env(\"HOME\", \"\"); } } return new B().ask(); }\n";
         Path dir = project(CARD);
         for (String[] r : refused) {
-            Java8.writeString(dir.resolve("ui/demo.lynj"), (r[1].equals("home()") ? home : extra) + "public LynNode Demo() { return (<b>{" + r[1] + "}</b>); }");
+            Java8.writeString(dir.resolve("ui/demo.lynj"), (r[1].equals("home()") ? home : r[1].equals("grandchild()") ? grandchild : extra) + "public LynNode Demo() { return (<b>{" + r[1] + "}</b>); }");
             String said = rendersNothing(dir);
             ok(said.equals("[lyn-demo] a demo may not use " + r[0]), r[1] + ": " + said);
         }

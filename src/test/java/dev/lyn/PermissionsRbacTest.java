@@ -324,6 +324,7 @@ public final class PermissionsRbacTest {
             ok(!found.containsKey("password"), what + "without its password");
             for (int i = 4; i < c.length; i++) eq(null, Permissions.findAccount(c[i]), what + "has no " + c[i]);
             eq(null, Permissions.findAccount(null), what + "nobody");
+            if (jdbc != null) for (Object v : jdbc.bound) ok(c[1].contains("char") || c[1].equals("VARCHAR") ? v instanceof String : !(v instanceof String), what + "is asked in the column's type: " + v);
             if (c[3].equals("7")) eq("e@x.example", LynAuth.accountRow(7L).get("email"), what + "by number");
 
             // Signed in to the console: the session is found again at each request, until the account isn't what it was

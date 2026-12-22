@@ -20,6 +20,8 @@ public final class FakeJdbc {
 
     public final String product;
     public final List<String> log = Collections.synchronizedList(new ArrayList<String>());
+    /** The values statements were run with: PostgreSQL refuses one of another type than the column's, which SQLite doesn't. */
+    public final List<Object> bound = Collections.synchronizedList(new ArrayList<Object>());
     /** Names of methods that throw, as a driver without them does. */
     public final Set<String> unsupported = new HashSet<>();
     private final LynDb.Conn engine;
@@ -72,6 +74,7 @@ public final class FakeJdbc {
     }
 
     private List<Map<String, Object>> run(String sql, List<Object> params) throws SQLException {
+        if (params != null) bound.addAll(params);
         String s = sql.trim().toUpperCase(Locale.ROOT);
         if (s.equals("PRAGMA QUERY_ONLY")) return Collections.singletonList(Java8.<String, Object>linkedMap("query_only", queryOnly ? 1 : 0));
         if (s.startsWith("PRAGMA QUERY_ONLY")) {

@@ -204,7 +204,7 @@ public final class StudioActivity {
         try {
             Java8.writePrivate(file, LynJson.stringify(Java8.linkedMap("id", id)));
             List<String> cmd = new ArrayList<>(Collections.singletonList(Paths.get(System.getProperty("java.home"), "bin", "java").toString()));
-            cmd.addAll(jvmOptions());
+            cmd.addAll(jvmOptions(java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments()));
             cmd.addAll(Arrays.asList("-cp", System.getProperty("java.class.path"), "dev.lyn.cli.LynCli", "schedule:run", "--studio=" + file,
                 project.config().root.toString()));
             Process p = new ProcessBuilder(cmd).start();
@@ -241,9 +241,9 @@ public final class StudioActivity {
     }
 
     /** This process's own options for the task's, without those only one process can have (a debugger's port). */
-    private static List<String> jvmOptions() {
+    static List<String> jvmOptions(List<String> all) {
         List<String> out = new ArrayList<>();
-        for (String o : java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments()) {
+        for (String o : all) {
             boolean own = o.startsWith("-agent") || o.startsWith("-javaagent") || o.startsWith("-Xrun") || o.startsWith("-Xdebug") || o.startsWith("-Dcom.sun.management.");
             if (!own) out.add(o);
         }
