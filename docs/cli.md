@@ -1,6 +1,6 @@
 # CLI Reference (`lynj`)
 
-Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or `java -cp lyn-java-0.6.0.jar dev.lyn.cli.LynCli`).
+Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or `java -cp lyn-java-0.7.1.jar dev.lyn.cli.LynCli`).
 
 ## Commands
 
@@ -38,8 +38,8 @@ lynj serve examples/taskboard \
   --split=billing=http://127.0.0.1:9001,search=http://127.0.0.1:9002
 ```
 
-- `--host`: Bind interface (default lyn.json's `"host"`, else `127.0.0.1`).
-- `--port`: TCP port (default lyn.json's `"port"`, else `8080`; before 0.7 it was `8084`).
+- `--host`: Bind interface (default lyn.json's `"host"`, else `127.0.0.1`). With `0.0.0.0` others can open the app; Studio, hot reload and the quick admin sign-in stay [on this computer](studio-lsp-testing.md#who-counts-as-this-computer).
+- `--port`: TCP port (default lyn.json's `"port"`, else `8080`; up to 0.7.1 it was `8084`).
 - `--prod`: Production mode: disables hot reload, `<meta name="lyn-hmr">`, `hmr.js`, `/_lyn/hmr` (returns `404`), and Studio; runtime assets are strictly tree-shaken (0 bytes JS on static MPA pages), and the process counts as production everywhere (sessions need `APP_KEY` or `LYN_APP_SECRET`; a warning is printed at start-up when both are missing).
 - `--service`: Service-mesh node: every `/_lyn/rpc` call must carry a valid, unreplayed `X-Lyn-Service-Sig-V3`. Needs `LYN_SERVICE_SECRET` (the command exits otherwise). See [Microservices](microservices.md).
 - `--split`: Start a process for every `@Service` of the app; `--split=billing` starts only that one, `--split=billing=http://host:9001` uses one that runs elsewhere. `--split-port=9001` numbers their ports from there (free ones otherwise). See [Microservices](microservices.md).
@@ -65,7 +65,7 @@ When running `lynj serve` in development mode (without `--prod` and when `LYN_EN
 - **CSS hot-swap**: Saving any `.css` file under `public/` updates matching `<link rel="stylesheet">` tags in place without reloading the page or resetting island state.
 - **Compile error overlay**: Syntax or `javac` type errors return HTTP `500` with `<title>Lyn error</title>` and the `.lynj` `file:line` diagnostic in `<pre>`, shown as an in-page overlay by `hmr.js`. Because `/_lyn/hmr` computes a stat-based fingerprint without compiling, saving the fix immediately recompiles, dismisses the overlay, and restores state.
 - **SSE push + JSON poll fallback**: Standalone `DevServer` streams `text/event-stream` pushes on `GET /_lyn/hmr` (`Accept: text/event-stream`, ~150 ms change detection); when embedded in Spring Boot / Servlet adapters, `/_lyn/hmr` serves a JSON snapshot (`{"code":...,"css":...,"version":...}` with `Cache-Control: no-store`) and `hmr.js` automatically falls back to polling.
-- **Loopback-only & disabled in production**: `/_lyn/hmr` only answers loopback clients with a local `Host` header and no proxy or cross-site headers. With `--prod`, `dev: false`, or `LYN_ENV=production`, `<meta name="lyn-hmr">` and `hmr.js` are omitted and `/_lyn/hmr` returns `404`.
+- **Loopback-only & disabled in production**: `/_lyn/hmr` only answers visitors [at this computer](studio-lsp-testing.md#who-counts-as-this-computer), with a local `Host` header and no cross-site headers. With `--prod`, `dev: false`, or `LYN_ENV=production`, `<meta name="lyn-hmr">` and `hmr.js` are omitted and `/_lyn/hmr` returns `404`.
 
 ## CI / GitHub Actions Diagnostics
 

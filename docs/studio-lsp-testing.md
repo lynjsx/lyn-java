@@ -11,7 +11,7 @@ Enabled automatically in development (`"dev": true` in `lyn.json` and not in pro
 - **CSS-only hot-swap**: Editing any `.css` file under `public/` updates only the `css` fingerprint; `hmr.js` cache-busts local `<link rel="stylesheet">` tags with `?lyn-hmr=<timestamp>` without touching the DOM or resetting state.
 - **Compile error overlay & instant recovery**: `LynProject.hmrFingerprint()` computes `code` and `css` SHA-1 digests purely from file metadata/content (never compiling), and `LynApp` serves `/_lyn/hmr` *before* triggering `reloadIfChanged()`. If a `.lynj` file has a JSX syntax or `javac` type error, `/_lyn/hmr` still returns `200 OK` with the updated `code` hash, while `GET /` returns HTTP `500` (`<title>Lyn error</title>` + `<pre>`) without poisoning dirty tracking. `hmr.js` displays a top error overlay and automatically clears it and swaps the fixed page the moment you save.
 - **SSE push + JSON poll fallback**: `DevServer` upgrades `GET /_lyn/hmr` requests with `Accept: text/event-stream` to a live SSE push stream (`data: {"code":...,"css":...,"version":...}\n\n` on a dedicated daemon pool so open tabs never starve HTTP workers). Plain requests (and Spring Boot / Servlet deployments via `ServletAdapter`) receive a `Cache-Control: no-store` JSON snapshot and `hmr.js` automatically falls back to polling.
-- **Security & `--prod` disablement**: `/_lyn/hmr` enforces the same local-developer checks as Studio (dev mode + non-production env, loopback peer `127.0.0.1`/`::1`, local `Host` header, no `Forwarded`/`X-Forwarded-*`/`X-Real-IP` proxy headers, no cross-site `Sec-Fetch-Site` or off-origin `Origin`). In production (`--prod`, `dev: false`, or `LYN_ENV`/`APP_ENV=production`), `<meta name="lyn-hmr">` and `hmr.js` are never emitted, production pages remain 100% tree-shaken (0 bytes JS on static MPA pages), and `/_lyn/hmr` returns `404`.
+- **Security & `--prod` disablement**: `/_lyn/hmr` enforces the same local-developer checks as Studio (dev mode + non-production env, a visitor [at this computer](#who-counts-as-this-computer), local `Host` header, no cross-site `Sec-Fetch-Site` or off-origin `Origin`). In production (`--prod`, `dev: false`, or `LYN_ENV`/`APP_ENV=production`), `<meta name="lyn-hmr">` and `hmr.js` are never emitted, production pages remain 100% tree-shaken (0 bytes JS on static MPA pages), and `/_lyn/hmr` returns `404`.
 
 ## Lyn Studio (`/_lyn/studio`)
 
@@ -33,16 +33,41 @@ Lyn Studio is on in development (`"studio": true` in `lyn.json`, not in producti
 Studio exposes routes, the environment and data, so it answers only a local developer:
 
 - only in development. `APP_ENV=production` and `lynj serve --prod` turn it off, whatever `lyn.json` says;
-- the connection must come from loopback (`127.0.0.1`, `::1`), the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (this blocks DNS-rebinding pages), and the request must not carry proxy headers (`Forwarded`, any `X-Forwarded-*`, `X-Real-IP` and those of tunnels such as `CF-Connecting-IP`), because a reverse proxy on the same machine makes every visitor look local. Add other dev host names to `"studio_hosts"` or to `LYN_STUDIO_HOSTS` in `.env` (separated by commas), or set `"studio_remote": true` for a dev container you reach over the network (that lifts all three checks);
+- the visitor must be [at this computer](#who-counts-as-this-computer), and the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (this blocks DNS-rebinding pages). Add other dev host names to `"studio_hosts"` or to `LYN_STUDIO_HOSTS` in `.env` (separated by commas), or set `"studio_remote": true` for a dev container you reach over the network (that lifts both checks);
 - requests that another site's page sent are refused, and everything that changes something takes only `POST` with the `X-Lyn-Studio: 1` header (in tests, use `LynAppTester.studioPost(...)`).
-
-**What passes on no address opens Studio to everyone it lets in**, because nothing tells its visitors from you: a raw TCP forward (`ssh -R`, `ngrok tcp`, a port forwarded in a router), or a proxy that sends no `X-Forwarded-For`, such as nginx with only `proxy_pass`. Never put these in front of a development server that others can reach. A tunnel that says who it connects for (ngrok's and cloudflared's HTTP tunnels do) shows the app, but not Studio. On your own computer, open the port `lynj serve` shows, not a proxy's. To use Studio on a remote machine, bring its port to yours (`ssh -L 8080:127.0.0.1:8080 you@machine`) and open `http://localhost:8080/_lyn/studio`.
 
 To open it to other computers, or in production, give it a guard. Studio runs SQL and writes code into the project, so ask for more than a signed-in user:
 
 ```java
 app.studio(req -> LynAuth.can("studio"), "admin.example.com");   // guard, then the host names it answers at
 ```
+
+### Who counts as this computer
+
+Studio, hot reload, the Admin Console without a sign-in and its quick sign-in answer only a visitor at this computer:
+
+- the connection comes from `127.x.x.x` or `::1`, **and**
+- every address in the headers that tunnels and proxies send is this computer's too: `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP`, `Forwarded`, and other names that end like these. A value that isn't an address counts as someone else. `X-Forwarded-Host` and the `host=` of `Forwarded`, if sent, must be a local name or the same as `Host`, and `Forwarded` must be well-formed from end to end.
+
+A tunnel such as ngrok or cloudflared connects from `127.0.0.1` for visitors anywhere, and these headers tell. A header never makes a visitor local, and `trusted_proxies` plays no part in this.
+
+**What Lyn can't detect:** something that passes on no address looks just like your own browser, and opens these tools to its visitors. Don't put one of these in front of a development server that others can reach:
+
+- raw TCP forwards: `ssh -R`, `ngrok tcp`, or a router's port forward that ends at such a relay on this computer;
+- a proxy that isn't set to pass the address on, such as nginx with only `proxy_pass`.
+
+**A proxy of your own on this computer** has to send the visitor's address and keep the `Host`. In nginx:
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+Apache sends the address by itself, and needs `ProxyPreserveHost On`. Add a name other than `localhost` to `studio_hosts` (Studio and hot reload) and `LYN_ADMIN_HOSTS` (Admin Console).
+
+**In Spring Boot or a servlet container**, leave `server.forward-headers-strategy` and Tomcat's `RemoteIpValve` off in development: they replace the connection's address with one from a header, and remove the header, before Lyn sees the request.
+
+A tunnel that says who it connects for shows the app, but not Studio. On your own computer, open the port `lynj serve` shows, not a proxy's. To use Studio on a remote machine, bring its port to yours (`ssh -L 8080:127.0.0.1:8080 you@machine`) and open `http://localhost:8080/_lyn/studio`.
 
 ### Environment, SQL and the profiler
 

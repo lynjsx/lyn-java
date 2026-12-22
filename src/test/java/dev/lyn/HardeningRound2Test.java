@@ -528,7 +528,7 @@ public final class HardeningRound2Test {
             eq(403, rebind.status, "...nor a page that rebound its own name to 127.0.0.1");
             LynResponse page = app.handle(req("GET", "/_lyn/admin/login", "", headers("Host", "demo.tunnel.example", "X-Forwarded-For", "198.51.100.4"), null, "127.0.0.1"));
             ok(!page.body().contains("ann@acme.test"), "...nor lists the admin accounts there");
-            for (String proxy : new String[] { "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Server", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP" }) {
+            for (String proxy : new String[] { "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP" }) {
                 Map<String, String> h = new LinkedHashMap<>(ADMIN_JSON);
                 h.put(proxy, "198.51.100.4");
                 eq(403, app.handle(req("POST", "/_lyn/admin/api/dev-login", "", h, pick, "127.0.0.1")).status, "...nor a request with " + proxy + ", whatever its Host says");

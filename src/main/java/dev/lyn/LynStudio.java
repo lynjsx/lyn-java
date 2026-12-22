@@ -102,17 +102,16 @@ public final class LynStudio {
     /**
      * Why a request isn't answered, or null. In order: a Host name that DNS rebinding could use (only localhost,
      * *.localhost, 127.x, [::1] and the allowed names are answered), a request that another site's page sent, and a
-     * client that isn't this computer. A proxy on the same computer makes everybody look local, so its headers are
-     * refused too. A {@link #guard}, or lyn.json's "studio_remote", replaces the rules about this computer.
+     * visitor who isn't at this computer ({@link LocalVisitor}). A {@link #guard}, or lyn.json's "studio_remote", replaces the rules about this computer.
      */
     private LynResponse refusal(LynRequest req) {
         List<String> names = allowedNames();
         String host = req.header("host");
         boolean local = guard == null && !project.config().studioRemote;
         boolean named = host != null && !host.trim().isEmpty();
-        boolean listed = named && names.contains(hostName(host));
+        boolean listed = named && names.contains(LocalVisitor.hostName(host));
         if (named && !listed && (local || !names.isEmpty()) && (guard != null || !LynApp.isLocalHostHeader(host, null))) {
-            String shown = hostName(host);
+            String shown = LocalVisitor.hostName(host);
             return error("Lyn Studio doesn't answer to the host name '" + shown + "': only to localhost, *.localhost and the names you allow, so that"
                 + " a page on another site can't reach it through DNS rebinding. To open Studio at this name, add " + HOSTS_ENV + "=" + shown + " to .env.", 403);
         }
@@ -124,8 +123,8 @@ public final class LynStudio {
         if (foreign != null) return foreign;
         if (guard != null) return allows(guard, req) ? null : error("Forbidden", 403);
         if (!local) return null;
-        return LynApp.isLoopback(req.remoteAddr) && !LynApp.isProxied(req) ? null
-            : error("Lyn Studio is restricted to localhost unless an explicit guard is configured" + LynApp.whyRemote(req), 403);
+        return LocalVisitor.isLocal(req) ? null
+            : error("Lyn Studio is restricted to localhost unless an explicit guard is configured" + LocalVisitor.reason(req), 403);
     }
 
     /**
@@ -151,20 +150,8 @@ public final class LynStudio {
             if (list != null) all.addAll(Arrays.asList(list.split(",")));
         }
         List<String> names = new ArrayList<>();
-        for (String h : all) if (h != null && !h.trim().isEmpty()) names.add(hostName(h));
+        for (String h : all) if (h != null && !h.trim().isEmpty()) names.add(LocalVisitor.hostName(h));
         return names;
-    }
-
-    /** The name in a Host header: lowercase, without its port, IPv6 brackets or final dot. */
-    private static String hostName(String host) {
-        String h = host.trim().toLowerCase(Locale.ROOT);
-        if (h.startsWith("[")) {
-            int end = h.indexOf(']');
-            return end > 0 ? h.substring(1, end) : h;
-        }
-        int colon = h.indexOf(':');
-        if (colon >= 0 && h.lastIndexOf(':') == colon) h = h.substring(0, colon);
-        return h.endsWith(".") ? h.substring(0, h.length() - 1) : h;
     }
 
     /**

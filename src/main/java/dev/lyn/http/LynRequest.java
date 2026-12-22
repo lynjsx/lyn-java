@@ -13,6 +13,7 @@ public final class LynRequest {
     public final String queryString;
     public final Map<String, String> headers = new LinkedHashMap<>();
     public final byte[] rawBytes;
+    /** The address that connected; "" when nobody knows it (then the request isn't from this computer). */
     public final String remoteAddr;
     public Object user;
     public Map<String, String> routeParams = new LinkedHashMap<>();
@@ -68,7 +69,7 @@ public final class LynRequest {
             }
         }
         this.rawBytes = body == null ? new byte[0] : body;
-        this.remoteAddr = remoteAddr == null ? "127.0.0.1" : remoteAddr;
+        this.remoteAddr = remoteAddr == null ? "" : remoteAddr;
         this.user = user;
         this.clientIp = this.remoteAddr;
     }

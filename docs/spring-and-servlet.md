@@ -2,7 +2,7 @@
 
 Lyn Java integrates into **Spring Boot 2 (`javax.servlet` on Java 8+)**, **Spring Boot 3 (`jakarta.servlet` on Java 17–27+)**, **Tomcat**, **Jetty**, and **Undertow** with **zero compile-time Spring or Servlet API dependencies**.
 
-`SpringBootAdapter` and `ServletAdapter` inspect Servlet request/response objects via standard reflection so the exact same `lyn-java-0.6.0.jar` runs on both `javax.servlet.http.*` and `jakarta.servlet.http.*`!
+`SpringBootAdapter` and `ServletAdapter` inspect Servlet request/response objects via standard reflection so the exact same `lyn-java-0.7.1.jar` runs on both `javax.servlet.http.*` and `jakarta.servlet.http.*`!
 
 ## 1. Spring Boot Configuration & Filter
 
@@ -37,6 +37,8 @@ public class LynSpringConfig {
     }
 }
 ```
+
+In development, leave `server.forward-headers-strategy` and Tomcat's `RemoteIpValve` off: Lyn Studio and the Admin Console [need the connection's own address](studio-lsp-testing.md#who-counts-as-this-computer).
 
 ## 2. Embedding `.lynj` Islands in Thymeleaf / JSP / FreeMarker
 

@@ -154,7 +154,7 @@ public final class DevServer {
                 return;
             }
             String ip = ex.getRemoteAddress() != null && ex.getRemoteAddress().getAddress() != null
-                ? ex.getRemoteAddress().getAddress().getHostAddress() : "127.0.0.1";
+                ? ex.getRemoteAddress().getAddress().getHostAddress() : null;
 
             LynRequest req = new LynRequest(ex.getRequestMethod(), path, qs, hdrs, body, ip, null);
             String accept = req.header("accept");

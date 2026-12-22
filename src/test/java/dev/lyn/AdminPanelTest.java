@@ -357,7 +357,7 @@ public final class AdminPanelTest {
         LynAppTester t = new LynAppTester(app);
 
         // Logged out: /_lyn/admin renders built-in login page with ONLY admin account in dev quick picker
-        LynAppTester.Result loginPage = t.get("/_lyn/admin", Java8.mapOf("Host", "localhost:8084")).assertOk();
+        LynAppTester.Result loginPage = t.get("/_lyn/admin", adminHeaders()).assertOk();
         loginPage.assertSee("Sign in to Lyn Admin")
                  .assertSee("\"devAccounts\":[{\"id\":")
                  .assertSee("Alice Admin")
@@ -504,7 +504,7 @@ public final class AdminPanelTest {
 
         // Booting TaskBoard registers demo users, so login page shows Maya Lin (admin) in quick picker
         t.get("/").assertOk();
-        LynAppTester.Result loginRes = t.get("/_lyn/admin/login", Java8.mapOf("Host", "localhost:8084")).assertOk();
+        LynAppTester.Result loginRes = t.get("/_lyn/admin/login", adminHeaders()).assertOk();
         loginRes.assertSee("Maya Lin").assertDontSee("Carol Viewer");
 
         LynAppTester.Result devRes = t.request("POST", "/_lyn/admin/api/dev-login", adminJsonHeaders(),

@@ -16,6 +16,7 @@ import dev.lyn.compiler.Analyzer.PermissionAnn;
 import dev.lyn.compiler.Analyzer.RateLimitAnn;
 import dev.lyn.db.LynDb;
 import dev.lyn.env.LynEnv;
+import dev.lyn.http.LocalVisitor;
 import dev.lyn.http.LynApp;
 import dev.lyn.http.LynRequest;
 import dev.lyn.http.LynResponse;
@@ -287,7 +288,7 @@ public final class AdminPanel {
                 ? normalizeUser(token) : null;
         }
         if ("dev".equals(source)) {
-            return normalizeUser(devAdminAccount(token.get("id"), req)); // only where, and for whom, it could be made now
+            return normalizeUser(devAdminAccount(token.get("_uid"), req)); // only where, and for whom, it could be made now
         }
         if (!"account".equals(source) || authenticate != null || hasEnvCredentials()) return null;
         Map<String, Object> row = accountById(token.get("_uid"));
@@ -326,7 +327,7 @@ public final class AdminPanel {
         }
         // While nothing says who may come in, a dev server's console is this computer's: its sign-in page and the
         // passwords of the users table too, also for a tunnel's visitors
-        if (allowLoopbackDev && !hasExplicitAuth() && !isLocalVisitor(req)) {
+        if (allowLoopbackDev && !hasExplicitAuth() && !LocalVisitor.isLocal(req)) {
             return withSecurityHeaders(onlyLocal(req));
         }
 
@@ -1501,20 +1502,15 @@ public final class AdminPanel {
             return null;
         }
 
-        if (allowLoopbackDev) {
-            return isLocalVisitor(req) ? null : onlyLocal(req);
-        }
+        if (allowLoopbackDev) return LocalVisitor.isLocal(req) ? null : onlyLocal(req);
 
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Forbidden"), 403);
     }
 
-    /** At this computer: a tunnel or proxy on it makes every visitor's socket local, so its headers count too. */
-    private static boolean isLocalVisitor(LynRequest req) { return LynApp.isLoopback(req.remoteAddr) && !LynApp.isProxied(req); }
-
     private static LynResponse onlyLocal(LynRequest req) {
         return LynResponse.json(Java8.linkedMap(
             "ok", false,
-            "error", "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" + LynApp.whyRemote(req)
+            "error", "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" + LocalVisitor.reason(req)
         ), 403);
     }
 
@@ -1733,7 +1729,7 @@ public final class AdminPanel {
 
         Map<String, Object> user = normalizeUser(picked);
         Permissions.clearCache();
-        String cookie = buildSessionCookie(user, Java8.linkedMap("_src", "dev"), req);
+        String cookie = buildSessionCookie(user, Java8.linkedMap("_src", "dev", "_uid", accountId(picked)), req);
         return LynResponse.json(Java8.linkedMap("ok", true, "user", user), 200, Java8.mapOf("Set-Cookie", cookie));
     }
 
@@ -1783,17 +1779,14 @@ public final class AdminPanel {
     private boolean isLocalDevQuickLoginAllowed(LynRequest req) { return isDeveloper(req) && asksForThisComputer(req); }
 
     private boolean isDeveloper(LynRequest req) {
-        return allowLoopbackDev && project.config().dev && !LynConfig.isProductionEnv() && !hasExplicitAuth() && isLocalVisitor(req);
+        return allowLoopbackDev && project.config().dev && !LynConfig.isProductionEnv() && !hasExplicitAuth() && LocalVisitor.isLocal(req);
     }
 
     /**
      * DNS rebinding makes another site's page talk to 127.0.0.1 under its own name. A name in LYN_ADMIN_HOSTS doesn't
      * count: a tunnel's name is one.
      */
-    private static boolean asksForThisComputer(LynRequest req) {
-        String host = req.header("host");
-        return host != null && LynApp.isLocalHostHeader(host, null);
-    }
+    private static boolean asksForThisComputer(LynRequest req) { return LocalVisitor.isLocalHost(req.header("host")); }
 
     /** The account of the quick sign-in list with this id, or null. */
     private Map<String, Object> devAdminAccount(Object id, LynRequest req) {
@@ -1951,7 +1944,7 @@ public final class AdminPanel {
 
     private LynResponse hostError(LynRequest req) {
         List<String> allowed = allowedHostNames();
-        // What the app configured in code decides alone; an admin password doesn't open a dev server to other names
+        // A rule in the app's code decides alone; an admin password doesn't open a dev server to other names
         boolean dev = !LynConfig.isProductionEnv() && project.config().dev;
         boolean anyLocal = !hasExplicitAuth() || (dev && guard == null && ability == null && authenticate == null);
         if (!anyLocal && allowed.isEmpty()) {
@@ -1961,14 +1954,9 @@ public final class AdminPanel {
         if (raw == null || raw.trim().isEmpty()) {
             return null;
         }
-        String name = extractHostName(raw);
-        if (name != null && allowed.contains(name)) {
-            return null;
-        }
-        if (name != null && anyLocal && isLocalOrIpHost(name)) {
-            return null;
-        }
-        String shown = name != null ? name : raw.trim();
+        String name = LocalVisitor.hostName(raw);
+        if (allowed.contains(name) || (anyLocal && isLocalOrIpHost(name))) return null;
+        String shown = !name.isEmpty() ? name : raw.trim();
         return LynResponse.json(Java8.linkedMap(
             "ok", false,
             "error", "Lyn Admin does not answer to Host '" + shown + "'. Add " + HOSTS_ENV + "=" + shown + " or pass allowedHosts() to app.admin()."
@@ -1984,8 +1972,8 @@ public final class AdminPanel {
         Set<String> uniq = new LinkedHashSet<>();
         for (String h : all) {
             if (h != null && !h.trim().isEmpty()) {
-                String n = extractHostName(h);
-                if (n != null) uniq.add(n);
+                String n = LocalVisitor.hostName(h);
+                if (!n.isEmpty()) uniq.add(n);
             }
         }
         return new ArrayList<>(uniq);
@@ -2051,26 +2039,8 @@ public final class AdminPanel {
         return (v != null && !v.trim().isEmpty()) ? v.trim() : null;
     }
 
-    private static String extractHostName(String raw) {
-        String h = raw.trim().toLowerCase(Locale.ROOT);
-        if (h.startsWith("[")) {
-            int end = h.indexOf(']');
-            return (end <= 1) ? null : h.substring(1, end);
-        }
-        int firstColon = h.indexOf(':');
-        int lastColon = h.lastIndexOf(':');
-        if (firstColon >= 0 && firstColon == lastColon) {
-            h = h.substring(0, lastColon);
-        }
-        if (h.endsWith(".")) h = h.substring(0, h.length() - 1);
-        return h.isEmpty() ? null : h;
-    }
-
     private static boolean isLocalOrIpHost(String name) {
-        if ("localhost".equals(name) || name.endsWith(".localhost") || "::1".equals(name) || "0:0:0:0:0:0:0:1".equals(name)) {
-            return true;
-        }
-        return name.matches("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}") || name.contains(":");
+        return LocalVisitor.isLocalHost(name) || name.matches("\\d{1,3}(\\.\\d{1,3}){3}|[0-9a-f:]*:[0-9a-f:.]*");
     }
 
     private static String hostOfOrigin(String origin) {
