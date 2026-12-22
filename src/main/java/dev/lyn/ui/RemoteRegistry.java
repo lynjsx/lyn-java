@@ -286,6 +286,11 @@ public final class RemoteRegistry {
         if (commit != null && !COMMIT.matcher(commit).matches()) throw new IllegalArgumentException("Not a commit: '" + commit + "'");
         branch = checkBranch(branch);
         Preview p = preview(path, repo, commit != null ? commit : branch);
+        return write(p, path, destDir, branch, overwrite);
+    }
+
+    /** One at a time: each install reads the lock file and writes it back. */
+    private static synchronized Installed write(Preview p, String path, Path destDir, String branch, boolean overwrite) {
         Path lockFile = projectRoot(destDir).resolve(LOCK_FILE);
         Map<String, Object> components = readLock(lockFile);
         for (Object o : components.values()) {

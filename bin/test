@@ -47,4 +47,6 @@ find src/test/java -name '*.java' > "$OUT/test-sources.txt"
 # shellcheck disable=SC2086
 "$JAVAC_BIN" $RELEASE -encoding UTF-8 -nowarn -Xlint:-options -cp "$CLASSES" -d "$TEST_CLASSES" @"$OUT/test-sources.txt"
 
-exec "$JAVA_BIN" -cp "$CLASSES:$TEST_CLASSES" dev.lyn.LynJavaTestSuite "$@"
+# LYN_TEST_JAVA_OPTS: more options for the JVM that runs the tests (bin/coverage adds its agent)
+# shellcheck disable=SC2086
+exec "$JAVA_BIN" ${LYN_TEST_JAVA_OPTS:-} -cp "$CLASSES:$TEST_CLASSES" dev.lyn.LynJavaTestSuite "$@"

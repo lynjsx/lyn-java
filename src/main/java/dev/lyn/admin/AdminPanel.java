@@ -937,6 +937,8 @@ public final class AdminPanel {
                 if ("rbac/inspect".equals(action)) return apiRbacInspect(req);
             }
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Unknown admin API endpoint"), 404);
+        } catch (HttpError e) { // a body that isn't a JSON object: 400
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", e.getMessage()), e.status);
         } catch (IllegalArgumentException e) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", e.getMessage()), 422);
         } catch (Throwable e) {
@@ -1264,16 +1266,16 @@ public final class AdminPanel {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "JSON payload required"), 400);
             }
             Map<String, Object> saved = Permissions.saveCustomPermission(
-                strVal(body.get("key")),
-                strVal(body.get("label")),
-                strVal(body.get("category")),
-                strVal(body.get("description"))
+                textOf(body, "key"),
+                textOf(body, "label"),
+                textOf(body, "category"),
+                textOf(body, "description")
             );
             return LynResponse.json(Java8.linkedMap("ok", true, "permission", saved));
         }
         if ("DELETE".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
-            String key = !body.isEmpty() ? strVal(body.get("key")) : strVal(req.query("key"));
+            String key = !body.isEmpty() ? textOf(body, "key") : strVal(req.query("key"));
             LynResponse no = beyondReach(rawUser, Collections.singletonList(key), Collections.<Integer>emptyList()); // it leaves every role
             if (no != null) return no;
             boolean deleted = Permissions.deleteCustomPermission(key);
@@ -1289,10 +1291,10 @@ public final class AdminPanel {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "JSON payload required"), 400);
             }
             int id = toInt(body.get("id"), 0);
-            String name = strVal(body.get("name"));
+            String name = textOf(body, "name");
             String slug = body.get("slug") instanceof String ? (String) body.get("slug") : null;
-            String desc = strVal(body.get("description"));
-            List<String> perms = toStringList(body.get("permissions"));
+            String desc = textOf(body, "description");
+            List<String> perms = toStringList(listOf(body, "permissions"));
             LynResponse no = beyondReach(rawUser, perms, id > 0 ? Collections.singletonList(id) : Collections.<Integer>emptyList(),
                 slug != null && !slug.trim().isEmpty() ? slug : (id > 0 ? null : name));
             if (no != null) return no;
@@ -1322,11 +1324,11 @@ public final class AdminPanel {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "JSON payload required"), 400);
             }
             int id = toInt(body.get("id"), 0);
-            String name = strVal(body.get("name"));
+            String name = textOf(body, "name");
             String slug = body.get("slug") instanceof String ? (String) body.get("slug") : null;
-            String desc = strVal(body.get("description"));
-            List<Integer> roleIds = toIntList(body.get("roleIds"));
-            List<String> memberIds = toStringList(body.get("memberIds"));
+            String desc = textOf(body, "description");
+            List<Integer> roleIds = toIntList(listOf(body, "roleIds"));
+            List<String> memberIds = toStringList(listOf(body, "memberIds"));
             Set<Integer> touched = new LinkedHashSet<>(roleIds != null ? roleIds : Collections.<Integer>emptyList());
             if (id > 0) touched.addAll(groupRoleIds(id));
             LynResponse no = beyondReach(rawUser, Collections.<String>emptyList(), touched);
@@ -1365,7 +1367,8 @@ public final class AdminPanel {
         if (userId.isEmpty()) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Specify userId"), 400);
         }
-        Object uid = userId.matches("\\d+") ? Integer.valueOf(Integer.parseInt(userId)) : userId;
+        // Every digit counts: an id too long for a number stays text
+        Object uid = userId.matches("\\d{1,9}") ? (Object) Integer.valueOf(userId) : userId.matches("\\d{10,18}") ? (Object) Long.valueOf(userId) : userId;
         Map<String, Object> info = new LinkedHashMap<>(Permissions.inspectUser(uid));
         String checkKey = strVal(req.query("check")).trim();
         if (!checkKey.isEmpty()) {
@@ -2074,6 +2077,20 @@ public final class AdminPanel {
 
     private static String strVal(Object o) {
         return o == null ? "" : String.valueOf(o);
+    }
+
+    /** A text field of a JSON body: "" when it isn't there, refused (422) when it is a list, an object or a boolean. */
+    private static String textOf(Map<String, Object> body, String key) {
+        Object v = body.get(key);
+        if (v != null && !(v instanceof String) && !(v instanceof Number)) throw new IllegalArgumentException("\"" + key + "\" must be text");
+        return strVal(v);
+    }
+
+    /** A list field: null when it isn't there. Anything else is refused, not read as an empty list that takes everything away. */
+    private static Object listOf(Map<String, Object> body, String key) {
+        Object v = body.get(key);
+        if (v != null && !(v instanceof Collection<?>)) throw new IllegalArgumentException("\"" + key + "\" must be a list");
+        return v;
     }
 
     private static int toInt(Object o, int def) {

@@ -119,6 +119,10 @@ public final class LynJavaTestSuite {
             assertions += AdminContractTest.runAll();
         });
 
+        test("Project layout: what lynj new writes, each lyn.json key, the older names, broken and Windows files, generators, serve's port, ui:crud and ui:add owner/repo:path", () -> {
+            assertions += ProjectLayoutTest.runAll();
+        });
+
         test("Studio component graph: props, what renders what, pages and layouts, context() and LynContext readers and writers, files that don't parse, /_lyn/studio/api/graph", () -> {
             assertions += ComponentGraphTest.runAll();
         });

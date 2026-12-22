@@ -21,7 +21,7 @@ public final class LynEnv {
         if (path == null || !Files.isRegularFile(path)) return loaded;
         try {
             for (String raw : Files.readAllLines(path, StandardCharsets.UTF_8)) {
-                String line = raw.trim();
+                String line = (raw.startsWith("\ufeff") ? raw.substring(1) : raw).trim(); // a BOM some Windows editors write
                 if (line.isEmpty() || line.startsWith("#")) continue;
                 if (line.startsWith("export ")) line = line.substring(7).trim();
                 int eq = line.indexOf('=');
@@ -29,8 +29,7 @@ public final class LynEnv {
                 String key = line.substring(0, eq).trim();
                 String val = line.substring(eq + 1).trim();
                 if (val.length() >= 2 && val.startsWith("\"") && val.endsWith("\"")) {
-                    val = val.substring(1, val.length() - 1)
-                             .replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t").replace("\\\"", "\"");
+                    val = unescape(val.substring(1, val.length() - 1));
                 } else if (val.length() >= 2 && val.startsWith("'") && val.endsWith("'")) {
                     val = val.substring(1, val.length() - 1);
                 } else {
@@ -45,6 +44,20 @@ public final class LynEnv {
             }
         } catch (IOException ignored) {}
         return loaded;
+    }
+
+    /** \n, \r, \t, \" and \\ of a value in double quotes; another backslash stays as it is. */
+    private static String unescape(String v) {
+        if (v.indexOf('\\') < 0) return v;
+        StringBuilder out = new StringBuilder(v.length());
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i), next = i + 1 < v.length() ? v.charAt(i + 1) : 0;
+            int at = c == '\\' ? "nrt\"\\".indexOf(next) : -1;
+            if (at < 0 || next == 0) { out.append(c); continue; }
+            out.append("\n\r\t\"\\".charAt(at));
+            i++;
+        }
+        return out.toString();
     }
 
     public static String get(String key) { return get(key, null); }

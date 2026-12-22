@@ -66,13 +66,21 @@ public final class LynCli {
             printHelp(err);
             return 1;
         } catch (Throwable ex) {
-            err.println("Error: " + ex.getMessage());
+            err.println("Error: " + reason(ex));
             return 1;
         }
     }
 
+    /** What went wrong in words: a file system error's own message is only the path. */
+    private static String reason(Throwable ex) {
+        if (ex instanceof java.nio.file.AccessDeniedException) return "no permission to write " + ex.getMessage();
+        if (ex instanceof java.nio.file.FileAlreadyExistsException) return ex.getMessage() + " is a file, not a folder";
+        if (ex instanceof java.nio.file.NoSuchFileException) return "no such file: " + ex.getMessage();
+        return ex.getMessage() != null ? ex.getMessage() : ex.toString();
+    }
+
     private static int cmdNew(String[] args, PrintStream out, PrintStream err) throws IOException {
-        if (args.length == 0) {
+        if (args.length == 0 || args[0].trim().isEmpty() || args[0].startsWith("-")) {
             err.println("Usage: lynj new <app-name>");
             return 1;
         }
@@ -187,7 +195,7 @@ public final class LynCli {
             "",
             "    return (",
             "        <section>",
-            "            <h1>Welcome to " + LynProject.escHtml(name) + "</h1>",
+            "            <h1>Welcome to " + LynProject.escHtml(name).replace("{", "&#123;").replace("}", "&#125;") + "</h1>",
             "            <p>Edit <code>ui/pages/index.lynj</code> and save to see hot reloading.</p>",
             "            <p>",
             "                <input value={name} placeholder=\"Your name\" aria-label=\"Your name\" onInput={e -> { name = e.target.value; }} />",
@@ -486,6 +494,13 @@ public final class LynCli {
         return s.replaceAll("([a-z0-9])([A-Z])", "$1-$2").toLowerCase(Locale.ROOT);
     }
 
+    private static int portNumber(String text, String from) {
+        int port = -1;
+        try { port = Integer.parseInt(text.trim()); } catch (NumberFormatException notANumber) { /* below */ }
+        if (port < 0 || port > 65535) throw new IllegalArgumentException(from + ": '" + text + "' is not a port (a number up to 65535)");
+        return port;
+    }
+
     private static int cmdServe(String[] args, PrintStream out, PrintStream err) throws Exception {
         Path dir = Paths.get(".");
         String host = null;
@@ -498,8 +513,8 @@ public final class LynCli {
 
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
-            if (a.equals("--port") && i + 1 < args.length) port = Integer.parseInt(args[++i]);
-            else if (a.startsWith("--port=")) port = Integer.parseInt(a.substring(7));
+            if (a.equals("--port") && i + 1 < args.length) port = portNumber(args[++i], "--port");
+            else if (a.startsWith("--port=")) port = portNumber(a.substring(7), "--port");
             else if (a.equals("--host") && i + 1 < args.length) host = args[++i];
             else if (a.startsWith("--host=")) host = a.substring(7);
             else if (a.equals("--prod")) forceProd = true;
@@ -509,14 +524,14 @@ public final class LynCli {
                 boolean spec = i + 1 < args.length && !args[i + 1].startsWith("-") && (args[i + 1].contains("=") || !Files.isDirectory(Paths.get(args[i + 1])));
                 splitSpec = spec ? args[++i] : "*";
             }
-            else if (a.startsWith("--split-port=")) splitPort = Integer.parseInt(a.substring(13));
+            else if (a.startsWith("--split-port=")) splitPort = portNumber(a.substring(13), "--split-port");
             else if (a.startsWith("--split=")) splitSpec = a.substring(8);
             else if (!a.startsWith("-")) dir = Paths.get(a);
         }
 
         if (forceProd) LynConfig.markProduction(); // before load(): --prod means production everywhere (secrets, Studio)
         LynConfig cfg = LynConfig.load(dir);
-        if (port < 0) port = cfg.port;
+        if (port < 0) port = portNumber(String.valueOf(cfg.port), "lyn.json \"port\"");
         if (host == null) host = cfg.host;
         if (forceProd) {
             cfg.dev = false;
@@ -572,7 +587,10 @@ public final class LynCli {
             server.start();
         } catch (IOException | RuntimeException e) {
             stopAll(children);
-            throw e;
+            if (!(e instanceof java.net.BindException)) throw e;
+            err.println("Can't listen on " + host + ":" + port + " (" + e.getMessage() + "): another program may have it."
+                + " Use --port=" + (port < 65535 ? port + 1 : 8080) + ", or \"port\" in lyn.json.");
+            return 1;
         }
         out.println("Lyn Java " + LynConfig.VERSION + " serving " + cfg.root + " (Java " + System.getProperty("java.version") + ")");
         out.println("  App:    " + server.baseUrl() + "/");

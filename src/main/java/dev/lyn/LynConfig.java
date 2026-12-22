@@ -239,7 +239,11 @@ public final class LynConfig {
         Path jsonPath = cfg.root.resolve("lyn.json");
         if (Files.isRegularFile(jsonPath)) {
             try {
-                cfg.read(LynJson.parseObject(Java8.readString(jsonPath)));
+                String json = Java8.readString(jsonPath);
+                if (json.startsWith("\ufeff")) json = json.substring(1); // a BOM some Windows editors write
+                Object settings = Java8.isBlank(json) ? null : LynJson.parse(json);
+                if (settings != null && !(settings instanceof Map<?, ?>)) throw new IllegalArgumentException("it holds no JSON object");
+                if (settings != null) cfg.read(LynJson.parseObject(json));
             } catch (Exception e) {
                 System.err.println("[lyn] " + jsonPath + " can't be read, so defaults are used: " + LogText.line(String.valueOf(e.getMessage())));
             }

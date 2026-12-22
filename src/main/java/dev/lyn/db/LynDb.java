@@ -1588,6 +1588,8 @@ public final class LynDb {
                 + conn.quoteIdent("batch") + ") VALUES (?, ?, ?);", Java8.<Object>listOf(name, Instant.now().toString(), batch));
         }
 
+        private boolean isRecorded(String name) { return conn.table("_lyn_migrations").where("name", name).exists(); }
+
         private int nextBatch() {
             int last = 0;
             for (Integer b : batches().values()) if (b != null) last = Math.max(last, b);
@@ -1670,10 +1672,11 @@ public final class LynDb {
             for (Map.Entry<String, ? extends Migration> e : new TreeMap<>(migrations).entrySet()) {
                 if (applied.contains(e.getKey())) continue;
                 conn.transaction(() -> {
+                    if (isRecorded(e.getKey())) return; // another thread or process ran it while this one waited
                     e.getValue().up(conn);
                     record(e.getKey(), batch);
+                    ran.add(e.getKey());
                 });
-                ran.add(e.getKey());
             }
             return ran;
         }
@@ -1688,10 +1691,11 @@ public final class LynDb {
                 Migration m = migrations.get(name);
                 if (m == null) throw new IllegalStateException("Can't roll back " + name + ": no class in the migrations folder has this name");
                 conn.transaction(() -> {
+                    if (!isRecorded(name)) return; // rolled back by another one meanwhile
                     m.down(conn);
                     conn.table("_lyn_migrations").where("name", name).delete();
+                    back.add(name);
                 });
-                back.add(name);
             }
             return back;
         }

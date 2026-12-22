@@ -1222,7 +1222,7 @@ public final class Permissions {
 
         if (useDb() && LynDb.hasTable(LynAuth.tableName())) {
             Map<String, Object> row = LynDb.table(LynAuth.tableName()).where(LynAuth.idColumn(), userId).first();
-            if (row == null && userId instanceof String && ((String) userId).matches("\\d+")) {
+            if (row == null && userId instanceof String && ((String) userId).matches("\\d{1,18}")) {
                 row = LynDb.table(LynAuth.tableName()).where(LynAuth.idColumn(), Long.parseLong((String) userId)).first();
             }
             if (row != null) {
