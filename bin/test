@@ -2,7 +2,8 @@
 # Builds Lyn Java from scratch and runs the full test suite (dev.lyn.LynJavaTestSuite), which also runs the
 # browser-runtime tests in Node. Uses $JAVA_HOME when set, else java/javac on PATH. Needs node and sqlite3 on PATH.
 #
-#   bin/test
+#   bin/test                                       # everything
+#   bin/test dev.lyn.studio.RemoteDemoTest ...     # only these classes
 #
 # Main sources compile to Java 8 bytecode (--release 8; -source/-target 8 on a JDK 8 javac). Output goes to
 # build/test-run/, which is recreated every run, so a class deleted from src/ can't linger.

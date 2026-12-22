@@ -44,8 +44,33 @@ jobs:
         run: |
           command -v sqlite3 >/dev/null || { sudo apt-get update && sudo apt-get install -y sqlite3; }
           sqlite3 --version
+      # Demos of online components run in it only. Ubuntu keeps programs of ordinary users from making the namespaces it needs
+      - name: bubblewrap
+        run: |
+          command -v bwrap >/dev/null || { sudo apt-get update && sudo apt-get install -y bubblewrap; }
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bwrap --unshare-all --ro-bind / / true
+      # (its own scripts aren't run: nothing here needs them)
+      - name: jsdom, for the tests of Studio's page
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: live() in several tabs
         run: node test/live_tabs.mjs
       # On one JDK with JaCoCo: the same tests, and a minimum of tested lines (test/coverage.mjs)
       - name: Tests
         run: ${{ matrix.java == '17' && 'bin/coverage' || 'bin/test' }}
+
+  # macOS's own sandbox, which demos of online components run in there, and Studio's files on a disk where the case of a name doesn't count
+  macos:
+    name: macOS, JDK 21
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Tests of the demos and of what Studio keeps
+        run: bin/test dev.lyn.studio.RemoteDemoTest dev.lyn.studio.ActivityTest dev.lyn.StudioActivityTest

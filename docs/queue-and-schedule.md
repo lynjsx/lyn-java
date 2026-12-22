@@ -129,3 +129,5 @@ LynSchedule.dailyAt("invoices", "06:00", () -> billing.run()).onOneServer();   /
 ```
 
 Both locks live in the `LynCache` store; with the default in-memory store they hold within one process only.
+
+**Lyn Studio** (`/_lyn/studio` → **Activity** → **Schedules**) lists the tasks with their next and last run, and **Run now** runs one in a process of its own. It takes the lock of `withoutOverlapping()` like the scheduler, and gives it back when the task's process crashes. `onOneServer()` isn't asked: you did. See [Activity](studio-lsp-testing.md#activity-live-events-scheduled-tasks-and-mail).

@@ -23,10 +23,11 @@ Lyn Studio is on in development (`"studio": true` in `lyn.json`, not in producti
 | **Routes & RPC** | Pages, JSON endpoints and server functions with their guards, `@Service` functions and where they run, and the RPC Playground that calls a function |
 | **Components** | The component graph ([below](#components-the-component-graph)) |
 | **Auth & Middleware** | Sign in as another user, which guard and `@Middleware` each route has, the `app.use(...)` stack |
-| **Database** | Tables with their columns and rows, the SQL Runner, migrations (run, roll back the last batch), Queue & Jobs (work, retry, forget) |
+| **Database** | Tables with their columns and rows, the SQL Runner, migrations (run, roll back the last batch), Queue & Jobs (work, retry, forget). With a second connection you choose one above the tables, the SQL and the migrations ([below](#environment-sql-and-the-profiler)) |
+| **Activity** | Live events, scheduled tasks with **Run now**, and the mail the app sent ([below](#activity-live-events-scheduled-tasks-and-mail)) |
 | **UI & Generator** | The built-in components, components from GitHub, the CRUD Generator, export and install bundles |
 | **Profiler** | The last requests: status, time, SQL queries with their times, session and `live()` details; page loads, RPC calls and errors apart |
-| **Diagnostics** | Every file that doesn't compile, with its line; per file the size of its browser code |
+| **Diagnostics** | What `lynj check` says: every error with its file and line, and each file that was checked |
 
 ### Who can open it
 
@@ -73,13 +74,39 @@ A tunnel that says who it connects for shows the app, but not Studio. On your ow
 
 - **Environment** lists the variables read from `.env`. The value of a sensitive name (containing `SECRET`, `TOKEN`, `PASS`, `PWD`, `KEY`, `AUTH`, `DSN`, `SALT`, `SESSION`, ...) arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters are hidden whole), and credentials inside any URL value are hidden too (`postgres://••••••••@db`). **Copy** copies a value and **Unmask** shows it in full; both fetch it then from `POST /_lyn/studio/api/env/reveal`, which gives only values of `.env` files. A value that comes from the process environment is never sent to the page.
 - **SQL Runner** runs one read-only statement (`SELECT`, `WITH`, `VALUES`, `EXPLAIN` and read-only `PRAGMA`s) and shows at most 200 rows. A statement that could change something isn't run, unless you tick **Allow write queries**.
-- **Profiler** keeps the last 80 requests in memory, newest first, each with up to 50 queries. The bound values of a query that names a sensitive column (`password`, `token`, ...) are hidden, as are such fields in bodies and answers.
+- **Several connections** (`LynDb.connect(path, "reports", false)`, `LynDb.connectJdbc(connection, "reports")`): choose one above the tables, the SQL and the migrations. One that isn't the default shows no row counts, because it may be a very large database. A name that isn't connected is an error; the default never stands in for it.
+- **Profiler** keeps the last 80 requests in memory, newest first, each with up to 50 queries. A bound value that goes to a sensitive column (`password`, `token`, ...) or is compared with one is hidden, and so is text whose column the statement doesn't name (`INSERT INTO users VALUES (?, ?)`); so are such fields in bodies and answers. A statement of more than 100,000 characters is cut.
+- **Error messages** in Studio and the Admin Console don't show the password of an address (`redis://••••••••@cache:6379`, also without the `redis://`), a `password=...` or the value of a secret in `.env`.
+
+### Activity: live events, scheduled tasks and mail
+
+- **Live Hub** lists the channels named in `allow(...)` and those that had an event, with the latest 50 events (each payload up to 8 KB). The form sends one as `liveNotify` does, so open pages react. With the hub in memory you see this server process only, and the page says so; with [`LiveHub.global().shareThrough(LynCache.store())`](microservices.md) you see every process.
+- **Schedules** lists the tasks of `LynSchedule` with their next and last run. An expression that can't be read is shown as an error: that task never runs. The dev server doesn't start tasks when they are due; `lynj schedule:work` does. **Run now** runs one, once, in a process of its own that loads the app: a task that crashes, calls `System.exit` or takes long doesn't take the server with it, and nobody is signed in there. Studio waits up to 30 seconds and then says that it is still running. What the task prints goes to the server's log. The task must be registered in `app/AppSetup.java`.
+- **Sent Mail** shows each message given to the mail driver, what became of it, its text and headers, and its HTML in a frame that runs no scripts and loads nothing.
+
+**Mails and last runs are kept in files**, so that you also see what `lynj queue:work`, `lynj schedule:work` and `lynj schedule:run` did. They are in the cache folder's `studio/` (`.lyn-cache/studio/`), which only you can open: the last 50 mails (at most 8 MB; of each, up to 256 KB of text and of HTML) for 24 hours. A mail can hold a link that signs somebody in: **Clear** deletes them. Nothing is kept in production, in a test run (JUnit, TestNG, Spock, Kotest), with `"studio": false`, on another computer than the one where Studio was opened, or when Studio hasn't been used for a day. On Windows the folder has the rights of the project's folder.
+
+Lyn Java has no durable workflows and no traces, so Studio has no pages for them.
 
 ### Components from GitHub
 
 - **UI & Generator** lists the components of [lynjsx/java-components](https://github.com/lynjsx/java-components) or of any other public repository: from its `registry.json`, else from its files (`components/<Category>/<Name>/component/<Name>.lynj`, with `demo/`, `docs/` and `faq/` beside it).
 - **Install** writes the version you looked at, not what the branch has become since, and records its commit and SHA-256 in `lyn-ui.lock.json`. A file that no longer matches that record is refused.
-- **A demo is somebody else's code, and showing it runs it.** Studio compiles and runs it in a process of its own, in an empty folder, without your project's `.env`, environment variables or database, for at most a minute; the page it makes is shown in a sandboxed frame that can't reach Studio. That process still has your user account's rights, as anything you run has: read the source (the preview shows it) before you open a demo from a repository you don't know.
+- **A demo is somebody else's code, and showing it runs it.** So it runs in a Java process of its own, in the operating system's sandbox:
+
+  | | macOS | Linux | Windows and others |
+  | --- | --- | --- | --- |
+  | How | `/usr/bin/sandbox-exec`, always there | bubblewrap: `apt-get install bubblewrap` or `dnf install bubblewrap` (`/usr/bin/bwrap`) | the demo isn't run, and Studio says so (WSL is Linux) |
+  | Files it can read | Java's, Lyn's, the demo's and the system's own | the same: `/usr`, the libraries, Java, Lyn and the demo | |
+  | Files it can write | none | none | |
+  | Connections, also to this computer | none | none | |
+  | Other programs | none | those in `/usr/bin`, inside the same sandbox | |
+
+  Where Linux doesn't let bubblewrap start (Ubuntu 24.04 restricts it by default, and so do many containers), the demo isn't run either, and Studio shows what bubblewrap said.
+
+  Before any of it runs, Lyn also checks everything the compiled classes name against a list of what computes: files, connections, processes, threads, reflection, `System.getenv`, `LynEnv`, `LynDb` and the request aren't on it, and Studio names the first one it finds. The process gets none of your environment variables and nothing of `.env`; it has 10 seconds for the demo's code (60 with Java's start and the compiler), 512 MB for its objects and 4 MB of output, read from a pipe. Studio shows the page in a sandboxed frame that can't reach Studio or your cookies.
+
+  A sandbox can have holes nobody knows of yet. Look at the source (the preview shows it) of a repository you don't know, above all before you **install** a component: then it is code of your app, with no sandbox.
 
 ### Components: the component graph
 
@@ -93,7 +120,7 @@ A tunnel that says who it connects for shows the app, but not Studio. On your ow
 
 The topbar's **Admin** link opens `/_lyn/admin` (the Application Admin Console).
 
-Studio's page and its JSON API (`/_lyn/studio/api/*`) are the same in every Lyn port; lyn-php's [docs/studio-api.md](https://github.com/lynjsx/lyn-php/blob/main/docs/studio-api.md) describes every action. lyn-java adds `GET live` (the live hub's channels) and `POST live/notify`.
+Studio's page and its JSON API (`/_lyn/studio/api/*`) are the same in every Lyn port; lyn-php's [docs/studio-api.md](https://github.com/lynjsx/lyn-php/blob/main/docs/studio-api.md) describes every action.
 
 ## Application Admin Console (`/_lyn/admin`)
 

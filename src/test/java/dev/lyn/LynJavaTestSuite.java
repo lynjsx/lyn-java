@@ -38,7 +38,10 @@ public final class LynJavaTestSuite {
     private static int passed = 0;
     private static int assertions = 0;
 
+    /** All of it, or only the classes named: {@code bin/test dev.lyn.studio.RemoteDemoTest}. */
     public static void main(String[] args) throws Exception {
+        for (String name : args) System.out.println(name + " passed, " + Class.forName(name).getMethod("runAll").invoke(null) + " assertions");
+        if (args.length > 0) return;
         System.out.println("Running Lyn Java test suite on Java " + System.getProperty("java.version") + "...");
         test("Compiler: static 0-JS, entities, interactive, var-on-Java8, tree-shaking, error lines", LynJavaTestSuite::testCompiler);
         test("TaskBoard App: SSR, 0-JS prod MPA, RPCs, validate 422, LiveHub ETag/SSE, multipart, Studio", LynJavaTestSuite::testTaskBoardApp);

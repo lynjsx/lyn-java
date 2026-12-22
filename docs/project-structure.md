@@ -161,5 +161,11 @@ Nothing has to change. To use the standard layout:
 3. `"navigation": "ssr"` may become `"mpa"`; both work.
 4. `lynj serve` now listens on port 8080 instead of 8084 when neither `--port` nor `"port"` says another.
    Add `"port": 8084` to keep the old one.
-5. Put `APP_KEY=<64 random hex characters>` in `.env` if sessions should survive a restart in development.
+5. A key of `lyn.json` that nothing reads and that is almost one Lyn knows (`"naviagtion"`) is named on stderr: `did you mean "navigation"?`.
+   `lynj serve` also warns when another program answers at its port already.
+6. Studio keeps the mails the app sends and the last run of each scheduled task in `.lyn-cache/studio/` for a day, in
+   development only: see [Activity](studio-lsp-testing.md#activity-live-events-scheduled-tasks-and-mail). Keep `.lyn-cache/` out of git.
+7. Demos of online components run only in the system's sandbox. On Linux, install `bubblewrap`; on Windows they don't run.
+8. Studio's `live/notify` action is now `live/send` (`{"channel": "tasks", "payload": "{}"}`), as in every port.
+9. Put `APP_KEY=<64 random hex characters>` in `.env` if sessions should survive a restart in development.
    Production needs it, or `LYN_APP_SECRET`, as before.
