@@ -131,6 +131,10 @@ public final class LynJavaTestSuite {
             assertions += AdminContractTest.runAll();
         });
 
+        test("Edge cases of Studio and Admin: hostile bodies and names, nothing there, NULL, binary and big numbers, twice at once, odd paths, read-only folder, production, sessions", () -> {
+            assertions += EdgeCasesTest.runAll();
+        });
+
         test("Project layout: what lynj new writes, each lyn.json key, the older names, broken and Windows files, generators, serve's port, ui:crud and ui:add owner/repo:path", () -> {
             assertions += ProjectLayoutTest.runAll();
         });

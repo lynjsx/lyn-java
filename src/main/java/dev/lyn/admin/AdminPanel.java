@@ -1263,6 +1263,8 @@ public final class AdminPanel {
             if (body.isEmpty()) {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "JSON payload required"), 400);
             }
+            LynResponse no = beyondReach(rawUser, Collections.singletonList(textOf(body, "key")), Collections.<Integer>emptyList());
+            if (no != null) return no;
             Map<String, Object> saved = Permissions.saveCustomPermission(
                 textOf(body, "key"),
                 textOf(body, "label"),
@@ -1274,6 +1276,7 @@ public final class AdminPanel {
         if ("DELETE".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
             String key = !body.isEmpty() ? textOf(body, "key") : strVal(req.query("key"));
+            if (key.trim().isEmpty()) return LynResponse.json(Java8.linkedMap("ok", false, "error", "Permission key is required"), 400);
             LynResponse no = beyondReach(rawUser, Collections.singletonList(key), Collections.<Integer>emptyList()); // it leaves every role
             if (no != null) return no;
             boolean deleted = Permissions.deleteCustomPermission(key);
@@ -1288,7 +1291,7 @@ public final class AdminPanel {
             if (body.isEmpty()) {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "JSON payload required"), 400);
             }
-            int id = toInt(body.get("id"), 0);
+            int id = rowId(body.get("id"), "id");
             String name = textOf(body, "name");
             String slug = body.get("slug") instanceof String ? (String) body.get("slug") : null;
             String desc = textOf(body, "description");
@@ -1304,7 +1307,7 @@ public final class AdminPanel {
         }
         if ("DELETE".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
-            int id = !body.isEmpty() ? toInt(body.get("id"), 0) : toInt(req.query("id"), 0);
+            int id = rowId(!body.isEmpty() ? body.get("id") : req.query("id"), "id");
             if (id <= 0) {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "Role id is required"), 400);
             }
@@ -1321,11 +1324,11 @@ public final class AdminPanel {
             if (body.isEmpty()) {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "JSON payload required"), 400);
             }
-            int id = toInt(body.get("id"), 0);
+            int id = rowId(body.get("id"), "id");
             String name = textOf(body, "name");
             String slug = body.get("slug") instanceof String ? (String) body.get("slug") : null;
             String desc = textOf(body, "description");
-            List<Integer> roleIds = toIntList(listOf(body, "roleIds"));
+            List<Integer> roleIds = rowIds(listOf(body, "roleIds"), "roleIds");
             List<String> memberIds = toStringList(listOf(body, "memberIds"));
             Set<Integer> touched = new LinkedHashSet<>(roleIds != null ? roleIds : Collections.<Integer>emptyList());
             if (id > 0) touched.addAll(groupRoleIds(id));
@@ -1339,7 +1342,7 @@ public final class AdminPanel {
         }
         if ("DELETE".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
-            int id = !body.isEmpty() ? toInt(body.get("id"), 0) : toInt(req.query("id"), 0);
+            int id = rowId(!body.isEmpty() ? body.get("id") : req.query("id"), "id");
             if (id <= 0) {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "User group id is required"), 400);
             }
@@ -2100,6 +2103,24 @@ public final class AdminPanel {
         Object v = body.get(key);
         if (v != null && !(v instanceof Collection<?>)) throw new IllegalArgumentException("\"" + key + "\" must be a list");
         return v;
+    }
+
+    /** The id of a role or group; 0 when it isn't given. Any other value is refused: it must not name another row, or make a new one. */
+    private static int rowId(Object v, String key) {
+        String s = v == null ? "" : v instanceof Double && (Double) v == Math.rint((Double) v) ? new java.math.BigDecimal((Double) v).toPlainString() : String.valueOf(v).trim();
+        if (s.isEmpty() || s.equals("0")) return 0;
+        if (s.matches("0*[1-9]\\d{0,9}") && Long.parseLong(s) <= Integer.MAX_VALUE) return Integer.parseInt(s);
+        throw new IllegalArgumentException("\"" + key + "\" must be a whole number, 1 or more");
+    }
+
+    private static List<Integer> rowIds(Object list, String key) {
+        List<Integer> out = new ArrayList<>();
+        if (list != null) for (Object v : (Collection<?>) list) {
+            int id = rowId(v, key);
+            if (id == 0) throw new IllegalArgumentException("\"" + key + "\" must hold ids");
+            out.add(id);
+        }
+        return out;
     }
 
     private static int toInt(Object o, int def) {

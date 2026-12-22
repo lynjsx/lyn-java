@@ -56,7 +56,7 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `name` | The app's name: the Admin Console's title (`<name> Admin`) and the title of a page that sets none | none (`Lyn Admin`) |
-| `sources` | The source folders. lyn-java reads the `.lynj` files under each one; the value of a folder is unused, so `{"ui": ""}` and the list `["ui"]` mean the same | `{"ui": ""}` |
+| `sources` | The source folders. lyn-java reads the `.lynj` files under each one; the value of a folder is unused, so `{"ui": ""}` and the list `["ui"]` mean the same. The `pages` and `components` folders are read too, wherever they are | `{"ui": ""}` |
 | `pages` | The pages folder; `false` for none (`@Route` endpoints still work) | `pages` in the first source folder |
 | `components` | The components folder: where `lynj make:component`, `lynj ui:add`, Studio's UI kit and the generators put components | `components` in the first source folder |
 | `public` | Static files, served as they are (never dotfiles) | `public` |

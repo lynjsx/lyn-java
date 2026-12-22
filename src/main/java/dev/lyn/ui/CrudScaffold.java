@@ -93,11 +93,14 @@ public final class CrudScaffold {
         Path dir = cfg.pagesDir() != null ? cfg.pagesDir() : cfg.uiDir.toAbsolutePath().normalize();
         String page = table.toLowerCase(Locale.ROOT);
         Path file = dir.resolve(page + ".lynj");
-        if (Files.exists(file) && !overwrite) throw new IllegalArgumentException("CRUD page already exists: " + rel(cfg, file) + " (use force to overwrite it)");
         String component = plural + "Page";
         try {
             Files.createDirectories(dir);
-            Java8.writeString(file, render(singular, plural, table, component, used, virtual, auth, cfg.pagesDir() == null ? page : null));
+            String source = render(singular, plural, table, component, used, virtual, auth, cfg.pagesDir() == null ? page : null);
+            if (overwrite) Java8.writeString(file, source);
+            else Files.write(file, source.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE); // also of two at once only one
+        } catch (FileAlreadyExistsException e) {
+            throw new IllegalArgumentException("CRUD page already exists: " + rel(cfg, file) + " (use force to overwrite it)");
         } catch (IOException e) {
             throw new IllegalStateException("Can't write " + rel(cfg, file) + ": " + e.getMessage(), e);
         }

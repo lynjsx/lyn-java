@@ -168,11 +168,13 @@ public final class LynConfig {
         return (components != null ? components : uiDir.resolve("components")).toAbsolutePath().normalize();
     }
 
-    /** The folders .lynj files are read from: lyn.json's "sources". */
+    /** The folders .lynj files are read from: lyn.json's "sources", and its "pages" and "components" where they are elsewhere. */
     public List<Path> sourceDirs() {
         LinkedHashSet<Path> out = new LinkedHashSet<>();
         out.add(uiDir.toAbsolutePath().normalize());
         for (Path p : moreSources) out.add(p.toAbsolutePath().normalize());
+        if (pages != null && filePages) out.add(pagesDir());
+        if (components != null) out.add(componentsDir());
         // A folder inside another one is already read with it
         List<Path> dirs = new ArrayList<>(out);
         dirs.removeIf(d -> {
