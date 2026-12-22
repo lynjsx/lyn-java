@@ -333,8 +333,8 @@ public final class LynJavaTestSuite {
         app.get("/_lyn/studio/api/overview").assertOk().assertJsonPath("framework.id", "lyn-java");
         app.get("/_lyn/studio/api/routes").assertOk().assertSee("TaskBoard");
         app.get("/_lyn/studio/api/graph").assertOk().assertSee("\"id\":\"TaskBoard\"").assertSee("\"problems\":[]");
-        app.get("/_lyn/studio/api/live").assertOk().assertSee("tasks");
-        app.studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "tasks", "payload", Java8.linkedMap("ping", true)))
+        app.withHeader("X-Lyn-Studio", "1").get("/_lyn/studio/api/live").assertOk().assertSee("tasks");
+        app.studioPost("/_lyn/studio/api/live/send", Java8.linkedMap("channel", "tasks", "payload", "{\"ping\":true}"))
            .assertOk().assertJsonPath("ok", true);
         app.get("/_lyn/studio/api/queue").assertOk().assertJsonPath("connected", true);
         app.get("/_lyn/studio/api/diagnostics").assertOk().assertJsonPath("problems", Collections.emptyList());
@@ -821,11 +821,11 @@ public final class LynJavaTestSuite {
         LynApp devApp = new LynApp(devCfg);
         new LynAppTester(devApp).get("/_lyn/studio/api/overview").assertOk();
         new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertStatus(403);
-        new LynAppTester(devApp).postJson("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(403);
+        new LynAppTester(devApp).postJson("/_lyn/studio/api/live/send", Java8.linkedMap("channel", "x")).assertStatus(403);
         // (common hardening H-01: a cross-site request never reaches Studio's API at all)
         new LynAppTester(devApp).withHeader("Sec-Fetch-Site", "cross-site")
-            .studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(403);
-        new LynAppTester(devApp).studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertOk();
+            .studioPost("/_lyn/studio/api/live/send", Java8.linkedMap("channel", "x")).assertStatus(403);
+        new LynAppTester(devApp).studioPost("/_lyn/studio/api/live/send", Java8.linkedMap("channel", "x")).assertOk();
         devCfg.studioRemote = true;
         new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertOk();
 

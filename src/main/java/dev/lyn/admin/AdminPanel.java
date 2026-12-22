@@ -26,6 +26,7 @@ import dev.lyn.runtime.ComponentContext;
 import dev.lyn.runtime.ContextStore;
 import dev.lyn.runtime.ServerRegistry;
 import dev.lyn.studio.Attributes;
+import dev.lyn.studio.Mask;
 import dev.lyn.studio.PortInfo;
 import dev.lyn.studio.SharedUi;
 import dev.lyn.util.Java8;
@@ -638,6 +639,14 @@ public final class AdminPanel {
             danger, null, null, false);
     }
 
+    private static final List<String> RUN_BY_HAND = Java8.listOf(Admin.FORM, Admin.ACTION, Admin.IMPORT, Admin.CUSTOM);
+
+    /** A route's pattern as the console's page fills it in: {@code /users/:id} and {@code /files/*path} with their names in braces. */
+    private static String withBraces(String pattern) {
+        String p = pattern.replaceAll("(?<=/)[:*]([^/]+)", "{$1}");
+        return p.startsWith("/") ? p : "/" + p;
+    }
+
     private Map<String, Object> buildItem(String id, String kind, String fn, Method method, List<Param> declared,
                                           AuthAnn auth, List<PermissionAnn> permissions, AdminMeta admin,
                                           EndpointRoute ep, String primaryMethod, String docSummary,
@@ -656,9 +665,10 @@ public final class AdminPanel {
             }
         }
 
-        boolean autoLoad = admin.autoLoad != null
+        // What changes something runs when somebody asks for it, whatever the app says: Refresh would run it again
+        boolean autoLoad = !RUN_BY_HAND.contains(admin.type) && (admin.autoLoad != null
             ? admin.autoLoad.booleanValue()
-            : (AdminRegistry.defaultAutoLoad(admin.type) && !hasRequired);
+            : AdminRegistry.defaultAutoLoad(admin.type) && !hasRequired);
 
         String authAbility = admin.ability;
         if (authAbility == null && auth != null && auth.ability() != null && !auth.ability().isEmpty()) {
@@ -689,7 +699,7 @@ public final class AdminPanel {
         item.put("order", admin.order);
         item.put("ability", authAbility);
         item.put("method", ep != null ? primaryMethod : "POST");
-        item.put("path", ep != null ? ep.pattern() : null);
+        item.put("path", ep != null ? withBraces(ep.pattern()) : null);
         item.put("fn", fn);
         item.put("placeholders", placeholders);
         item.put("hasUpload", hasUpload);
@@ -717,9 +727,10 @@ public final class AdminPanel {
                 hasRequired = true;
             }
         }
-        boolean autoLoad = admin.autoLoad != null
+        // What changes something runs when somebody asks for it, whatever the app says: Refresh would run it again
+        boolean autoLoad = !RUN_BY_HAND.contains(admin.type) && (admin.autoLoad != null
             ? admin.autoLoad.booleanValue()
-            : (AdminRegistry.defaultAutoLoad(admin.type) && !hasRequired);
+            : AdminRegistry.defaultAutoLoad(admin.type) && !hasRequired);
         String submitLabel = (admin.submitLabel != null && !admin.submitLabel.trim().isEmpty())
             ? admin.submitLabel.trim() : defaultSubmitLabel(admin.type);
 
@@ -959,12 +970,12 @@ public final class AdminPanel {
         try {
             return call.get();
         } catch (HttpError e) { // a body that isn't a JSON object: 400
-            return LynResponse.json(Java8.linkedMap("ok", false, "error", e.getMessage()), e.status);
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", Mask.message(e)), e.status);
         } catch (IllegalArgumentException e) {
-            return LynResponse.json(Java8.linkedMap("ok", false, "error", e.getMessage()), 422);
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", Mask.message(e)), 422);
         } catch (Throwable e) {
             String msg = allowLoopbackDev || project.config().dev
-                ? (e.getMessage() != null ? e.getMessage() : e.toString())
+                ? Mask.message(e)
                 : "Internal Server Error";
             return LynResponse.json(Java8.linkedMap("ok", false, "error", msg), 500);
         }
@@ -1183,7 +1194,7 @@ public final class AdminPanel {
             return LynResponse.json(Java8.linkedMap(
                 "ok", false,
                 "status", 422,
-                "error", ve.getMessage(),
+                "error", Mask.message(ve),
                 "errors", errorLists(ve.errors),
                 "durationMs", ms
             ), 422);
@@ -1192,14 +1203,14 @@ public final class AdminPanel {
             return LynResponse.json(Java8.linkedMap(
                 "ok", false,
                 "status", he.status,
-                "error", he.getMessage(),
+                "error", Mask.message(he),
                 "durationMs", ms
             ), he.status);
         } catch (Throwable err) {
             double ms = Math.round(((System.nanoTime() - t0) / 1_000_000.0) * 100.0) / 100.0;
             boolean showDetail = project.config().dev && !LynConfig.isProductionEnv();
             String msg = showDetail
-                ? (err.getMessage() != null ? err.getMessage() : err.toString())
+                ? Mask.message(err)
                 : "Internal Server Error";
             if (!showDetail) {
                 System.err.println("[lyn] admin action " + LogText.line(id) + " failed\n" + LogText.stackTrace(err));
@@ -1218,9 +1229,6 @@ public final class AdminPanel {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "GET"));
         }
         boolean hasDb = LynDb.hasConnection();
-        if (hasDb && !Permissions.hasTables()) {
-            try { Permissions.ensureTables(); } catch (Throwable ignored) {}
-        }
         List<Map<String, Object>> permissions = Permissions.discoverInProject(project);
         List<Map<String, Object>> roles = Permissions.listRoles();
         List<Map<String, Object>> groups = Permissions.listUserGroups();
@@ -1283,6 +1291,12 @@ public final class AdminPanel {
         return null;
     }
 
+    /** Whether somebody may make a change, and the change, in one transaction: what they hold may be taken from them meanwhile. */
+    private static LynResponse checked(Supplier<LynResponse> change) {
+        // Where the tables aren't made yet nothing can be taken from anybody, and a refusal doesn't make them
+        return LynDb.hasConnection() && !Permissions.hasTables() ? change.get() : Permissions.change(change);
+    }
+
     private LynResponse apiRbacPermissions(LynRequest req, Object rawUser) {
         if ("POST".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
@@ -1322,14 +1336,16 @@ public final class AdminPanel {
             String slug = body.get("slug") == null ? null : textOf(body, "slug");
             String desc = textOf(body, "description");
             List<String> perms = toStringList(listOf(body, "permissions"));
-            LynResponse no = beyondReach(rawUser, perms, id > 0 ? Collections.singletonList(id) : Collections.<Integer>emptyList(),
-                slug != null && !slug.trim().isEmpty() ? slug : (id > 0 ? null : name));
-            if (no != null) return no;
+            return checked(() -> {
+                LynResponse no = beyondReach(rawUser, perms, id > 0 ? Collections.singletonList(id) : Collections.<Integer>emptyList(),
+                    slug != null && !slug.trim().isEmpty() ? slug : (id > 0 ? null : name));
+                if (no != null) return no;
 
-            Map<String, Object> role = id > 0
-                ? Permissions.updateRole(id, name, desc, perms, slug)
-                : Permissions.createRole(name, slug, desc, perms);
-            return LynResponse.json(Java8.linkedMap("ok", true, "role", role));
+                Map<String, Object> role = id > 0
+                    ? Permissions.updateRole(id, name, desc, perms, slug)
+                    : Permissions.createRole(name, slug, desc, perms);
+                return LynResponse.json(Java8.linkedMap("ok", true, "role", role));
+            });
         }
         if ("DELETE".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
@@ -1337,9 +1353,10 @@ public final class AdminPanel {
             if (id <= 0) {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "Role id is required"), 400);
             }
-            LynResponse no = beyondReach(rawUser, Collections.<String>emptyList(), Collections.singletonList(id));
-            if (no != null) return no;
-            return LynResponse.json(Java8.linkedMap("ok", true, "deleted", Permissions.deleteRole(id)));
+            return checked(() -> {
+                LynResponse no = beyondReach(rawUser, Collections.<String>emptyList(), Collections.singletonList(id));
+                return no != null ? no : LynResponse.json(Java8.linkedMap("ok", true, "deleted", Permissions.deleteRole(id)));
+            });
         }
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "POST, DELETE"));
     }
@@ -1356,15 +1373,17 @@ public final class AdminPanel {
             String desc = textOf(body, "description");
             List<Integer> roleIds = rowIds(listOf(body, "roleIds"), "roleIds");
             List<String> memberIds = toStringList(listOf(body, "memberIds"));
-            Set<Integer> touched = new LinkedHashSet<>(roleIds != null ? roleIds : Collections.<Integer>emptyList());
-            if (id > 0) touched.addAll(groupRoleIds(id));
-            LynResponse no = beyondReach(rawUser, Collections.<String>emptyList(), touched);
-            if (no != null) return no;
+            return checked(() -> {
+                Set<Integer> touched = new LinkedHashSet<>(roleIds != null ? roleIds : Collections.<Integer>emptyList());
+                if (id > 0) touched.addAll(groupRoleIds(id));
+                LynResponse no = beyondReach(rawUser, Collections.<String>emptyList(), touched);
+                if (no != null) return no;
 
-            Map<String, Object> group = id > 0
-                ? Permissions.updateUserGroup(id, name, desc, roleIds, memberIds, slug)
-                : Permissions.createUserGroup(name, slug, desc, roleIds, memberIds);
-            return LynResponse.json(Java8.linkedMap("ok", true, "group", group));
+                Map<String, Object> group = id > 0
+                    ? Permissions.updateUserGroup(id, name, desc, roleIds, memberIds, slug)
+                    : Permissions.createUserGroup(name, slug, desc, roleIds, memberIds);
+                return LynResponse.json(Java8.linkedMap("ok", true, "group", group));
+            });
         }
         if ("DELETE".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
@@ -1372,9 +1391,10 @@ public final class AdminPanel {
             if (id <= 0) {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "User group id is required"), 400);
             }
-            LynResponse no = beyondReach(rawUser, Collections.<String>emptyList(), groupRoleIds(id));
-            if (no != null) return no;
-            return LynResponse.json(Java8.linkedMap("ok", true, "deleted", Permissions.deleteUserGroup(id)));
+            return checked(() -> {
+                LynResponse no = beyondReach(rawUser, Collections.<String>emptyList(), groupRoleIds(id));
+                return no != null ? no : LynResponse.json(Java8.linkedMap("ok", true, "deleted", Permissions.deleteUserGroup(id)));
+            });
         }
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "POST, DELETE"));
     }

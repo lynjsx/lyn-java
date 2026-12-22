@@ -20,6 +20,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -422,6 +423,54 @@ public final class Permissions {
         tablesSeen = null;
     }
 
+    /**
+     * Makes a change of roles and groups with what it checked first in one transaction, or not at all: nobody else changes
+     * them meanwhile, also from another process. The first change makes the tables.
+     */
+    public static <T> T change(Supplier<T> work) {
+        T out;
+        if (useDb()) {
+            ensureTables();
+            LynDb.Conn conn = LynDb.connection();
+            boolean lock = conn.dialect() == LynDb.Dialect.POSTGRES || conn.dialect() == LynDb.Dialect.MYSQL; // SQLite has one writer
+            out = conn.transaction(() -> {
+                if (lock) conn.query("SELECT id FROM " + TABLE_ROLES + " ORDER BY id FOR UPDATE");
+                return work.get();
+            });
+        } else {
+            synchronized (MEM_LOCK) { out = work.get(); }
+        }
+        clearCache();
+        return out;
+    }
+
+    /** The ids without doubles. One that no role has is refused: the role that gets it later would go to them unchecked. */
+    private static List<Integer> existingRoles(Collection<Integer> roleIds) {
+        Set<Integer> ids = new LinkedHashSet<>();
+        if (roleIds != null) for (Integer id : roleIds) if (id != null) ids.add(id);
+        Set<Integer> known = ids.isEmpty() ? Collections.<Integer>emptySet() : roleIdsThere();
+        for (Integer id : ids) if (!known.contains(id)) throw new IllegalArgumentException("Role #" + id + " not found.");
+        return new ArrayList<>(ids);
+    }
+
+    private static Set<Integer> roleIdsThere() {
+        if (!useDb()) synchronized (MEM_LOCK) { return new HashSet<>(MEM_ROLES.keySet()); }
+        return idsOf(TABLE_ROLES);
+    }
+
+    private static Set<Integer> idsOf(String table) {
+        Set<Integer> out = new HashSet<>();
+        for (Map<String, Object> row : LynDb.table(table).select("id").get()) out.add(toInt(row.get("id")));
+        return out;
+    }
+
+    private static void requireGroup(int id) {
+        boolean there;
+        if (useDb()) there = LynDb.table(TABLE_GROUPS).where("id", id).exists();
+        else synchronized (MEM_LOCK) { there = MEM_GROUPS.containsKey(id); }
+        if (!there) throw new IllegalArgumentException("User group #" + id + " not found.");
+    }
+
     // -------------------------------------------------------------------------
     // Static Discovery of Permission Objects Across a .lynj Project
 
@@ -627,6 +676,10 @@ public final class Permissions {
     // Admin CRUD: Permission Objects, Roles, User Groups, Members, Inspector
 
     public static Map<String, Object> saveCustomPermission(String key, String label, String category, String description) {
+        return change(() -> savePermission(key, label, category, description));
+    }
+
+    private static Map<String, Object> savePermission(String key, String label, String category, String description) {
         String clean = normalizeKey(key);
         if (clean.isEmpty() || !VALID_PERM_KEY.matcher(clean).matches()) {
             throw new IllegalArgumentException(
@@ -638,7 +691,6 @@ public final class Permissions {
         String finalDesc = description == null ? "" : description.trim();
 
         if (useDb()) {
-            ensureTables();
             Map<String, Object> existing = LynDb.table(TABLE_PERMISSIONS).where("perm_key", clean).first();
             String now = nowTs();
             if (existing != null) {
@@ -683,10 +735,20 @@ public final class Permissions {
 
     public static boolean deleteCustomPermission(String key) {
         String clean = normalizeKey(key);
-        if (clean.isEmpty()) return false;
+        if (clean.isEmpty() || noTables()) return false;
+        return change(() -> deletePermission(clean));
+    }
+
+    /** With a database that has none of these tables there is nothing to delete, and nothing to make them for. */
+    private static boolean noTables() {
+        if (!useDb()) return false;
+        tablesSeen = null;
+        return !hasTables();
+    }
+
+    private static boolean deletePermission(String clean) {
         boolean deleted;
         if (useDb()) {
-            ensureTables();
             boolean existed = LynDb.table(TABLE_PERMISSIONS).where("perm_key", clean).exists();
             LynDb.table(TABLE_PERMISSIONS).where("perm_key", clean).delete();
             LynDb.table(TABLE_ROLE_PERMISSIONS).where("permission_key", clean).delete();
@@ -697,7 +759,6 @@ public final class Permissions {
                 for (MemRole r : MEM_ROLES.values()) r.permissions.remove(clean);
             }
         }
-        clearCache();
         return deleted;
     }
 
@@ -715,7 +776,9 @@ public final class Permissions {
                 permsByRole.computeIfAbsent(rid, k -> new ArrayList<String>()).add(strVal(rp.get("permission_key")));
             }
             Map<Integer, Set<Integer>> groupsByRole = new HashMap<>();
+            Set<Integer> groups = grRows.isEmpty() ? Collections.<Integer>emptySet() : idsOf(TABLE_GROUPS);
             for (Map<String, Object> gr : grRows) {
+                if (!groups.contains(toInt(gr.get("group_id")))) continue; // of a group that is gone
                 int rid = toInt(gr.get("role_id"));
                 groupsByRole.computeIfAbsent(rid, k -> new LinkedHashSet<Integer>()).add(toInt(gr.get("group_id")));
             }
@@ -778,6 +841,11 @@ public final class Permissions {
 
     public static Map<String, Object> createRole(String name, String slug, String description,
                                                  List<String> permissions, boolean isSystem) {
+        int id = change(() -> insertRole(name, slug, description, permissions, isSystem));
+        return getRole(id);
+    }
+
+    private static int insertRole(String name, String slug, String description, List<String> permissions, boolean isSystem) {
         String cleanName = name == null ? "" : name.trim();
         if (cleanName.isEmpty()) throw new IllegalArgumentException("Role name is required.");
         String cleanSlug = slugify(slug != null && !slug.trim().isEmpty() ? slug : cleanName);
@@ -786,7 +854,6 @@ public final class Permissions {
 
         int id;
         if (useDb()) {
-            ensureTables();
             if (LynDb.table(TABLE_ROLES).where("slug", cleanSlug).first() != null) {
                 throw new IllegalArgumentException("Role slug '" + cleanSlug + "' already exists.");
             }
@@ -804,7 +871,7 @@ public final class Permissions {
                 id = inserted.intValue();
             }
             if (!cleanPerms.isEmpty()) {
-                setRolePermissions(id, cleanPerms);
+                putRolePermissions(id, cleanPerms);
             }
         } else {
             synchronized (MEM_LOCK) {
@@ -819,19 +886,21 @@ public final class Permissions {
                 MEM_ROLES.put(id, r);
             }
         }
-        clearCache();
-        Map<String, Object> role = getRole(id);
-        return role != null ? role : rolePayload(id, cleanSlug, cleanName, cleanDesc, isSystem, cleanPerms, Collections.<Integer>emptyList());
+        return id;
     }
 
     public static Map<String, Object> updateRole(int id, String name, String description,
                                                  List<String> permissions, String slug) {
+        change(() -> { changeRole(id, name, description, permissions, slug); return null; });
+        return getRole(id);
+    }
+
+    private static void changeRole(int id, String name, String description, List<String> permissions, String slug) {
         String cleanName = name == null ? "" : name.trim();
         if (cleanName.isEmpty()) throw new IllegalArgumentException("Role name is required.");
         String cleanDesc = description == null ? "" : description.trim();
 
         if (useDb()) {
-            ensureTables();
             Map<String, Object> existing = LynDb.table(TABLE_ROLES).where("id", id).first();
             if (existing == null) throw new IllegalArgumentException("Role #" + id + " not found.");
             Map<String, Object> update = Java8.linkedMap(
@@ -848,7 +917,7 @@ public final class Permissions {
                 update.put("slug", cleanSlug);
             }
             LynDb.table(TABLE_ROLES).where("id", id).update(update);
-            if (permissions != null) setRolePermissions(id, permissions);
+            if (permissions != null) putRolePermissions(id, permissions);
         } else {
             synchronized (MEM_LOCK) {
                 MemRole r = MEM_ROLES.get(id);
@@ -870,15 +939,18 @@ public final class Permissions {
                 }
             }
         }
-        clearCache();
-        Map<String, Object> updated = getRole(id);
-        return updated != null ? updated : Collections.<String, Object>emptyMap();
     }
 
     public static List<String> setRolePermissions(int roleId, Collection<String> permissionKeys) {
+        return change(() -> {
+            existingRoles(Collections.singletonList(roleId));
+            return putRolePermissions(roleId, permissionKeys);
+        });
+    }
+
+    private static List<String> putRolePermissions(int roleId, Collection<String> permissionKeys) {
         List<String> clean = normalizeList(permissionKeys);
         if (useDb()) {
-            ensureTables();
             LynDb.table(TABLE_ROLE_PERMISSIONS).where("role_id", roleId).delete();
             for (String k : clean) {
                 LynDb.table(TABLE_ROLE_PERMISSIONS).insert(Java8.linkedMap(
@@ -895,14 +967,14 @@ public final class Permissions {
                 }
             }
         }
-        clearCache();
         return clean;
     }
 
-    public static boolean deleteRole(int id) {
+    public static boolean deleteRole(int id) { return !noTables() && change(() -> removeRole(id)); }
+
+    private static boolean removeRole(int id) {
         boolean deleted;
         if (useDb()) {
-            ensureTables();
             boolean existed = LynDb.table(TABLE_ROLES).where("id", id).exists();
             LynDb.table(TABLE_ROLE_PERMISSIONS).where("role_id", id).delete();
             LynDb.table(TABLE_GROUP_ROLES).where("role_id", id).delete();
@@ -916,7 +988,6 @@ public final class Permissions {
                 for (Set<Integer> rs : MEM_USER_ROLES.values()) rs.remove(id);
             }
         }
-        clearCache();
         return deleted;
     }
 
@@ -937,6 +1008,7 @@ public final class Permissions {
 
             Map<Integer, Set<Integer>> roleIdsByGroup = new HashMap<>();
             for (Map<String, Object> gr : grRows) {
+                if (!rolesById.containsKey(toInt(gr.get("role_id")))) continue; // of a role that is gone
                 roleIdsByGroup.computeIfAbsent(toInt(gr.get("group_id")), k -> new LinkedHashSet<Integer>())
                     .add(toInt(gr.get("role_id")));
             }
@@ -1012,14 +1084,19 @@ public final class Permissions {
 
     public static Map<String, Object> createUserGroup(String name, String slug, String description,
                                                       List<Integer> roleIds, List<?> memberIds) {
+        int id = change(() -> insertGroup(name, slug, description, roleIds, memberIds));
+        return getUserGroup(id);
+    }
+
+    private static int insertGroup(String name, String slug, String description, List<Integer> roleIds, List<?> memberIds) {
         String cleanName = name == null ? "" : name.trim();
         if (cleanName.isEmpty()) throw new IllegalArgumentException("User group name is required.");
         String cleanSlug = slugify(slug != null && !slug.trim().isEmpty() ? slug : cleanName);
         String cleanDesc = description == null ? "" : description.trim();
+        List<Integer> roles = existingRoles(roleIds);
 
         int id;
         if (useDb()) {
-            ensureTables();
             if (LynDb.table(TABLE_GROUPS).where("slug", cleanSlug).first() != null) {
                 throw new IllegalArgumentException("User group slug '" + cleanSlug + "' already exists.");
             }
@@ -1035,8 +1112,8 @@ public final class Permissions {
             } else {
                 id = inserted.intValue();
             }
-            if (roleIds != null && !roleIds.isEmpty()) setGroupRoles(id, roleIds);
-            if (memberIds != null && !memberIds.isEmpty()) setGroupMembers(id, memberIds);
+            putGroupRoles(id, roles);
+            putGroupMembers(id, memberIds);
         } else {
             synchronized (MEM_LOCK) {
                 for (MemGroup existing : MEM_GROUPS.values()) {
@@ -1047,9 +1124,7 @@ public final class Permissions {
                 id = MEM_GROUP_SEQ.incrementAndGet();
                 MemGroup g = new MemGroup(id, cleanSlug, cleanName, cleanDesc);
                 MEM_GROUPS.put(id, g);
-                if (roleIds != null) {
-                    for (Integer rid : roleIds) if (rid != null && rid > 0) g.roleIds.add(rid);
-                }
+                g.roleIds.addAll(roles);
                 if (memberIds != null) {
                     for (Object mid : memberIds) {
                         String s = mid == null ? "" : String.valueOf(mid).trim();
@@ -1058,21 +1133,23 @@ public final class Permissions {
                 }
             }
         }
-        clearCache();
-        Map<String, Object> grp = getUserGroup(id);
-        return grp != null ? grp : Java8.linkedMap("id", id, "slug", cleanSlug, "name", cleanName);
+        return id;
     }
 
     public static Map<String, Object> updateUserGroup(int id, String name, String description,
                                                       List<Integer> roleIds, List<?> memberIds, String slug) {
+        change(() -> { changeGroup(id, name, description, roleIds, memberIds, slug); return null; });
+        return getUserGroup(id);
+    }
+
+    private static void changeGroup(int id, String name, String description, List<Integer> roleIds, List<?> memberIds, String slug) {
         String cleanName = name == null ? "" : name.trim();
         if (cleanName.isEmpty()) throw new IllegalArgumentException("User group name is required.");
         String cleanDesc = description == null ? "" : description.trim();
+        requireGroup(id);
+        List<Integer> roles = existingRoles(roleIds);
 
         if (useDb()) {
-            ensureTables();
-            Map<String, Object> existing = LynDb.table(TABLE_GROUPS).where("id", id).first();
-            if (existing == null) throw new IllegalArgumentException("User group #" + id + " not found.");
             Map<String, Object> update = Java8.linkedMap(
                 "name", cleanName,
                 "description", cleanDesc,
@@ -1087,12 +1164,11 @@ public final class Permissions {
                 update.put("slug", cleanSlug);
             }
             LynDb.table(TABLE_GROUPS).where("id", id).update(update);
-            if (roleIds != null) setGroupRoles(id, roleIds);
-            if (memberIds != null) setGroupMembers(id, memberIds);
+            if (roleIds != null) putGroupRoles(id, roles);
+            if (memberIds != null) putGroupMembers(id, memberIds);
         } else {
             synchronized (MEM_LOCK) {
                 MemGroup g = MEM_GROUPS.get(id);
-                if (g == null) throw new IllegalArgumentException("User group #" + id + " not found.");
                 if (slug != null && !slug.trim().isEmpty()) {
                     String cleanSlug = slugify(slug);
                     for (MemGroup other : MEM_GROUPS.values()) {
@@ -1106,7 +1182,7 @@ public final class Permissions {
                 g.description = cleanDesc;
                 if (roleIds != null) {
                     g.roleIds.clear();
-                    for (Integer rid : roleIds) if (rid != null && rid > 0) g.roleIds.add(rid);
+                    g.roleIds.addAll(roles);
                 }
                 if (memberIds != null) {
                     g.memberIds.clear();
@@ -1117,20 +1193,17 @@ public final class Permissions {
                 }
             }
         }
-        clearCache();
-        Map<String, Object> updated = getUserGroup(id);
-        return updated != null ? updated : Collections.<String, Object>emptyMap();
     }
 
     public static List<Integer> setGroupRoles(int groupId, Collection<Integer> roleIds) {
-        Set<Integer> clean = new LinkedHashSet<>();
-        if (roleIds != null) {
-            for (Integer rid : roleIds) {
-                if (rid != null && rid > 0) clean.add(rid);
-            }
-        }
+        return change(() -> {
+            requireGroup(groupId);
+            return putGroupRoles(groupId, existingRoles(roleIds));
+        });
+    }
+
+    private static List<Integer> putGroupRoles(int groupId, List<Integer> clean) {
         if (useDb()) {
-            ensureTables();
             LynDb.table(TABLE_GROUP_ROLES).where("group_id", groupId).delete();
             for (Integer rid : clean) {
                 LynDb.table(TABLE_GROUP_ROLES).insert(Java8.linkedMap("group_id", groupId, "role_id", rid));
@@ -1144,11 +1217,17 @@ public final class Permissions {
                 }
             }
         }
-        clearCache();
         return new ArrayList<>(clean);
     }
 
     public static List<String> setGroupMembers(int groupId, Collection<?> memberIds) {
+        return change(() -> {
+            requireGroup(groupId);
+            return putGroupMembers(groupId, memberIds);
+        });
+    }
+
+    private static List<String> putGroupMembers(int groupId, Collection<?> memberIds) {
         Set<String> clean = new LinkedHashSet<>();
         if (memberIds != null) {
             for (Object v : memberIds) {
@@ -1157,7 +1236,6 @@ public final class Permissions {
             }
         }
         if (useDb()) {
-            ensureTables();
             LynDb.table(TABLE_GROUP_MEMBERS).where("group_id", groupId).delete();
             for (String uid : clean) {
                 LynDb.table(TABLE_GROUP_MEMBERS).insert(Java8.linkedMap("group_id", groupId, "user_id", uid));
@@ -1171,14 +1249,14 @@ public final class Permissions {
                 }
             }
         }
-        clearCache();
         return new ArrayList<>(clean);
     }
 
-    public static boolean deleteUserGroup(int id) {
+    public static boolean deleteUserGroup(int id) { return !noTables() && change(() -> removeGroup(id)); }
+
+    private static boolean removeGroup(int id) {
         boolean deleted;
         if (useDb()) {
-            ensureTables();
             boolean existed = LynDb.table(TABLE_GROUPS).where("id", id).exists();
             LynDb.table(TABLE_GROUP_ROLES).where("group_id", id).delete();
             LynDb.table(TABLE_GROUP_MEMBERS).where("group_id", id).delete();
@@ -1189,19 +1267,17 @@ public final class Permissions {
                 deleted = MEM_GROUPS.remove(id) != null;
             }
         }
-        clearCache();
         return deleted;
     }
 
     public static List<Integer> setUserRoles(Object userId, Collection<Integer> roleIds) {
         String uidStr = userId == null ? "" : String.valueOf(userId).trim();
-        Set<Integer> clean = new LinkedHashSet<>();
-        if (roleIds != null) {
-            for (Integer rid : roleIds) if (rid != null && rid > 0) clean.add(rid);
-        }
         if (uidStr.isEmpty()) return Collections.emptyList();
+        return change(() -> putUserRoles(uidStr, existingRoles(roleIds)));
+    }
+
+    private static List<Integer> putUserRoles(String uidStr, List<Integer> clean) {
         if (useDb()) {
-            ensureTables();
             LynDb.table(TABLE_USER_ROLES).where("user_id", uidStr).delete();
             for (Integer rid : clean) {
                 LynDb.table(TABLE_USER_ROLES).insert(Java8.linkedMap("user_id", uidStr, "role_id", rid));
@@ -1211,7 +1287,6 @@ public final class Permissions {
                 MEM_USER_ROLES.put(uidStr, new LinkedHashSet<>(clean));
             }
         }
-        clearCache();
         return new ArrayList<>(clean);
     }
 
@@ -1333,6 +1408,7 @@ public final class Permissions {
                 List<Map<String, Object>> gmRows = LynDb.table(TABLE_GROUP_MEMBERS).where("user_id", uidStr).get();
                 List<Integer> groupIds = new ArrayList<>();
                 for (Map<String, Object> gm : gmRows) groupIds.add(toInt(gm.get("group_id")));
+                if (!groupIds.isEmpty()) groupIds.retainAll(idsOf(TABLE_GROUPS)); // not those of a group that is gone
                 if (!groupIds.isEmpty()) {
                     for (Map<String, Object> gr : LynDb.table(TABLE_GROUP_ROLES).where("group_id", "IN", groupIds).get()) {
                         roleIds.add(toInt(gr.get("role_id")));
@@ -1350,6 +1426,7 @@ public final class Permissions {
             Map<String, Object> row = LynDb.table(TABLE_ROLES).where("slug", roleSlug).first();
             if (row != null) roleIds.add(toInt(row.get("id")));
         }
+        if (!roleIds.isEmpty()) roleIds.retainAll(idsOf(TABLE_ROLES));
         return new ArrayList<>(roleIds);
     }
 

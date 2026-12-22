@@ -74,6 +74,13 @@ public final class DevServer {
             return t;
         });
         running = true;
+        // Studio's lists of sent mail and task runs, for this process and those of queue:work and schedule:work
+        if (app.config().studioEnabled() && !dev.lyn.studio.Activity.inTestRun()) {
+            dev.lyn.studio.Activity.keepIn(app.config().cacheDir);
+            dev.lyn.studio.Activity kept = new dev.lyn.studio.Activity(app.config().cacheDir);
+            kept.renew();
+            kept.prune();
+        }
         server.setExecutor(executor);
         server.start();
         if (!quiet && !LynApp.isLoopback(this.host)) {

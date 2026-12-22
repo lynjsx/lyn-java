@@ -512,16 +512,22 @@ public final class AdminContractTest {
         ok(!snippet.contains("{name") && !snippet.contains("{slug"), "every token of the snippet is known: " + snippet);
         int second = snippet.indexOf("// Add another endpoint");
         // Every <code>Class.method(...)</code> of the texts, with what they leave to the reader
-        StringBuilder calls = new StringBuilder("  static void hints(LynApp app, java.sql.Connection connection, String secret, java.util.Map<String, Object> payload, LynQueue.JobContext job, int percent, String message) {\n");
+        StringBuilder calls = new StringBuilder("  static void hints(LynApp app, java.sql.Connection connection, String secret, java.util.Map<String, Object> payload, LynQueue.JobContext job, int percent, String message,"
+            + " String to, String subject, String html, String text) {\n");
+        StringBuilder inLynj = new StringBuilder();
         int found = 0;
         for (String text : studio.values()) {
-            Matcher m = Pattern.compile("<code>((?:Lyn[A-Za-z]+|job)\\.[a-zA-Z]+\\(.*?\\))</code>").matcher(text);
+            Matcher m = Pattern.compile("<code>((?:Lyn[A-Za-z]+|job|LiveHub)\\.[a-zA-Z]+\\(.*?\\))</code>").matcher(text);
             while (m.find()) {
-                calls.append("    ").append(m.group(1).replace("&gt;", ">").replace("-> ...)", "-> null)")).append(";\n");
+                String call = m.group(1).replace("&gt;", ">").replace("-> ...)", "-> null)") + ";\n";
+                // mapOf() is .lynj's
+                if (call.contains("mapOf(")) inLynj.append("public void sample").append(found).append("() { ").append(call).append("}\n");
+                else calls.append("    ").append(call);
                 found++;
             }
         }
-        ok(found >= 6, "calls found in the texts: " + calls);
+        for (String empty : new String[] { "liveEmpty", "liveEventsEmpty", "schedulesEmpty", "mailEmpty" }) ok(studio.get(empty).matches("(?s).*<code>L.*\\).*</code>.*"), empty + " has a sample");
+        ok(found >= 10 && inLynj.length() > 0, "calls found in the texts: " + calls);
         StringBuilder annotated = new StringBuilder("public LynNode Built() { Page.header(\"X-Test\", \"1\"); return (<b>x</b>); }\n");
         for (Map<String, Object> b : PortInfo.builtinMiddlewares()) {
             String usage = (String) b.get("usage");
@@ -531,8 +537,10 @@ public final class AdminContractTest {
         }
         Path dir = project("lyn.json", LYN_JSON, "ui/pages/index.lynj", HOME,
             "app/Texts.java", javaFile("Texts", snippet.substring(0, second)).replace("import dev.lyn.http.LynApp;",
-                "import dev.lyn.http.LynApp;\nimport dev.lyn.AdminGroups;\nimport dev.lyn.auth.LynAuth;\nimport dev.lyn.cache.LynCache;\nimport dev.lyn.db.LynDb;\nimport dev.lyn.queue.LynQueue;\nimport dev.lyn.service.LynService;")
-                .replaceFirst("\\}\\s*$", Matcher.quoteReplacement(calls + "  }\n}\n")),
+                "import dev.lyn.http.LynApp;\nimport dev.lyn.AdminGroups;\nimport dev.lyn.auth.LynAuth;\nimport dev.lyn.cache.LynCache;\nimport dev.lyn.db.LynDb;\nimport dev.lyn.queue.LynQueue;\nimport dev.lyn.service.LynService;"
+                    + "\nimport dev.lyn.mail.LynMail;\nimport dev.lyn.runtime.LiveHub;\nimport dev.lyn.schedule.LynSchedule;")
+                .replaceFirst("\\}\\s*$", Matcher.quoteReplacement(calls + "  }\n  static void cleanUp() {}\n}\n")),
+            "ui/api/texts.lynj", inLynj.toString(),
             "ui/api/snippet.lynj", snippet.substring(second),
             "ui/api/empty.lynj", admin.get("emptyCode").replace("{ ... }", "{ return mapOf(\"items\", listOf()); }"),
             "ui/api/annotated.lynj", annotated.toString());

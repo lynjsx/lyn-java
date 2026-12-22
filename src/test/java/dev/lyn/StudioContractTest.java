@@ -36,11 +36,11 @@ public final class StudioContractTest {
     };
 
     private static final String[] READS = { "overview", "routes", "graph", "services", "middlewares", "impersonation", "db/tables", "migrations",
-        "queue", "cache", "profiler", "ui/catalog", "diagnostics", "live" };
-    private static final String[] STUDIO_CALLS = { "ui/remote", "ui/remote/preview" };
+        "queue", "cache", "profiler", "ui/catalog", "diagnostics", "db/connections", "schedules" };
+    private static final String[] STUDIO_CALLS = { "ui/remote", "ui/remote/preview", "live", "mail", "mail/message" };
     private static final String[] MUTATIONS = { "impersonation/start", "impersonation/stop", "env/reveal", "db/query", "migrations/run", "migrations/rollback",
         "queue/work", "queue/retry", "queue/forget", "cache/forget", "cache/flush", "profiler/clear", "ui/remote/install", "ui/add", "ui/crud", "ui/export",
-        "ui/install", "live/notify" };
+        "ui/install", "live/send", "schedules/run", "mail/clear" };
 
     public static void main(String[] args) throws Exception {
         System.out.println("StudioContractTest PASSED (" + runAll() + " assertions)!");
@@ -65,6 +65,8 @@ public final class StudioContractTest {
             Set<String> left = new TreeSet<>(ContractShapes.actions());
             left.removeAll(COMPARED);
             left.removeIf(a -> a.equals("schema") || a.startsWith("rbac")); // the console's: AdminContractTest
+            left.removeIf(a -> a.matches("(?:live|schedules|mail)(?:/.*)?|db/connections")); // StudioActivityTest
+            left.removeIf(a -> a.matches("(?:workflows|traces)(?:/.*)?")); // lyn-java has neither
             eq(Collections.emptySet(), left, "every answer of the contract was compared");
         } finally {
             reset();
@@ -169,6 +171,8 @@ public final class StudioContractTest {
     private static LynAppTester.Result post(LynAppTester t, String action, Object... body) {
         return asAgreed(action, t.studioPost("/_lyn/studio/api/" + action, Java8.linkedMap(body)));
     }
+
+    private static String statusAndBody(LynResponse r) { return r.status + " " + r.body(); }
 
     private static final Set<String> COMPARED = new TreeSet<>();
 
@@ -344,9 +348,13 @@ public final class StudioContractTest {
         eq("java", f.get("lang"), "framework.lang");
         eq(LynConfig.VERSION, f.get("version"), "framework.version");
         for (Object k : (List<Object>) f.get("keywords")) ok(String.valueOf(k).matches("[A-Za-z_][A-Za-z0-9_]*"), "keyword " + k);
-        eq(24, ((List<Object>) o.get("features")).size(), "every Studio feature");
+        eq(29, ((List<Object>) o.get("features")).size(), "every Studio feature");
+        for (String none : new String[] { "activity.workflows", "activity.traces" }) ok(!((List<Object>) o.get("features")).contains(none), "nothing to show there: " + none);
+        for (String none : new String[] { "workflows", "workflows/run", "traces", "traces/trace", "traces/clear", "live/notify" }) {
+            eq("404 {\"error\":\"Unknown studio endpoint\"}", statusAndBody(call(app, "POST", none, with(LOCAL, "X-Lyn-Studio", "1"), "127.0.0.1")), none);
+        }
         shape("text", (Map<String, Object>) o.get("text"), "envEmpty", "cacheEmpty", "servicesEmpty", "rpcPlaceholder", "middlewareEmpty", "accountsEmpty",
-            "dbNotConnected", "queueEmpty", "queueProgressEmpty", "crudAuthLabel", "bundlePlaceholder");
+            "dbNotConnected", "liveEmpty", "liveEventsEmpty", "schedulesEmpty", "schedulesNote", "mailEmpty", "queueEmpty", "queueProgressEmpty", "crudAuthLabel", "bundlePlaceholder");
         ok(!String.valueOf(o.get("text")).contains("<?php"), "in Java");
 
         eq("eu", post(t, "env/reveal", "key", "REGION").assertOk().jsonMap().get("value"), "a value of .env");

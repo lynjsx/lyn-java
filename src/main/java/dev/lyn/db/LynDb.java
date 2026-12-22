@@ -146,17 +146,35 @@ public final class LynDb {
 
     public static Conn connection() { return connection("default"); }
 
+    /** The connection of this name, opened by the first thread that asks for it: the others wait and get the same one. */
     public static Conn connection(String name) {
         Conn c = CONNECTIONS.get(name);
         if (c != null) return c;
-        Supplier<Conn> f = FACTORIES.get(name);
-        if (f != null) {
-            c = f.get();
-            CONNECTIONS.put(name, c);
+        synchronized (OPENING.computeIfAbsent(name, n -> new Object())) { // (each name its own: a factory may use another connection)
+            while ((c = CONNECTIONS.get(name)) == null) {
+                Supplier<Conn> f = FACTORIES.get(name);
+                if (f == null) throw new IllegalStateException("No LynDb connection registered for '" + name + "'");
+                c = f.get();
+                if (c == null) throw new IllegalStateException("The LynDb connection '" + name + "' wasn't opened: its factory returned null");
+                if (FACTORIES.get(name) == f) CONNECTIONS.putIfAbsent(name, c); // else registered anew meanwhile
+            }
             return c;
         }
-        throw new IllegalStateException("No LynDb connection registered for '" + name + "'");
     }
+
+    private static final Map<String, Object> OPENING = new ConcurrentHashMap<>();
+
+    /** The names of all connections, "default" first, then by name. Opens none. */
+    public static List<String> connectionNames() {
+        Set<String> names = new TreeSet<>(CONNECTIONS.keySet());
+        names.addAll(FACTORIES.keySet());
+        List<String> out = new ArrayList<>(names);
+        if (out.remove("default")) out.add(0, "default");
+        return out;
+    }
+
+    /** The connection of this name if it is open, else null: asking opens nothing. */
+    public static Conn openConnection(String name) { return CONNECTIONS.get(name); }
 
     public static Query table(String tableName) { return connection().table(tableName); }
     public static Query table(String tableName, String connName) { return connection(connName).table(tableName); }

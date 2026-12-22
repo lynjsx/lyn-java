@@ -133,10 +133,11 @@ public final class EdgeCasesTest {
     // ---------------------------------------------------------------------------------------------
 
     /** Each action that reads its body, with the fields it reads. */
-    private static final String[][] STUDIO = { { "impersonation/start", "id", "email" }, { "env/reveal", "name", "key" }, { "db/query", "sql", "allowWrite" }, { "queue/work", "queue", "maxJobs" },
+    private static final String[][] STUDIO = { { "impersonation/start", "id", "email" }, { "env/reveal", "name", "key" }, { "db/query", "sql", "allowWrite", "connection" }, { "queue/work", "queue", "maxJobs" },
         { "queue/retry", "id", "all" }, { "queue/forget", "id", "all" }, { "cache/forget", "key" }, { "ui/remote/install", "file", "repo", "branch", "commit", "force" }, { "ui/add", "name", "force" },
-        { "ui/crud", "model", "fields", "virtual", "auth", "force" }, { "ui/export", "file", "name", "version" }, { "ui/install", "bundle", "force" }, { "live/notify", "channel", "payload" } };
-    private static final String[] STUDIO_BODILESS = { "impersonation/stop", "migrations/run", "migrations/rollback", "cache/flush", "profiler/clear" };
+        { "ui/crud", "model", "fields", "virtual", "auth", "force" }, { "ui/export", "file", "name", "version" }, { "ui/install", "bundle", "force" }, { "live/send", "channel", "payload" },
+        { "schedules/run", "id" } };
+    private static final String[] STUDIO_BODILESS = { "impersonation/stop", "migrations/run", "migrations/rollback", "cache/flush", "profiler/clear", "mail/clear" };
     private static final Object[] WRONG = { null, 7, -1, 1.5, 9007199254740993L, true, false, "", " ", "\0", "<b>\u2028</script>\n", Collections.emptyList(), Collections.singletonList(1),
         Collections.emptyMap(), Collections.singletonMap("a", null) };
 

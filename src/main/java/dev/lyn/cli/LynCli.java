@@ -9,6 +9,7 @@ import dev.lyn.json.LynJson;
 import dev.lyn.lsp.LspServer;
 import dev.lyn.queue.LynQueue;
 import dev.lyn.runtime.ServerRegistry;
+import dev.lyn.studio.Activity;
 import dev.lyn.schedule.LynSchedule;
 import dev.lyn.service.LynService;
 import dev.lyn.ui.CrudScaffold;
@@ -885,6 +886,12 @@ public final class LynCli {
         return new LynApp(cfg);
     }
 
+    /** As {@link #loadApp}, for a command that sends mail or runs tasks: Studio lists them, where {@link Activity} may keep them. */
+    private static void loadWorker(Path dir, PrintStream err) {
+        Activity.keepIn(LynConfig.load(dir).cacheDir);
+        loadApp(dir, err);
+    }
+
     /** A daemon thread working the queue every pollMs, as `lynj serve` runs it; interrupt it to stop. */
     public static Thread startQueueWorker(long pollMs, PrintStream err) {
         Thread t = new Thread(() -> {
@@ -915,7 +922,7 @@ public final class LynCli {
             else if (a.startsWith("--sleep=")) sleepMs = Math.max(10, Long.parseLong(a.substring(8)));
             else if (!a.startsWith("-")) dir = Paths.get(a);
         }
-        loadApp(dir, err);
+        loadWorker(dir, err);
         if (queueDir != null) LynQueue.useDirectory(Paths.get(queueDir));
         else if (LynQueue.manager().storageDir() == null) LynQueue.useDirectory(Paths.get(".lyn-queue"));
         Path where = LynQueue.manager().storageDir();
@@ -934,8 +941,21 @@ public final class LynCli {
 
     private static int cmdScheduleRun(String[] args, PrintStream out, PrintStream err) {
         Path dir = Paths.get(".");
-        for (String a : args) if (!a.startsWith("-")) dir = Paths.get(a);
-        loadApp(dir, err);
+        String studio = null;
+        for (String a : args) {
+            if (a.startsWith("--studio=")) studio = a.substring(9); // Studio's Run now
+            else if (!a.startsWith("-")) dir = Paths.get(a);
+        }
+        if (studio != null) {
+            Path app = dir;
+            try {
+                return dev.lyn.StudioActivity.runOne(Paths.get(studio), LynConfig.load(app).cacheDir, () -> loadWorker(app, err));
+            } catch (IOException e) {
+                err.println("--studio: " + e);
+                return 1;
+            }
+        }
+        loadWorker(dir, err);
         List<String> ran = LynSchedule.runDue();
         out.println("Ran " + ran.size() + " due scheduled task(s)");
         return 0;
@@ -945,7 +965,7 @@ public final class LynCli {
     private static int cmdScheduleWork(String[] args, PrintStream out, PrintStream err) {
         Path dir = Paths.get(".");
         for (String a : args) if (!a.startsWith("-")) dir = Paths.get(a);
-        loadApp(dir, err);
+        loadWorker(dir, err);
         out.println("Running " + LynSchedule.tasks().size() + " scheduled task(s) every minute (Ctrl+C to stop)");
         while (!Thread.currentThread().isInterrupted()) {
             long now = System.currentTimeMillis();

@@ -36,7 +36,7 @@ public final class LiveHub {
     private long cursor = 0;
     private final int maxEvents;
     private final LinkedList<Event> events = new LinkedList<>();
-    private final Set<String> allowed = new HashSet<>();
+    private final Set<String> allowed = new LinkedHashSet<>();
     private boolean allowAll = true;
     private volatile java.util.function.BiPredicate<String, Object> authorizer;
 
@@ -171,23 +171,27 @@ public final class LiveHub {
     }
 
     public Event notify(String channel, Object payload) {
-        dev.lyn.cache.LynCache.Store store = shared;
-        if (store != null) {
-            try {
-                long now = System.currentTimeMillis();
-                long n = store.increment(SEQ, 1, null);
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("channel", channel);
-                m.put("payload", payload);
-                m.put("ts", now);
-                store.put(EVENT + n, m, KEEP_SECONDS);
-                pull();
-                return new Event(n, channel, payload, now);
-            } catch (RuntimeException e) {
-                warnShared(e); // this process's visitors still get it, below
-            }
+        try {
+            return publish(channel, payload);
+        } catch (RuntimeException e) {
+            warnShared(e); // this process's visitors still get it
+            return notifyLocal(channel, payload);
         }
-        return notifyLocal(channel, payload);
+    }
+
+    /** As {@link #notify}, but when the shared store can't be written it throws, and nobody gets the event. */
+    public Event publish(String channel, Object payload) {
+        dev.lyn.cache.LynCache.Store store = shared;
+        if (store == null) return notifyLocal(channel, payload);
+        long now = System.currentTimeMillis();
+        long n = store.increment(SEQ, 1, null);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("channel", channel);
+        m.put("payload", payload);
+        m.put("ts", now);
+        store.put(EVENT + n, m, KEEP_SECONDS);
+        try { pull(); } catch (RuntimeException e) { warnShared(e); } // the thread that reads the store tries again
+        return new Event(n, channel, payload, now);
     }
 
     private synchronized Event notifyLocal(String channel, Object payload) {
@@ -224,24 +228,49 @@ public final class LiveHub {
         return "\"" + FileCompiler.sha1Hex(key).substring(0, 16) + "\"";
     }
 
-    public synchronized Map<String, Object> stats() {
-        Set<String> chs = new TreeSet<>();
-        for (Event ev : events) chs.add(ev.channel());
-        List<Map<String, Object>> recent = new ArrayList<>();
-        int start = Math.max(0, events.size() - 20);
-        for (int i = events.size() - 1; i >= start; i--) {
-            Event ev = events.get(i);
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", ev.id());
-            m.put("channel", ev.channel());
-            m.put("payload", ev.payload());
-            m.put("ts", ev.ts());
-            recent.add(m);
-        }
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("cursor", cursor);
-        out.put("channels", new ArrayList<>(chs));
-        out.put("events", recent);
+    /** The shared store events go through, or null when they stay in this process. */
+    public dev.lyn.cache.LynCache.Store sharedStore() { return shared; }
+
+    /** The channels and patterns ({@code orders:*}) given to {@link #allow}, in their order. */
+    public synchronized List<String> registered() { return new ArrayList<>(allowed); }
+
+    /** Whether the name stands for many channels: {@code orders:*}, as {@link #allow} reads it. */
+    public static boolean isPattern(String name) {
+        int colon = name.indexOf(':');
+        return colon > 0 && name.substring(colon).equals(":*");
+    }
+
+    /** The events in this process's memory, newest first. */
+    public synchronized List<Event> inMemory() {
+        List<Event> out = new ArrayList<>(events);
+        Collections.reverse(out);
         return out;
     }
+
+    /**
+     * The newest {@code limit} events that are kept, newest first: of this process, or with {@link #shareThrough} what the
+     * shared store still has of all of them (so also of the time before this process started).
+     */
+    public List<Event> recent(int limit) {
+        dev.lyn.cache.LynCache.Store store = shared;
+        if (store == null) {
+            List<Event> all = inMemory();
+            return all.size() > limit ? new ArrayList<>(all.subList(0, limit)) : all;
+        }
+        List<Event> out = new ArrayList<>();
+        long give = System.nanoTime() + RECENT_NANOS;
+        // They expire in the order they came: after some that aren't there, the older ones are gone too
+        int missing = 0;
+        for (long n = seqOf(store); n > 0 && out.size() < limit && missing < 20; n--) {
+            if (System.nanoTime() - give > 0) throw new IllegalStateException("the shared store takes longer than 5 seconds to list its events");
+            Object raw = store.get(EVENT + n);
+            if (!(raw instanceof Map<?, ?>)) { missing++; continue; }
+            Map<?, ?> m = (Map<?, ?>) raw;
+            missing = 0;
+            out.add(new Event(n, String.valueOf(m.get("channel")), m.get("payload"), m.get("ts") instanceof Number ? ((Number) m.get("ts")).longValue() : 0));
+        }
+        return out;
+    }
+
+    static long RECENT_NANOS = 5_000_000_000L; // (a variable for tests)
 }

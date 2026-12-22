@@ -21,16 +21,24 @@ public final class PortInfo {
         "routes.pages", "routes.endpoints", "routes.rpc", "routes.services", "routes.playground",
         "graph",
         "auth.impersonation", "auth.matrix", "auth.global", "auth.builtin",
-        "db.tables", "db.sql", "db.migrations", "db.queue",
+        "db.tables", "db.sql", "db.migrations", "db.queue", "db.connections",
+        "activity.live", "activity.schedules", "activity.mail",
         "ui.catalog", "ui.remote", "ui.crud", "ui.export", "ui.install",
         "profiler",
-        "diagnostics");
+        "diagnostics", "diagnostics.files");
 
     /** Every feature of the Admin Console. */
     public static final List<String> ADMIN_FEATURES = Java8.listOf(
         "groups", "login", "devLogin", "rbac", "rbac.inspect", "docs", "csv.import", "csv.export");
 
     private PortInfo() {}
+
+    /** Without the sent mail in production, where none is kept. (lyn-java has no workflows and no traces to show.) */
+    public static List<String> studioFeatures(boolean production) {
+        List<String> out = new ArrayList<>(STUDIO_FEATURES);
+        if (production) out.remove("activity.mail");
+        return out;
+    }
 
     public static Map<String, Object> framework() {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -59,6 +67,13 @@ public final class PortInfo {
                 + " or a SQLite JDBC driver), or call <code>LynDb.connectJdbc(connection, \"default\")</code> in app/AppSetup.java.",
             "queueEmpty", "No active or delayed jobs in queue. Dispatch jobs with <code>LynQueue.dispatch(\"job_name\", payload)</code>.",
             "queueProgressEmpty", "No tracked progress yet. Call <code>job.progress(percent, message)</code> inside a job handler.",
+            "liveEmpty", "No channels. Pages may follow every channel until the app names its own with <code>LiveHub.global().allow(\"orders\", \"orders:*\")</code> in app/AppSetup.java.",
+            "liveEventsEmpty", "No events yet. The app sends one with <code>LiveHub.global().notify(\"orders\", mapOf(\"id\", 1))</code>.",
+            "schedulesEmpty", "No scheduled tasks. Add one with <code>LynSchedule.dailyAt(\"clean-up\", \"03:00\", () -&gt; cleanUp())</code> in app/AppSetup.java.",
+            "schedulesNote", "Due tasks run while <code>lynj schedule:work</code> runs, or when cron calls <code>lynj schedule:run</code> every minute. The dev server"
+                + " doesn't start them. Run now starts the app's setup and the task in a process of its own; the lock of <code>withoutOverlapping()</code>"
+                + " covers other processes only when they share the <code>LynCache</code> store.",
+            "mailEmpty", "No mail yet. Mail sent with <code>LynMail.deliver(to, subject, html, text)</code> shows here; queued mail does once a queue worker has sent it.",
             "crudAuthLabel", "Protect with <code>@Auth</code>",
             "bundlePlaceholder", "{\"schema\":\"lyn-ui/v1\",\"name\":\"MyCard\",\"language\":\"lynj\",\"source\":\"public LynNode MyCard() { ... }\"}");
     }

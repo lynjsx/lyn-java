@@ -12,7 +12,6 @@ import dev.lyn.env.LynEnv;
 import dev.lyn.http.*;
 import dev.lyn.json.LynJson;
 import dev.lyn.queue.LynQueue;
-import dev.lyn.runtime.LiveHub;
 import dev.lyn.runtime.Page;
 import dev.lyn.runtime.ServerRegistry;
 import dev.lyn.service.LynService;
@@ -25,6 +24,7 @@ import dev.lyn.util.Java8;
 import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -40,14 +40,13 @@ public final class LynStudio {
     /** Environment variable (or .env): more host names Studio answers to, separated by commas. */
     public static final String HOSTS_ENV = "LYN_STUDIO_HOSTS";
 
-    private static final Pattern SECRET_RE = Pattern.compile(
-        "(?:SECRET|TOKEN|PASS|PWD|KEY|CREDENTIAL|AUTH|PRIVATE|DSN|DATABASE_URL|SALT|SIGN|COOKIE|SESSION|CERT)", Pattern.CASE_INSENSITIVE);
     /** scheme://user:password@host: credentials embedded in any URL-shaped value. */
     private static final Pattern URL_CREDENTIALS = Pattern.compile("(?i)([a-z][a-z0-9+.-]*://)[^/\\s@]*@");
     private static final Pattern COMMIT = Pattern.compile("[0-9a-f]{40}|[0-9a-f]{64}");
 
     private final LynProject project;
     private final Profiler profiler;
+    private final StudioActivity activity;
     private volatile Predicate<LynRequest> guard;
     private volatile List<String> allowedHosts = Collections.emptyList();
     private volatile Supplier<List<String>> globalMiddlewares = Collections::emptyList;
@@ -56,6 +55,7 @@ public final class LynStudio {
     public LynStudio(LynProject project, Profiler profiler) {
         this.project = project;
         this.profiler = profiler;
+        this.activity = new StudioActivity(project);
     }
 
     /** Opens Studio to the requests {@code guard} returns true for, instead of to this computer only. */
@@ -77,6 +77,7 @@ public final class LynStudio {
     public LynResponse handle(LynRequest req) {
         LynResponse refused = refusal(req);
         if (refused != null) return refused;
+        activity.renew();
         String sub = req.path.startsWith(PREFIX) ? req.path.substring(PREFIX.length()) : "";
         if (sub.isEmpty() || sub.equals("/")) {
             return LynResponse.html(SharedUi.studioPage(), 200, Java8.mapOf("Cache-Control", "no-store", "X-Content-Type-Options", "nosniff",
@@ -86,9 +87,9 @@ public final class LynStudio {
         try {
             return api(sub.substring(5), req);
         } catch (HttpError e) {
-            return error(e.getMessage(), e.status);
+            return error(Mask.message(e), e.status);
         } catch (Exception e) {
-            return error(e.getMessage() != null ? e.getMessage() : e.toString(), 500);
+            return error(Mask.message(e), 500);
         }
     }
 
@@ -215,12 +216,13 @@ public final class LynStudio {
             case "impersonation/start": return mutation(req, () -> impersonate(req));
             case "impersonation/stop": return mutation(req, () -> stopImpersonating(req));
             case "env/reveal": return mutation(req, () -> revealEnv(req));
-            case "db/tables": return LynResponse.json(dbTables());
+            case "db/connections": return LynResponse.json(connections());
+            case "db/tables": return LynResponse.json(dbTables(req.query("connection")));
             case "db/rows": return dbRows(req);
             case "db/query": return mutation(req, () -> dbQuery(req));
-            case "migrations": return LynResponse.json(migrations());
-            case "migrations/run": return mutation(req, () -> migrate("applied"));
-            case "migrations/rollback": return mutation(req, () -> migrate("rolledBack"));
+            case "migrations": return LynResponse.json(migrations(req.query("connection")));
+            case "migrations/run": return mutation(req, () -> migrate(req, "applied"));
+            case "migrations/rollback": return mutation(req, () -> migrate(req, "rolledBack"));
             case "queue": return LynResponse.json(queue());
             case "queue/work": return mutation(req, () -> queueWork(req));
             case "queue/retry": return mutation(req, () -> queueRetry(req));
@@ -252,9 +254,14 @@ public final class LynStudio {
             case "ui/export": return mutation(req, () -> uiExport(req));
             case "ui/install": return mutation(req, () -> uiInstall(req));
             case "diagnostics": return LynResponse.json(diagnostics());
-            // lyn-java's own: the live channels (Studio's page doesn't show them)
-            case "live": return LynResponse.json(project.liveHub().stats());
-            case "live/notify": return mutation(req, () -> liveNotify(req));
+            // What the app sent to people: a request must come from Studio's page
+            case "live": return studioCall(req, () -> LynResponse.json(activity.live()));
+            case "live/send": return mutation(req, () -> LynResponse.json(activity.send(body(req))));
+            case "schedules": return LynResponse.json(activity.schedules());
+            case "schedules/run": return mutation(req, () -> LynResponse.json(activity.run(body(req))));
+            case "mail": return studioCall(req, () -> LynResponse.json(activity.mail()));
+            case "mail/message": return studioCall(req, () -> LynResponse.json(activity.message(req.query("id"))));
+            case "mail/clear": return mutation(req, () -> LynResponse.json(activity.clearMail()));
             default: return error("Unknown studio endpoint", 404);
         }
     }
@@ -269,7 +276,7 @@ public final class LynStudio {
     }
 
     /** A text field of a JSON body, trimmed; "" when it isn't there. A list, an object or a boolean isn't converted: 422. */
-    private static String text(Map<String, Object> body, String key) {
+    static String text(Map<String, Object> body, String key) {
         Object v = body.get(key);
         if (v != null && !(v instanceof String) && !(v instanceof Number)) throw new HttpError("\"" + key + "\" must be text", 422);
         return v == null ? "" : String.valueOf(v).trim();
@@ -333,7 +340,7 @@ public final class LynStudio {
         out.put("endpointsCount", project.endpoints().size());
         out.put("serverFunctionsCount", project.serverRegistry().browserCalled().size());
         out.put("dbConnected", db);
-        out.put("dbDriver", db ? driver() : null);
+        out.put("dbDriver", db ? driver(LynDb.connection()) : null);
         out.put("tablesCount", db ? tables.size() : 0);
         out.put("recentRequests", entries.size());
         out.put("recentErrors", errors);
@@ -341,7 +348,7 @@ public final class LynStudio {
         out.put("refreshMs", Profiler.round(refreshMs));
         out.put("env", env());
         out.put("framework", PortInfo.framework());
-        out.put("features", PortInfo.STUDIO_FEATURES);
+        out.put("features", PortInfo.studioFeatures(project.config().isProduction()));
         out.put("text", PortInfo.studioText());
         return out;
     }
@@ -349,13 +356,13 @@ public final class LynStudio {
     /** The database's tables; null without a database, or when it doesn't answer (the Database tab says why). */
     private static List<String> tables() {
         try {
-            return LynDb.hasConnection() ? LynDb.connection().tables() : null;
+            return LynDb.hasConnection() ? opened("default").tables() : null;
         } catch (RuntimeException unreachable) {
             return null;
         }
     }
 
-    private static String driver() { return LynDb.connection().dialect().name().toLowerCase(Locale.ROOT); }
+    private static String driver(LynDb.Conn db) { return db.dialect().name().toLowerCase(Locale.ROOT); }
 
     // Environment
 
@@ -369,7 +376,7 @@ public final class LynStudio {
         for (String key : new TreeSet<>(LynEnv.allLoaded().keySet())) {
             String value = LynEnv.loadedFromFile(key);
             if (value == null) continue;
-            boolean secret = SECRET_RE.matcher(key).find();
+            boolean secret = Mask.isSecretName(key);
             String shown = secret ? maskMiddle(value) : redactValue(value);
             out.add(Java8.linkedMap("key", key, "value", shown, "masked", secret || !shown.equals(value)));
         }
@@ -524,23 +531,70 @@ public final class LynStudio {
 
     private static final String NOT_CONNECTED = "Database is not connected";
 
-    private static Map<String, Object> dbTables() {
-        if (!LynDb.hasConnection()) return Java8.linkedMap("connected", false, "tables", Collections.emptyList());
-        LynDb.Conn db = LynDb.connection();
+    private static Map<String, Object> connections() {
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (String name : LynDb.connectionNames()) {
+            LynDb.Conn open = LynDb.openConnection(name); // one that isn't open yet says nothing about its database
+            list.add(Java8.linkedMap("name", name, "driver", open == null ? null : driver(open)));
+        }
+        return Java8.linkedMap("default", LynDb.hasConnection() ? "default" : null, "connections", list);
+    }
+
+    /** The name of the connection a request is about: "default" without one. An unknown name is 404. */
+    private static String named(String connection) {
+        if (connection == null || connection.isEmpty() || connection.equals("default")) return "default";
+        if (!LynDb.hasConnection(connection)) throw new HttpError("No connection is called \"" + Mask.cut(connection, 100) + "\"", 404);
+        return connection;
+    }
+
+    private static String named(Map<String, Object> body) {
+        text(body, "connection"); // (422 when it isn't text)
+        return named(body.get("connection") == null ? null : String.valueOf(body.get("connection")));
+    }
+
+    /** How long a database may take to answer the first call (a variable for tests). */
+    static volatile long openSeconds = 5;
+
+    /** The connection, opened as the app opens it. A server that doesn't answer keeps the driver waiting, not Studio. */
+    private static LynDb.Conn opened(String name) {
+        LynDb.Conn open = LynDb.openConnection(name);
+        if (open != null) return open;
+        FutureTask<LynDb.Conn> opening = new FutureTask<>(() -> LynDb.connection(name));
+        Thread t = new Thread(opening, "lyn-studio-db");
+        t.setDaemon(true);
+        t.start();
+        try {
+            return opening.get(openSeconds, TimeUnit.SECONDS);
+        } catch (TimeoutException slow) {
+            throw new HttpError("The connection \"" + Mask.cut(name, 100) + "\" didn't open within " + openSeconds + " seconds", 500);
+        } catch (ExecutionException e) {
+            throw new HttpError(Mask.message(e.getCause()), 500);
+        } catch (InterruptedException stop) {
+            Thread.currentThread().interrupt();
+            throw new HttpError("Interrupted", 500);
+        }
+    }
+
+    private static Map<String, Object> dbTables(String connection) {
+        String name = named(connection);
+        if (!LynDb.hasConnection(name)) return Java8.linkedMap("connected", false, "tables", Collections.emptyList());
+        LynDb.Conn db = opened(name);
+        boolean count = name.equals("default"); // another one can be a reporting database with billions of rows
         List<Map<String, Object>> out = new ArrayList<>();
         for (String table : db.tables()) {
             try {
-                out.add(Java8.linkedMap("name", table, "rows", db.rowCount(table), "columns", db.columnDetails(table)));
+                out.add(Java8.linkedMap("name", table, "rows", count ? db.rowCount(table) : null, "columns", db.columnDetails(table)));
             } catch (RuntimeException e) { // no permission, a missing extension: the other tables are still shown
-                out.add(Java8.linkedMap("name", table, "rows", null, "columns", Collections.emptyList(), "error", String.valueOf(e.getMessage())));
+                out.add(Java8.linkedMap("name", table, "rows", null, "columns", Collections.emptyList(), "error", Mask.message(e)));
             }
         }
-        return Java8.linkedMap("connected", true, "driver", driver(), "tables", out);
+        return Java8.linkedMap("connected", true, "driver", driver(db), "tables", out);
     }
 
     private static LynResponse dbRows(LynRequest req) {
-        if (!LynDb.hasConnection()) return error(NOT_CONNECTED, 400);
-        LynDb.Conn db = LynDb.connection();
+        String name = named(req.query("connection"));
+        if (!LynDb.hasConnection(name)) return error(NOT_CONNECTED, 400);
+        LynDb.Conn db = opened(name);
         String table = req.query("table");
         if (table == null || !db.tables().contains(table)) return error("Unknown table", 404);
         Map<String, Object> page = db.page(table, number(req.query("page"), 1, 1, Integer.MAX_VALUE), number(req.query("perPage"), 25, 1, 100));
@@ -593,12 +647,14 @@ public final class LynStudio {
     }
 
     private static LynResponse dbQuery(LynRequest req) {
-        if (!LynDb.hasConnection()) return error(NOT_CONNECTED, 400);
-        String sql = text(body(req), "sql");
+        Map<String, Object> body = body(req);
+        String name = named(body), sql = text(body, "sql");
+        boolean allowWrite = flag(body, "allowWrite");
+        if (!LynDb.hasConnection(name)) return error(NOT_CONNECTED, 400);
         if (sql.isEmpty()) return error("SQL query is required", 400);
-        LynDb.Conn db = LynDb.connection();
+        LynDb.Conn db = opened(name);
         String problem = SqlGuard.problem(sql, db.dialect());
-        if (problem != null && !flag(body(req), "allowWrite")) {
+        if (problem != null && !allowWrite) {
             return error("Not run, because " + problem + ". To run it anyway, enable \"Allow write queries\"", 403);
         }
         long t0 = System.nanoTime();
@@ -612,16 +668,22 @@ public final class LynStudio {
         return LynResponse.json(out);
     }
 
-    private Map<String, Object> migrations() {
-        if (!LynDb.hasConnection()) return Java8.linkedMap("connected", false, "migrations", Collections.emptyList());
-        return Java8.linkedMap("connected", true, "directory", project.config().migrationsDir.toString(),
-            "migrations", new LynDb.Migrator().status(project.migrations()));
+    private Map<String, Object> migrations(String connection) {
+        String name = named(connection);
+        if (!LynDb.hasConnection(name)) return Java8.linkedMap("connected", false, "migrations", Collections.emptyList());
+        LynDb.Conn db = opened(name);
+        db.tables(); // a database that is gone says so here: without its list every migration would look pending
+        return Java8.linkedMap("connected", true, "directory", project.config().migrationsDir.toString(), "runnable", name.equals("default"),
+            "migrations", new LynDb.Migrator(db).status(project.migrations()));
     }
 
-    private LynResponse migrate(String what) {
+    private LynResponse migrate(LynRequest req, String what) {
+        String name = named(body(req));
+        // A migration is Java code: LynDb.table(...) in it means the default connection, whatever connection it was given
+        if (!name.equals("default")) return error("This app's migrations run on the default connection only", 422);
         if (!LynDb.hasConnection()) return error(NOT_CONNECTED, 400);
         Map<String, LynDb.Migration> all = project.migrations();
-        LynDb.Migrator migrator = new LynDb.Migrator();
+        LynDb.Migrator migrator = new LynDb.Migrator(opened(name));
         List<String> done = what.equals("applied") ? migrator.migrate(all) : migrator.rollbackBatch(all);
         return LynResponse.json(Java8.linkedMap("ok", true, what, done, "migrations", migrator.status(all)));
     }
@@ -633,12 +695,17 @@ public final class LynStudio {
         List<Map<String, Object>> failed = readable(q.failedList(50));
         for (Map<String, Object> j : failed) j.put("payload", LynJson.stringify(j.get("payload"))); // the page shows a failed job's as text
         return Java8.linkedMap("connected", true, "initialized", true, "stats", q.counts(), "jobs", readable(q.openJobs(50)),
-            "failed", failed, "progress", q.recentProgress(25));
+            "failed", failed, "progress", readable(q.recentProgress(25)));
     }
 
-    /** A job's payload may hold a password or a token: hidden here, as in the profiler. */
+    private static final String[] JOB_ERRORS = { "lastError", "error_message", "trace", "error" };
+
+    /** A job's payload may hold a password or a token, and so may its errors: hidden here, as in the profiler. */
     private static List<Map<String, Object>> readable(List<Map<String, Object>> jobs) {
-        for (Map<String, Object> j : jobs) j.put("payload", Profiler.sanitize(j.get("payload"), 0));
+        for (Map<String, Object> j : jobs) {
+            if (j.containsKey("payload")) j.put("payload", Profiler.sanitize(j.get("payload"), 0));
+            for (String error : JOB_ERRORS) if (j.get(error) != null) j.put(error, Mask.secrets(String.valueOf(j.get(error))));
+        }
         return jobs;
     }
 
@@ -657,7 +724,7 @@ public final class LynStudio {
         LynQueue.Manager q = LynQueue.manager();
         if (flag(body(req), "all")) return LynResponse.json(Java8.linkedMap("ok", true, "retried", q.retryAll(), "stats", q.counts()));
         String id = text(body(req), "id");
-        if (id.isEmpty() || id.equals("0")) return error(WHICH_JOB, 400);
+        if (id.isEmpty()) return error(WHICH_JOB, 400);
         String job = q.retry(id);
         if (job == null) return error("No failed job has the id " + id, 404);
         return LynResponse.json(Java8.linkedMap("ok", true, "retried", 1, "jobId", LynQueue.Manager.number(job), "stats", q.counts()));
@@ -667,7 +734,7 @@ public final class LynStudio {
         LynQueue.Manager q = LynQueue.manager();
         if (flag(body(req), "all")) return LynResponse.json(Java8.linkedMap("ok", true, "removed", q.flushFailed(), "stats", q.counts()));
         String id = text(body(req), "id");
-        if (id.isEmpty() || id.equals("0")) return error(WHICH_JOB, 400);
+        if (id.isEmpty()) return error(WHICH_JOB, 400);
         if (!q.forget(id)) return error("No failed job has the id " + id, 404);
         return LynResponse.json(Java8.linkedMap("ok", true, "removed", 1, "stats", q.counts()));
     }
@@ -685,7 +752,7 @@ public final class LynStudio {
                     entries.add(Java8.linkedMap("key", e.key, "bytes", e.bytes, "expiresAt", e.expiresAt));
                 }
             } catch (RuntimeException e) {
-                problem = String.valueOf(e.getMessage());
+                problem = Mask.message(e);
             }
         }
         return Java8.linkedMap("store", store.getClass().getSimpleName(), "listed", store instanceof LynCache.Listing, "entries", entries,
@@ -760,7 +827,7 @@ public final class LynStudio {
             String title = file.trim().substring(file.trim().lastIndexOf('/') + 1).replaceAll("\\..*", "") + " Demo";
             return demo(LynResponse.html(RemoteDemo.page(title, component.source, shown.source), 200, Collections.<String, String>emptyMap()));
         } catch (RuntimeException e) { // shown in the frame, as text
-            return demo(LynResponse.text(e.getMessage() != null ? e.getMessage() : e.toString(), 500));
+            return demo(LynResponse.text(Mask.message(e), 500));
         }
     }
 
@@ -839,22 +906,21 @@ public final class LynStudio {
         return written(Java8.linkedMap("ok", true, "path", project.displayPath(path), "namespace", NAMESPACE));
     }
 
-    // Diagnostics, live channels
+    // Diagnostics
 
     private Map<String, Object> diagnostics() {
         CheckResult check = project.check();
         List<Map<String, Object>> problems = new ArrayList<>();
+        Map<String, Integer> errors = new TreeMap<>();
+        for (Path file : project.files()) errors.put(project.displayPath(file), 0);
         for (Map<String, Object> d : check.diagnostics()) {
-            problems.add(Java8.linkedMap("message", d.get("message"), "file", relPath(d.get("file") == null ? null : String.valueOf(d.get("file"))),
-                "line", d.get("line"), "column", d.get("col")));
+            String file = relPath(d.get("file") == null ? null : String.valueOf(d.get("file")));
+            problems.add(Java8.linkedMap("message", d.get("message"), "file", file, "line", d.get("line"), "column", d.get("col")));
+            errors.merge(file, 1, Integer::sum); // one that isn't a .lynj file too: a helper class
         }
-        return Java8.linkedMap("files", check.files(), "problems", problems);
-    }
-
-    private LynResponse liveNotify(LynRequest req) {
-        String channel = text(body(req), "channel");
-        if (channel.isEmpty()) return error("Channel required", 400);
-        LiveHub.Event ev = project.liveHub().notify(channel, body(req).get("payload"));
-        return LynResponse.json(Java8.linkedMap("ok", true, "event", Java8.linkedMap("id", ev.id(), "channel", ev.channel(), "ts", ev.ts())));
+        List<Map<String, Object>> checked = new ArrayList<>();
+        for (Map.Entry<String, Integer> e : errors.entrySet()) checked.add(Java8.linkedMap("file", e.getKey(), "errors", e.getValue(), "warnings", 0));
+        checked.sort(Comparator.comparingInt((Map<String, Object> c) -> (Integer) c.get("errors")).reversed()); // (then by file, as they are)
+        return Java8.linkedMap("files", check.files(), "checked", checked, "problems", problems);
     }
 }
