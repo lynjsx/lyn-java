@@ -106,8 +106,16 @@ public final class HostCheck {
         String[] srcLines = source.split("\n", -1);
         String[] genLines = gen.split("\n", -1);
         int[] map = cf.lineMap();
+        // After a syntax error, older javac (JDK 8) goes on with a chain of errors that only follow from it; newer ones
+        // stop. Show the first syntax error alone, as a newer javac would.
+        Diagnostic<? extends JavaFileObject> firstSyntax = null;
+        for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
+            if (d.getSource() == page && d.getKind() == Diagnostic.Kind.ERROR && isSyntaxError(d.getCode())
+                && (firstSyntax == null || d.getPosition() < firstSyntax.getPosition())) firstSyntax = d;
+        }
         for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
             if (d.getSource() != page) continue; // a helper's own errors belong to that file (lynj check reports them)
+            if (firstSyntax != null && d != firstSyntax) continue;
             boolean error = d.getKind() == Diagnostic.Kind.ERROR;
             if (!error && d.getKind() != Diagnostic.Kind.WARNING && d.getKind() != Diagnostic.Kind.MANDATORY_WARNING) continue;
             Problem p = locate(d, cf, gen, genLines, srcLines, map, error);
