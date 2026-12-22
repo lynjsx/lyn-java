@@ -131,6 +131,10 @@ public final class LynJavaTestSuite {
             assertions += AdminContractTest.runAll();
         });
 
+        test("SQL Runner: control characters, BLOBs, quotes and line breaks as the sqlite3 program of any version writes them", () -> {
+            assertions += dev.lyn.db.SqliteOutputTest.runAll();
+        });
+
         test("Edge cases of Studio and Admin: hostile bodies and names, nothing there, NULL, binary and big numbers, twice at once, odd paths, read-only folder, production, sessions", () -> {
             assertions += EdgeCasesTest.runAll();
         });

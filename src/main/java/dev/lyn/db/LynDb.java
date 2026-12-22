@@ -252,6 +252,29 @@ public final class LynDb {
             return ok;
         }
 
+        private static volatile Boolean JSON_EXACT;
+
+        /**
+         * The sqlite3 program before 3.48 writes a BLOB in -json so that it can't be read back: a byte past 0x7f as it
+         * is (not UTF-8), or, from 3.44 on, every control character as u001b without the backslash, in a text too. Its
+         * quote mode says all of it; newer versions have an exact -json, and another quote mode.
+         */
+        static boolean sqliteJsonIsExact() {
+            Boolean v = JSON_EXACT;
+            if (v != null) return v;
+            boolean ok = true;
+            try {
+                Process p = new ProcessBuilder("sqlite3", "-json", ":memory:", "SELECT x'1bff' AS b;").redirectErrorStream(true).start();
+                String out = new String(Java8.readAllBytes(p.getInputStream()), StandardCharsets.UTF_8);
+                ok = p.waitFor() != 0 || out.contains("\"\\" + "u001b\\" + "u00ff\"");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return true;
+            } catch (IOException e) { /* no such program: what runs next says so */ }
+            JSON_EXACT = ok;
+            return ok;
+        }
+
         /** sqlite3 echoes the failing input on later lines; keep the first line only, with quoted literals masked. */
         static String redactStderr(String stderr) {
             String first = stderr.split("\\r?\\n", 2)[0].trim();
@@ -471,6 +494,49 @@ public final class LynDb {
             return out;
         }
 
+        /**
+         * The rows of sqlite3's quote mode, the column names first: 'text' with each quote doubled, X'00ff', NULL and
+         * numbers, with commas between them and a line for each row (a text has its line breaks as they are).
+         */
+        static List<Map<String, Object>> quotedRows(String raw) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            List<Object> names = null, values = new ArrayList<>();
+            int at = 0, end = raw.length();
+            while (at < end) {
+                if (raw.charAt(at) == '\'') {
+                    StringBuilder text = new StringBuilder();
+                    for (at++; at < end; at++) {
+                        if (raw.charAt(at) == '\'' && (++at >= end || raw.charAt(at) != '\'')) break;
+                        text.append(raw.charAt(at));
+                    }
+                    values.add(text.toString());
+                } else {
+                    int from = at;
+                    while (at < end && ",\r\n".indexOf(raw.charAt(at)) < 0) at++;
+                    values.add(quotedValue(raw.substring(from, at)));
+                }
+                if (at < end && raw.charAt(at) == ',') { at++; continue; }
+                while (at < end && (raw.charAt(at) == '\r' || raw.charAt(at) == '\n')) at++;
+                if (names == null) names = values;
+                else {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    for (int i = 0; i < names.size() && i < values.size(); i++) row.put(String.valueOf(names.get(i)), values.get(i));
+                    out.add(row);
+                }
+                values = new ArrayList<>();
+            }
+            return out;
+        }
+
+        private static Object quotedValue(String word) {
+            if (word.equals("NULL")) return null;
+            if (word.endsWith("Inf")) return word.startsWith("-") ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
+            if (!word.startsWith("X'") && !word.startsWith("x'")) return LynJson.parseArray("[" + word + "]").get(0); // as -json's numbers are read
+            byte[] bytes = new byte[(word.length() - 3) / 2];
+            for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) Integer.parseInt(word.substring(2 + 2 * i, 4 + 2 * i), 16);
+            return bytes;
+        }
+
         public List<Map<String, Object>> query(String sql) { return query(sql, Collections.<Object>emptyList()); }
 
         public Map<String, Object> queryOne(String sql, List<Object> params) {
@@ -669,7 +735,9 @@ public final class LynDb {
          */
         public Map<String, Object> readOnlySelect(String sql, int keep) {
             if (jdbc == null) {
-                List<Map<String, Object>> rows = jsonRows(cliRunner("PRAGMA query_only = ON;\n" + sql + "\n;").trim());
+                boolean quoted = !sqliteJsonIsExact();
+                String raw = cliRunner((quoted ? ".mode quote\n.headers on\n" : "") + "PRAGMA query_only = ON;\n", sql + "\n;").trim();
+                List<Map<String, Object>> rows = quoted ? quotedRows(raw) : jsonRows(raw);
                 return Java8.linkedMap("rows", new ArrayList<>(rows.subList(0, Math.min(keep, rows.size()))), "count", rows.size());
             }
             lockJdbc();
@@ -718,7 +786,7 @@ public final class LynDb {
         /** Runs a statement as it is written and says how many rows it changed. At most 30 seconds on the sqlite3 program. */
         public long statement(String sql) {
             if (jdbc == null) {
-                String[] lines = cliRunner(sql + "\n;\nSELECT changes() AS lyn_changes;").trim().split("\\r?\\n");
+                String[] lines = cliRunner("", sql + "\n;\nSELECT changes() AS lyn_changes;").trim().split("\\r?\\n");
                 List<Map<String, Object>> last = jsonRows(lines[lines.length - 1].trim());
                 Object n = last.isEmpty() ? null : last.get(0).get("lyn_changes");
                 return n instanceof Number ? ((Number) n).longValue() : 0L;
@@ -734,8 +802,12 @@ public final class LynDb {
             }
         }
 
-        /** SQL a developer typed, through the sqlite3 program: its own dot-commands are refused, and it can't run on. */
-        private String cliRunner(String sql) {
+        /**
+         * SQL a developer typed, through the sqlite3 program: its own dot-commands are refused, and it can't run on.
+         *
+         * @param before what Lyn sends ahead of it, commands of the program included
+         */
+        private String cliRunner(String before, String sql) {
             for (String line : sql.split("\\r?\\n")) {
                 if (line.startsWith(".")) throw new IllegalArgumentException("A line can't start with a dot: sqlite3 would read it as one of its own commands");
             }
@@ -757,7 +829,7 @@ public final class LynDb {
                     watch.start();
                     try (OutputStream os = p.getOutputStream()) {
                         // .explain off: EXPLAIN's rows as JSON too, not as the program's own table
-                        os.write((".timeout " + BUSY_TIMEOUT_MS + "\n.explain off\n" + sql + "\n").getBytes(StandardCharsets.UTF_8));
+                        os.write((".timeout " + BUSY_TIMEOUT_MS + "\n.explain off\n" + before + sql + "\n").getBytes(StandardCharsets.UTF_8));
                     } catch (IOException ended) { /* it stopped at an error: stderr says which */ }
                     final InputStream errors = p.getErrorStream();
                     final String[] stderr = { "" };

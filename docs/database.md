@@ -202,7 +202,7 @@ On the sqlite3 CLI driver the same rules hold (SAVEPOINTs, `afterCommit`, other 
 db.query("SELECT * FROM notes WHERE body = ? AND note <> '?'", listOf(userText)); // '?' in quotes stays text
 ```
 
-Values are always bound, never written into the SQL: on the sqlite3 CLI driver they go through the CLI's parameter table, so quotes, backslashes and newlines in a value are data. Text containing a NUL character is refused there (pass `byte[]`, or use JDBC). With sqlite3 3.44 to 3.47, control characters other than tabs and line breaks are stored correctly but read back wrong (an escape character as `u001b`): use 3.48 or newer, or JDBC.
+Values are always bound, never written into the SQL: on the sqlite3 CLI driver they go through the CLI's parameter table, so quotes, backslashes and newlines in a value are data. Text containing a NUL character is refused there (pass `byte[]`, or use JDBC). With sqlite3 3.44 to 3.47, control characters other than tabs and line breaks are stored correctly but read back wrong (an escape character as `u001b`): use 3.48 or newer, or JDBC. The bytes of a BLOB can be read back from 3.48 on too; before that, select `hex(column)`. Studio's SQL Runner shows both as they are with every version.
 
 ### Mass assignment
 
