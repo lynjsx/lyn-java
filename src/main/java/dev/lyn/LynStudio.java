@@ -485,7 +485,20 @@ public final class LynStudio {
 
     private Map<String, Object> impersonation(LynRequest req) {
         Map<String, Object> out = who(req);
-        out.put("accounts", LynAuth.impersonatableAccounts(50));
+        List<Map<String, Object>> accounts = new ArrayList<>();
+        for (Map<String, Object> a : LynAuth.impersonatableAccounts(50)) {
+            if (withId(a).get("id") != null) accounts.add(withId(a)); // without one it couldn't be picked
+        }
+        out.put("accounts", accounts);
+        return out;
+    }
+
+    /** The page finds an account by {@code id}, whatever the app calls that column. */
+    private static Map<String, Object> withId(Map<String, Object> account) {
+        Object id = account.get(LynAuth.idColumn());
+        if (id == null || id == account.get("id")) return account;
+        Map<String, Object> out = new LinkedHashMap<>(account);
+        out.put("id", id);
         return out;
     }
 
@@ -493,7 +506,7 @@ public final class LynStudio {
     private Map<String, Object> who(LynRequest req) {
         Object user = currentUser.apply(req);
         Object shown = user == null || user instanceof Map<?, ?> ? user : Java8.linkedMap(LynAuth.idColumn(), String.valueOf(user));
-        return Java8.linkedMap("currentUser", shown == null ? null : LynAuth.stripPassword((Map<String, Object>) shown),
+        return Java8.linkedMap("currentUser", shown == null ? null : withId(LynAuth.stripPassword((Map<String, Object>) shown)),
             "isImpersonating", req.impersonated != null, "impersonatorId", Impersonation.impersonatorId(req));
     }
 

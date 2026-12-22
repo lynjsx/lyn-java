@@ -68,9 +68,19 @@ public final class ActivityTest {
             { "password = \"two words\" passwd='it' PWD=x;Host=db", "password = " + DOTS + " passwd=" + DOTS + " PWD=" + DOTS + ";Host=db" },
             { "https://token@api.example/v1 (\"app:pw@db\")", "https://" + DOTS + "@api.example/v1 (\"" + DOTS + "@db\")" },
             { "mail to ann@x.example, or Bo <bo@x.example>", "mail to ann@x.example, or Bo <bo@x.example>" },
-            { "Mail::to(ann@x.example) at 10:30 @home", "Mail:" + DOTS + "@x.example) at 10:30 @home" },
+            { "Mail::to(ann@x.example) at 10:30 @home", DOTS + "@x.example) at 10:30 @home" },
             { "a: b@c d:@e @ :@", "a: b@c d:@e @ :@" },
             { "line one\n\tredis://a:b@h\nline  three", "line one\n\tredis://" + DOTS + "@h\nline  three" },
+            { "redis://app@cache", "redis://" + DOTS + "@cache" },
+            { "REDISS+SRV://u:p@h and mysql://v:q@i", "REDISS+SRV://" + DOTS + "@h and mysql://" + DOTS + "@i" },
+            { "https://shop.example/path?x=1", "https://shop.example/path?x=1" },
+            { "https://shop.example/@ann", "https://" + DOTS + "@ann" },
+            { "(app:S3cr/et@1@cache.internal:6379/0)", "(" + DOTS + "@cache.internal:6379/0)" },
+            { "dsn=app:S3cr@db/shop,next", "dsn=" + DOTS + "@db/shop,next" },
+            { "for ':S3cr@cache'\tand `u:p@h`", "for '" + DOTS + "@cache'\tand `" + DOTS + "@h`" },
+            { "{\"dsn\":\"app:S3cr@db\",\"to\":\"x\"}", "{\"dsn\":\"" + DOTS + "@db\",\"to\":\"x\"}" },
+            { "{\"to\":\"ann@x.example\"}", "{\"to\":\"ann@x.example\"}" },
+            { "to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b", "to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b" },
             { "", "" },
         };
         for (String[] c : cases) eq(c[1], Mask.secrets(c[0]), "what is left of " + c[0]);
@@ -95,6 +105,8 @@ public final class ActivityTest {
         eq("java.lang.IllegalStateException", Mask.message(new IllegalStateException(" ")), "nor with a blank one");
         eq("", Mask.message((String) null), "no message at all");
         long t0 = System.nanoTime();
+        String quotes = Java8.repeat("\":\"", 21_000), schemes = Java8.repeat("://", 21_000);
+        for (String odd : new String[] { Java8.repeat("a:", 32_000), Java8.repeat("a-", 32_000) + "@", quotes + "@", filled('@', 64_000), schemes + "@" }) Mask.message(odd);
         String hostile = filled(':', 60_000) + " " + filled('a', 60_000) + "@ password=" + filled('"', 60_000);
         Mask.message(hostile + filled('z', 12 << 20));
         ok((System.nanoTime() - t0) / 1e6 < 2000, "a message of 12 MB takes no time");

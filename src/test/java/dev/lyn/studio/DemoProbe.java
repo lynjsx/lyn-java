@@ -4,7 +4,9 @@ import java.nio.file.*;
 
 /** Started by {@link RemoteDemoTest} as a demo is, to see what the process and the system hold back by themselves. */
 public final class DemoProbe {
-    public static void main(String[] args) {
+    public static void main(String[] args) { probe(System.out, args); }
+
+    static void probe(java.io.PrintStream out, String... args) {
         for (String what : args) {
             String kind = what.substring(0, what.indexOf(':')), of = what.substring(kind.length() + 1), said;
             try {
@@ -20,7 +22,7 @@ public final class DemoProbe {
             } catch (Exception e) {
                 said = " refused, " + e.toString().replace('\n', ' ');
             }
-            System.out.println(kind + ": " + said);
+            out.println(kind + ": " + said);
         }
     }
 }

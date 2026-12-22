@@ -30,6 +30,12 @@ public final class RemoteDemoTest {
             knowsLynBase();
             readsOnlyClasses();
             rendersInItsOwnFolder();
+            needsASandbox();
+            if (SANDBOX == null && System.getenv("CI") == null) {
+                System.err.println("[RemoteDemoTest] this system has no sandbox: the tests that run a demo are left out");
+                return ASSERTIONS.get();
+            }
+            ok(SANDBOX != null, "CI has a sandbox (on Linux: apt-get install bubblewrap)");
             List<Future<Void>> all = new ArrayList<>();
             for (Callable<Void> part : Arrays.<Callable<Void>>asList(
                 part(RemoteDemoTest::showsTheDemoOnce), part(RemoteDemoTest::theSystemHoldsBack), part(RemoteDemoTest::saysTheLimits),
@@ -197,10 +203,10 @@ public final class RemoteDemoTest {
 
     // What the process and the system hold back, tried by code that isn't held to the list
 
-    private static List<String> probe(Path dir, String os, String sandbox, String... what) throws Exception {
+    private static List<String> probe(Path dir, String... what) throws Exception {
         String home = Paths.get(System.getProperty("java.home")).toRealPath().toString(),
             classes = Paths.get(DemoProbe.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath().toString();
-        List<String> command = new ArrayList<>(RemoteDemo.command(os, sandbox, home, classes, dir.toString()));
+        List<String> command = new ArrayList<>(RemoteDemo.command(OS, SANDBOX, home, classes, dir.toString()));
         ok(command.remove(command.size() - 1).equals(dir.toString()) && command.remove(command.size() - 1).equals(RemoteDemo.class.getName()), "the program and its folder come last");
         command.add(DemoProbe.class.getName());
         command.addAll(Arrays.asList(what));
@@ -212,45 +218,78 @@ public final class RemoteDemoTest {
     }
 
     private static void theSystemHoldsBack() throws Exception {
-        String os = System.getProperty("os.name");
         Path dir = Files.createTempDirectory("lyn demo \"é\" ").toRealPath(), secret = Files.createTempFile("lyn-demo-secret", "").toRealPath(), written = dir.resolve("written.txt");
         Java8.writeString(secret, "s3cr3t");
         Java8.writeString(dir.resolve("mine.txt"), "mine");
         try (java.net.ServerSocket server = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))) {
-            String[] what = { "read:" + dir.resolve("mine.txt"), "write:" + written, "read:" + secret, "connect:" + server.getLocalPort(), "exec:/bin/ls" };
-            boolean mac = os.startsWith("Mac"), windows = os.startsWith("Windows");
-            List<String> with = probe(dir, os, RemoteDemo.SANDBOX, what), without = probe(dir, os, "/no/such/program", what);
-            ok(with.get(0).equals("read: mine"), "its own folder: " + with);
-            ok(windows || !with.get(1).equals("write: done") && !without.get(1).equals("write: done"), "no file grows, with the sandbox and without: " + with + without);
-            ok(windows || !Files.exists(written) || Files.size(written) == 0, "nothing is in it");
-            if (mac) {
-                for (int i = 2; i < 5; i++) ok(with.get(i).contains(" refused"), "the sandbox: " + with.get(i));
-                ok(!Files.exists(written) || without.size() == 5, "it can't even make one");
-            }
-            ok(without.get(2).equals("read: s3cr3t") && without.get(3).equals("connect: done"), "the probe finds what is open to it: " + without);
+            String[] what = { "read:" + dir.resolve("mine.txt"), "write:" + written, "write:" + dir.resolve("mine.txt"), "read:" + secret, "connect:" + server.getLocalPort(), "exec:/bin/ls" };
+            List<String> said = probe(dir, what);
+            ok(said.get(0).equals("read: mine"), "its own folder: " + said);
+            for (int i = 1; i < 5; i++) ok(said.get(i).contains(" refused"), what[i] + ": " + said.get(i));
+            if (OS.startsWith("Mac")) ok(said.get(5).contains(" refused"), "nor another program: " + said.get(5));
+            ok(!Files.exists(written) && Java8.readString(dir.resolve("mine.txt")).equals("mine"), "nothing was written or emptied");
+            // The same probe outside of it: these are there to be found
+            java.io.ByteArrayOutputStream open = new java.io.ByteArrayOutputStream();
+            DemoProbe.probe(new PrintStream(open, true), what[3], what[4]);
+            ok(open.toString().trim().replaceAll("\\s+", " ").equals("read: s3cr3t connect: done"), "what is open to it otherwise: " + open);
         }
     }
 
     /** What the command says for each system, on whatever system this runs. */
-    private static void saysTheLimits() throws Exception {
-        Path sandbox = Files.createTempFile("sandbox-exec", "");
-        List<String> linux = RemoteDemo.command("Linux", sandbox.toString(), "/jdk", "/lyn.jar", "/tmp/d");
-        ok(linux.subList(0, 5).equals(Arrays.asList("/bin/sh", "-c", "ulimit -f 0; ulimit -c 0; exec \"$@\"", "sh", Paths.get("/jdk/bin/java").toString())) , "Linux: no file grows: " + linux);
-        ok(linux.contains("-Xmx512m") && linux.contains("-XX:MaxMetaspaceSize=256m"), "memory");
-        ok(RemoteDemo.command("Windows 11", sandbox.toString(), "/jdk", "/lyn.jar", "/tmp/d").equals(linux.subList(4, linux.size())), "Windows: Java's own limits only");
-        List<String> mac = RemoteDemo.command("Mac OS X", sandbox.toString(), "/a \"b\"\\c/jre", "/one.jar" + java.io.File.pathSeparator + "/two.jar", "/tmp/d");
-        ok(mac.subList(0, 4).equals(linux.subList(0, 4)) && mac.get(4).equals(sandbox.toString()) && mac.get(5).equals("-p"), "macOS: the sandbox too: " + mac);
+    private static void saysTheLimits() {
+        List<String> shell = Arrays.asList("/bin/sh", "-c", "ulimit -f 0; ulimit -c 0; exec \"$@\"", "sh");
+        String two = "/one.jar" + java.io.File.pathSeparator + "/two.jar";
+        List<String> linux = RemoteDemo.command("Linux", "/x/bwrap", "/opt/jdk8/jre", two, "/tmp/d");
+        String line = String.join(" ", linux);
+        ok(line.startsWith("/x/bwrap --unshare-all --die-with-parent --new-session --proc /proc --dev /dev --ro-bind-try /usr /usr "), "Linux: " + line);
+        ok(line.contains(" --ro-bind-try /opt/jdk8 /opt/jdk8 --ro-bind-try /one.jar /one.jar --ro-bind-try /two.jar /two.jar --ro-bind-try /tmp/d /tmp/d --chdir /tmp/d /bin/sh -c "), "what it sees: " + line);
+        Set<String> options = new TreeSet<>(linux.subList(1, linux.indexOf("/bin/sh")));
+        options.removeIf(o -> !o.startsWith("--"));
+        ok(options.equals(new TreeSet<>(Arrays.asList("--unshare-all", "--die-with-parent", "--new-session", "--proc", "--dev", "--ro-bind-try", "--chdir"))), "and nothing it could write to: " + options);
+        List<String> java = linux.subList(linux.indexOf("sh") + 1, linux.size());
+        ok(linux.subList(linux.indexOf("/bin/sh"), linux.indexOf("sh") + 1).equals(shell), "no file grows");
+        ok(java.get(0).equals(Paths.get("/opt/jdk8/jre/bin/java").toString()) && java.contains("-Xmx512m") && java.contains("-XX:MaxMetaspaceSize=256m"), "memory: " + java);
+        List<String> mac = RemoteDemo.command("Mac OS X", "/x/sandbox-exec", "/a \"b\"\\c/jre", two, "/tmp/d");
+        ok(mac.subList(0, 4).equals(shell) && mac.get(4).equals("/x/sandbox-exec") && mac.get(5).equals("-p"), "macOS: " + mac);
         String profile = mac.get(6);
-        for (String line : new String[] { "(deny network*)", "(deny process-fork)", "(deny process-exec*)", "(deny file-write*)", "(allow file-write* (literal \"/dev/null\"))", "(deny file-read-data)" }) {
-            ok(profile.contains("\n" + line + "\n"), line);
+        for (String rule : new String[] { "(deny network*)", "(deny process-fork)", "(deny process-exec*)", "(deny file-write*)", "(allow file-write* (literal \"/dev/null\"))", "(deny file-read-data)" }) {
+            ok(profile.contains("\n" + rule + "\n"), rule);
         }
         ok(profile.contains("(subpath \"/a \\\"b\\\"\\\\c\") (subpath \"/one.jar\") (subpath \"/two.jar\") (subpath \"/tmp/d\"))"), "what may be read: " + profile);
-        ok(RemoteDemo.command("Mac OS X", "/no/such/program", "/jdk", "/lyn.jar", "/tmp/d").equals(linux), "a macOS without it has the other limits");
-        Files.delete(sandbox);
+    }
+
+    private static final String OS = System.getProperty("os.name");
+    /** This system's sandbox. CI has one on every system it tests on, so there these tests fail rather than run less. */
+    private static final String SANDBOX = RemoteDemo.sandbox(OS, RemoteDemo.MAC_SANDBOX, RemoteDemo.LINUX_SANDBOX);
+
+    /** Without a sandbox somebody else's code isn't run at all. */
+    private static void needsASandbox() throws Exception {
+        String there = Paths.get(System.getProperty("java.home"), "bin", OS.startsWith("Windows") ? "java.exe" : "java").toString(), none = "/no/such/program";
+        Object[][] systems = { { "Mac OS X", there, none, there }, { "Mac OS X", none, there, null }, { "Linux", none, there, there }, { "Linux", there, none, null },
+            { "Windows 11", there, there, null }, { "FreeBSD", there, there, null }, { "Linux", none, Files.createTempFile("bwrap", "").toString(), null } };
+        for (Object[] s : systems) {
+            if (OS.startsWith("Windows") && s[2].toString().contains("bwrap")) continue; // every file is a program there
+            ok(Objects.equals(s[3], RemoteDemo.sandbox((String) s[0], (String) s[1], (String) s[2])), Arrays.toString(s));
+        }
+        for (String os : new String[] { "Linux", "Windows 11", OS }) {
+            try {
+                RemoteDemo.run("Card Demo", CARD, "public LynNode Demo() { return (<b>x</b>); }", LONG, LARGE, os, null);
+                throw new AssertionError("it ran without a sandbox");
+            } catch (IllegalStateException e) {
+                ok(e.getMessage().equals(RemoteDemo.NO_SANDBOX) && e.getMessage().contains("aren't run on this system") && e.getMessage().contains("/usr/bin/bwrap"), e.getMessage());
+            }
+        }
+        // One that doesn't start (Linux may keep bubblewrap from making its namespaces) is an answer too, not a demo without it
+        try {
+            RemoteDemo.run("Card Demo", CARD, "public LynNode Demo() { return (<b>x</b>); }", LONG, LARGE, OS, "/usr/bin/false");
+            throw new AssertionError("it ran without a sandbox");
+        } catch (IllegalStateException e) {
+            ok(e.getMessage().startsWith("The demo "), e.getMessage());
+        }
     }
 
     private static void hasNothingOfTheApp() throws Exception {
-        List<String> said = probe(Files.createTempDirectory("lyn-demo-").toRealPath(), System.getProperty("os.name"), RemoteDemo.SANDBOX, "property:demo.test.secret", "property:user.home", "env:");
+        List<String> said = probe(Files.createTempDirectory("lyn-demo-").toRealPath(), "property:demo.test.secret", "property:user.home", "env:");
         ok(said.get(0).equals("property: null") && said.get(1).contains("lyn-demo-"), "no property of the dev server, a home of its own: " + said);
         Set<String> names = new TreeSet<>(Arrays.asList(said.get(2).substring(5).split(",")));
         names.removeIf(n -> n.startsWith("__CF") || n.startsWith("JAVA_MAIN_CLASS") || n.equals("PWD") || n.equals("SHLVL") || n.equals("_") || n.equals("OLDPWD")); // (the system's and the shell's own)

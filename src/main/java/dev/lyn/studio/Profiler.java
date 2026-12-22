@@ -1,6 +1,7 @@
 package dev.lyn.studio;
 
 import dev.lyn.LynProject;
+import dev.lyn.auth.LynAuth;
 import dev.lyn.compiler.Analyzer.Param;
 import dev.lyn.db.LynDb;
 import dev.lyn.http.LynRequest;
@@ -150,6 +151,8 @@ public final class Profiler {
         for (String k : new String[] { "id", "name", "fullName", "email", "role", "status" }) {
             if (u.containsKey(k)) out.put(k, sanitize(u.get(k), 0));
         }
+        Object id = u.get(LynAuth.idColumn());
+        if (id != null) out.put("id", sanitize(id, 0)); // whatever the app calls that column
         return out.isEmpty() ? null : out;
     }
 

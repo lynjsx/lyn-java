@@ -37,6 +37,7 @@ public final class PermissionsRbacTest {
         runIsolated(PermissionsRbacTest::testCrudAndInspectorInMemoryFallback);
         runIsolated(PermissionsRbacTest::testCrudAndInspectorSqlitePersistence);
         runIsolated(PermissionsRbacTest::testChangesAreWholeOrNotAtAll);
+        runIsolated(PermissionsRbacTest::testRowsOfWhatIsGone);
         runIsolated(PermissionsRbacTest::testAccountIds);
         runIsolated(PermissionsRbacTest::testItemsOfTheConsole);
         runIsolated(PermissionsRbacTest::testCompilerSsrClientJsEndpointsAndNodeRuntime);
@@ -276,6 +277,29 @@ public final class PermissionsRbacTest {
         ok(!((List<?>) Permissions.getUserGroup(group).get("roleIds")).contains(999), "isn't listed");
         Map<String, Object> back = Permissions.updateUserGroup(group, "Desk", "", (List<Integer>) Permissions.getUserGroup(group).get("roleIds"), null, null);
         eq("Desk", back.get("name"), "so the group can be saved again");
+    }
+
+    /** Rows that name a role or a group that was deleted by hand give nobody anything, also not in the lists. */
+    private static void testRowsOfWhatIsGone() throws Exception {
+        String file = Files.createTempDirectory("lynj-gone-").resolve("a.sqlite").toString();
+        LynDb.connect(file);
+        Map<String, Object> user = Java8.linkedMap("id", 7, "role", "gone");
+        eq(Collections.emptyList(), Permissions.effectivePermissions(user), "no tables");
+        eq(Collections.emptyList(), LynDb.connection().tables(), "asking made none");
+        int[] roles = new int[3];
+        for (int i = 0; i < 3; i++) roles[i] = ((Number) Permissions.createRole("Role " + i, null, "", Java8.listOf("a" + i)).get("id")).intValue();
+        int group = ((Number) Permissions.createUserGroup("Desk", null, "", Java8.listOf(roles[0]), Java8.listOf("7")).get("id")).intValue();
+        Permissions.setUserRoles(7, Java8.listOf(roles[1], roles[2]));
+        eq(Java8.listOf("a0", "a1", "a2"), Permissions.effectivePermissions(user), "by the group and by roles of their own");
+        // Straight in the tables, as an older version or another program did it
+        LynDb.connection().execute("DELETE FROM " + Permissions.TABLE_ROLES + " WHERE id = " + roles[1]);
+        LynDb.connection().execute("DELETE FROM " + Permissions.TABLE_GROUPS + " WHERE id = " + group);
+        LynDb.reset(); // (what is cached for a user is kept for a moment)
+        LynDb.connect(file);
+        eq(Java8.listOf("a2"), Permissions.effectivePermissions(user), "neither the role that is gone nor the group's");
+        Map<String, Object> seen = Permissions.inspectUser(7);
+        eq(Java8.listOf("a2"), seen.get("permissions"), "the inspector says the same");
+        eq(Collections.emptyList(), Permissions.listUserGroups(), "no group");
     }
 
     /** An account is found by its id as the page has it, whatever type its column has and whatever the database compares. */

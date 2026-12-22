@@ -216,11 +216,12 @@ public final class StudioActivity {
                 boolean ended = p.waitFor(50, TimeUnit.MILLISECONDS);
                 Map<String, Object> res = read(file);
                 Object status = res == null ? null : res.get("status");
-                if (status != null && !status.equals("started")) { // (the process may go on, for threads the task started)
+                if (status != null && !status.equals("running")) { // (the process may go on, for threads the task started)
                     if (res.get("startedAt") instanceof Number) task.ran(Activity.LastRun.of(res));
                     return result(String.valueOf(status), res.get("durationMs"), res.get("error"));
                 }
                 if (ended) {
+                    if (status != null) LynSchedule.endedBadly(task);
                     return result("failed", null, status != null ? "The task ended its process (exit code " + p.exitValue() + ")"
                         : "The app ended before it ran the task (exit code " + p.exitValue() + "): the server's log may say why");
                 }
@@ -284,10 +285,11 @@ public final class StudioActivity {
                 answer(file, "skipped", null, null, Activity.STILL_RUNNING);
                 return 0;
             }
-            answer(file, "started", null, null, null);
             boolean ran;
             try {
-                ran = LynSchedule.runNow(t);
+                ran = LynSchedule.runNow(t, () -> {
+                    try { answer(file, "running", null, null, null); } catch (IOException e) { throw new UncheckedIOException(e); }
+                });
             } catch (Throwable e) {
                 if (t.lastRun() == null) { // the lock couldn't be asked for
                     answer(file, "failed", null, null, Mask.message(e));

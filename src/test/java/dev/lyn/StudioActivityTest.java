@@ -45,6 +45,7 @@ public final class StudioActivityTest {
             connections();
             masked();
             bindings();
+            accountsHaveAnId();
             checked();
         } finally {
             reset();
@@ -118,6 +119,30 @@ public final class StudioActivityTest {
     private static List<Map<String, Object>> list(Map<String, Object> of, String name) { return (List<Map<String, Object>>) (List<?>) of.get(name); }
 
     private static Map<String, Object> body(Object... kv) { return Java8.linkedMap(kv); }
+
+    /** The page finds an account by "id", also when the app's column has another name. */
+    private static void accountsHaveAnId() throws Exception {
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", HOME));
+        String[][] cases = { { "uid", "{\"uid\":\"u-7\",\"name\":\"Ann\"}", "u-7" }, { "uid", "{\"id\":3,\"uid\":\"u-7\"}", "u-7" }, { "uid", "{\"id\":3,\"uid\":null}", "3" }, { "id", "{\"id\":7}", "7" }, { "uid", "{\"name\":\"Ann\"}", "null" } };
+        for (String[] c : cases) {
+            Map<String, Object> ann = LynJson.parseObject(c[1]);
+            LynAuth.setTableConfig("users", c[0], "password");
+            LynAuth.setCurrentUserResolver(() -> ann);
+            LynAuth.setAccountsResolver(() -> Java8.listOf(ann, body(c[0], "u-8", "password", "x")));
+            Map<String, Object> who = get(app, "impersonation");
+            eq(c[2], String.valueOf(((Map<String, Object>) who.get("currentUser")).get("id")), "signed in as " + c[1]);
+            List<Object> ids = new ArrayList<>();
+            for (Map<String, Object> a : list(who, "accounts")) ids.add(String.valueOf(a.get("id")));
+            eq(c[2].equals("null") ? Java8.listOf("u-8") : Java8.listOf(c[2], "u-8"), ids, "the accounts that can be picked, " + c[1]);
+            ok(!LynJson.stringify(who).contains("password"), "without a password");
+            app.handle(new LynRequest("GET", "/", "", Java8.stringMap("Host", "localhost:8080"), null, "127.0.0.1"));
+            Map<String, Object> seen = (Map<String, Object>) ((Map<String, Object>) list(get(app, "profiler"), "entries").get(0).get("context")).get("user");
+            eq(c[2], String.valueOf(seen.get("id")), "and in the profiler, " + c[1]);
+            eq("u-8", String.valueOf(((Map<String, Object>) LynJson.parseObject(send(app, "impersonation/start", body("id", "u-8")).body()).get("currentUser")).get("id")), "it is the id that signs in");
+        }
+        LynAuth.reset();
+        app.project().close();
+    }
 
     // ------------------------------------------------------------------------------------------------ Schedules
 
@@ -373,6 +398,7 @@ public final class StudioActivityTest {
             "public class AppSetup {",
             "  public static void configure(LynApp app) {",
             "    Path dir = app.config().root;",
+            "    dev.lyn.cache.LynCache.use(new dev.lyn.cache.LynCache.FileStore(dir.resolve(\"locks\")));",
             "    LynSchedule.dailyAt(\"clean-up\", \"03:00\", () -> note(dir, \"clean-up\"));",
             "    LynSchedule.hourly(\"fails\", 5, () -> { throw new IllegalStateException(\"no route to redis://app:S3cr/et@1@cache.internal\"); });",
             "    LynSchedule.hourly(\"exits\", 5, () -> { note(dir, \"exits\"); System.exit(3); });",
@@ -386,6 +412,7 @@ public final class StudioActivityTest {
             "    LynSchedule.hourly(\"threads\", 7, () -> new Thread(() -> { while (!Files.exists(dir.resolve(\"go\"))) pause(); note(dir, \"thread done\"); }).start());",
             "    LynSchedule.hourly(\"exclusive\", 7, () -> note(dir, \"exclusive\")).withoutOverlapping();",
             "    LynSchedule.hourly(\"silent\", 7, () -> { throw new IllegalStateException(); });",
+            "    LynSchedule.hourly(\"exits alone\", 7, () -> { note(dir, \"exits alone\"); System.exit(5); }).withoutOverlapping();",
             "  }",
             "  static void pause() { try { Thread.sleep(20); } catch (InterruptedException e) { throw new IllegalStateException(e); } }",
             "  static void note(Path dir, String what) {",
@@ -413,7 +440,7 @@ public final class StudioActivityTest {
         Path dir = scheduled();
         LynApp app = LynApp.fromDir(dir);
         List<Map<String, Object>> tasks = list(get(app, "schedules"), "tasks");
-        eq(13, tasks.size(), "as registered, one that can't be read among them");
+        eq(14, tasks.size(), "as registered, one that can't be read among them");
         Map<String, Object> first = tasks.get(0);
         long next = ((Number) first.remove("nextRun")).longValue();
         ZonedDateTime when = Instant.ofEpochSecond(next).atZone(ZoneId.systemDefault());
@@ -441,16 +468,17 @@ public final class StudioActivityTest {
 
         CountDownLatch running = new CountDownLatch(1), end = new CountDownLatch(1);
         LynSchedule.everyMinute("here", () -> { running.countDown(); try { end.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); } });
-        Thread t = new Thread(() -> LynSchedule.runNow(LynSchedule.tasks().get(13)));
+        Thread t = new Thread(() -> LynSchedule.runNow(LynSchedule.tasks().get(14)));
         t.start();
         running.await();
         Activity.keepIn(null);
-        eq(true, task(app, "13:here").get("running"), "a run in this process is known without the store too");
+        eq(true, task(app, "14:here").get("running"), "a run in this process is known without the store too");
         end.countDown();
         t.join();
-        eq("false ran", task(app, "13:here").get("running") + " " + ((Map<String, Object>) task(app, "13:here").get("lastRun")).get("status"), "and its end");
+        eq("false ran", task(app, "14:here").get("running") + " " + ((Map<String, Object>) task(app, "14:here").get("lastRun")).get("status"), "and its end");
         app.project().close();
         LynSchedule.reset();
+        LynCache.reset();
     }
 
     private static void runNow() throws Exception {
@@ -514,6 +542,16 @@ public final class StudioActivityTest {
         eq("ran", ((Map<String, Object>) task(app, "3:prints").get("lastRun")).get("status"), "a last run");
         eq("From a task", list(get(app, "mail"), "messages").get(0).get("subject"), "mail of another process is listed");
 
+        // One that ended its process kept its lock against overlapping: the next run needs it
+        for (int i = 1; i <= 2; i++) {
+            eq("The task ended its process (exit code 5)", answer(app, "schedules/run", body("id", "13:exits alone")).get("error"), "run " + i);
+            eq(i, Collections.frequency(ran(dir), "exits alone"), "it did run");
+        }
+        LynCache.store().add("lyn:schedule:running:exits alone", 1, 60);
+        eq("skipped", answer(app, "schedules/run", body("id", "13:exits alone")).get("status"), "while the scheduler runs it, it isn't run");
+        eq(false, LynCache.store().add("lyn:schedule:running:exits alone", 1, 60), "and the scheduler's lock stays");
+        LynCache.store().forget("lyn:schedule:running:exits alone");
+
         // Longer than Studio waits: it goes on
         long wait = StudioActivity.runNowSeconds;
         StudioActivity.runNowSeconds = 0;
@@ -556,6 +594,8 @@ public final class StudioActivityTest {
         app.project().close();
         Activity.keepIn(null);
         LynSchedule.reset();
+
+        LynCache.reset();
 
         inThisProcess(dir);
     }

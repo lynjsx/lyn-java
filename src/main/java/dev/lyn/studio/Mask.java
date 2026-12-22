@@ -21,7 +21,6 @@ public final class Mask {
 
     private static final Pattern SECRET_NAME = Pattern.compile(
         "SECRET|TOKEN|PASS|PWD|KEY|CREDENTIAL|AUTH|PRIVATE|DSN|DATABASE_URL|SALT|SIGN|COOKIE|SESSION|CERT", Pattern.CASE_INSENSITIVE);
-    private static final Pattern SCHEME = Pattern.compile("(?i)[a-z][a-z0-9+.-]*+://");
     private static final Pattern PASSWORD = Pattern.compile("(?i)\\b(password|passwd|pwd)(\\s*+=\\s*+)(?:\"[^\"]*+\"?|'[^']*+'?|[^\\s;,&)]++)");
 
     private Mask() {}
@@ -84,13 +83,13 @@ public final class Mask {
     private static String address(String word) {
         int at = word.lastIndexOf('@');
         if (at < 1) return word;
-        java.util.regex.Matcher scheme = SCHEME.matcher(word);
-        if (scheme.find() && scheme.end() <= at) return word.substring(0, scheme.end()) + TEXT + word.substring(at);
-        // Without a scheme too: app:secret@localhost. (ann@example.com and Mail:: aren't one.)
+        int scheme = word.lastIndexOf("://", at - 3) < 0 ? -1 : word.indexOf("://");
+        if (scheme >= 0) return word.substring(0, scheme + 3) + TEXT + word.substring(at);
+        // Without a scheme too, app:secret@localhost: from the first colon with something behind it, not the one of {"to":"ann@example.com"}
         for (int colon = word.indexOf(':'); colon >= 0 && colon < at - 1; colon = word.indexOf(':', colon + 1)) {
-            if (word.charAt(colon + 1) == ':') continue;
+            if (colon > 0 && word.charAt(colon - 1) == '"' && word.charAt(colon + 1) == '"') continue;
             int user = colon;
-            while (user > 0 && ":/@\"'`(".indexOf(word.charAt(user - 1)) < 0) user--;
+            while (user > 0 && "\"'`(<[{=,;".indexOf(word.charAt(user - 1)) < 0) user--;
             return word.substring(0, user) + TEXT + word.substring(at);
         }
         return word;

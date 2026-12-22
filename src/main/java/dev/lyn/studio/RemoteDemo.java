@@ -18,17 +18,16 @@ import java.util.regex.Pattern;
  * Runs the demo of a component from the online registry, which is somebody else's code: never in the dev server's own
  * process, but in a Java process of its own, which
  * <ul>
+ * <li>is in the system's own sandbox: no connection, no file written, and of the developer's files it sees only the demo's.
+ *     That is sandbox-exec on macOS, where it can't start another program either, and bubblewrap (bwrap) on Linux. Where
+ *     there is neither, as on Windows, the demo isn't run, and Studio says why;
  * <li>compiles it in memory and runs it only when all that its classes name is on a list ({@link DemoRules}): no files,
  *     connections, programs, threads, reflection or native code, on every system;
  * <li>gets no value of .env and no other setting of the app, only the few environment variables Java itself needs, and a
  *     temporary folder that is deleted afterwards;
  * <li>hands the page over through a pipe, and has {@value #SECONDS} seconds in all, {@value #RUN_SECONDS} of them for the
- *     demo's own code, 512 MB for its objects and 4 MB for what it writes;
- * <li>can't write a file on Linux and macOS, and on macOS is in the system's own sandbox besides: no connection, no other
- *     program, no file but Java's own and the demo's.
+ *     demo's own code, 512 MB for its objects and 4 MB for what it writes.
  * </ul>
- * On Linux and Windows nothing but the list keeps it from the developer's files and the network.
- *
  * <p>Studio shows the page it makes in a sandboxed frame.
  */
 public final class RemoteDemo {
@@ -38,8 +37,11 @@ public final class RemoteDemo {
     /** The environment variables passed on: what a Java process needs, nothing that could hold a secret. */
     private static final List<String> ENVIRONMENT = Arrays.asList("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "LYN_JAVA_HOME",
         "SystemRoot", "SystemDrive", "windir", "PATHEXT", "ComSpec");
-    /** The program that puts another one in macOS's own sandbox. */
-    static final String SANDBOX = "/usr/bin/sandbox-exec";
+    /** The programs that put another one in a sandbox. By their full names: not whatever PATH finds first. */
+    static final String MAC_SANDBOX = "/usr/bin/sandbox-exec", LINUX_SANDBOX = "/usr/bin/bwrap";
+    static final String NO_SANDBOX = "Demos of online components aren't run on this system: they are other people's code, and it has no sandbox "
+        + "that Studio can use to keep them from your files and the network. On Linux, install bubblewrap (" + LINUX_SANDBOX + "); "
+        + "on Windows, use WSL. The preview shows the source, and the component can be installed all the same";
     private static final Object ONE_AT_A_TIME = new Object();
     /** The pages made last, so that opening a demo again (or twice at once) runs nothing. */
     private static final Map<String, String> PAGES = new LinkedHashMap<String, String>(16, 0.75f, true) {
@@ -60,7 +62,19 @@ public final class RemoteDemo {
 
     private static final String NOBODY_WAITS = "Studio stopped waiting for it";
 
+    /** The sandbox of the system {@code os}, the first of the two or the second; null when it has none. */
+    static String sandbox(String os, String mac, String linux) {
+        String program = os.startsWith("Mac") ? mac : os.equals("Linux") ? linux : null;
+        return program != null && Files.isExecutable(Paths.get(program)) ? program : null;
+    }
+
     static String run(String title, String component, String demo, long limitMs, long maxBytes) {
+        String os = System.getProperty("os.name");
+        return run(title, component, demo, limitMs, maxBytes, os, sandbox(os, MAC_SANDBOX, LINUX_SANDBOX));
+    }
+
+    static String run(String title, String component, String demo, long limitMs, long maxBytes, String os, String sandbox) {
+        if (sandbox == null) throw new IllegalStateException(NO_SANDBOX);
         Path dir = null;
         Process p = null;
         try {
@@ -73,7 +87,7 @@ public final class RemoteDemo {
             Java8.writeString(dir.resolve("title.txt"), title);
 
             String home = Paths.get(System.getProperty("java.home")).toRealPath().toString();
-            p = process(command(System.getProperty("os.name"), SANDBOX, home, framework(), dir.toString()), dir).start();
+            p = process(command(os, sandbox, home, framework(), dir.toString()), dir).start();
             p.getOutputStream().close();
             AtomicLong room = new AtomicLong(maxBytes);
             Output page = new Output(p.getInputStream(), room), log = new Output(p.getErrorStream(), room);
@@ -140,23 +154,35 @@ public final class RemoteDemo {
         String text() { return new String(read.toByteArray(), StandardCharsets.UTF_8); }
     }
 
-    /**
-     * The command that starts the process in {@code dir}, with the limits that the system {@code os} has: on Linux and macOS
-     * no file grows (nor is there a core dump), on macOS its own sandbox comes on top.
-     */
+    /** The command that starts the process in {@code dir}, in {@code sandbox}, the program that the system {@code os} has for it. */
     static List<String> command(String os, String sandbox, String home, String framework, String dir) {
         List<String> out = new ArrayList<>();
         String java = Paths.get(home, "bin", "java").toString();
-        if (!os.startsWith("Windows")) out.addAll(Arrays.asList("/bin/sh", "-c", "ulimit -f 0; ulimit -c 0; exec \"$@\"", "sh"));
-        if (os.startsWith("Mac") && Files.exists(Paths.get(sandbox))) {
+        // Java 8's compiler is next to the folder that is java.home there
+        String jdk = home.endsWith("/jre") ? home.substring(0, home.length() - 4) : home;
+        // On both no file grows, and there is no core dump
+        List<String> limits = Arrays.asList("/bin/sh", "-c", "ulimit -f 0; ulimit -c 0; exec \"$@\"", "sh");
+        if (os.startsWith("Mac")) {
             StringBuilder classes = new StringBuilder();
             for (String part : framework.split(File.pathSeparator)) classes.append("(subpath ").append(quoted(part)).append(") ");
+            out.addAll(limits);
             out.addAll(Arrays.asList(sandbox, "-p", "(version 1)\n(allow default)\n(deny network*)\n(deny process-fork)\n(deny process-exec*)\n"
                 + "(allow process-exec* (literal " + quoted(java) + "))\n(deny file-write*)\n(allow file-write* (literal \"/dev/null\"))\n(deny file-read-data)\n"
                 + "(allow file-read-data (literal \"/\") (subpath \"/System\") (subpath \"/usr/lib\") (subpath \"/usr/share\") (subpath \"/dev\")\n"
                 + "  (literal \"/private/etc/localtime\") (subpath \"/private/var/db/timezone\")\n"
-                // (Java 8's compiler is next to the folder that is java.home there)
-                + "  (subpath " + quoted(home.endsWith("/jre") ? home.substring(0, home.length() - 4) : home) + ") " + classes + "(subpath " + quoted(dir) + "))\n"));
+                + "  (subpath " + quoted(jdk) + ") " + classes + "(subpath " + quoted(dir) + "))\n"));
+        } else {
+            // Nothing of the system is there but what is named: the programs, Java and the demo, all read-only
+            out.addAll(Arrays.asList(sandbox, "--unshare-all", "--die-with-parent", "--new-session", "--proc", "/proc", "--dev", "/dev"));
+            List<String> seen = new ArrayList<>(Arrays.asList("/usr", "/bin", "/lib", "/lib32", "/lib64", "/libx32", "/etc/ld.so.cache", "/etc/localtime"));
+            String[] etc = new File("/etc").list((folder, name) -> name.startsWith("java")); // where Debian's JDKs have their settings
+            if (etc != null) for (String name : etc) seen.add("/etc/" + name);
+            seen.add(jdk);
+            Collections.addAll(seen, framework.split(File.pathSeparator));
+            seen.add(dir);
+            for (String path : seen) out.addAll(Arrays.asList("--ro-bind-try", path, path));
+            out.addAll(Arrays.asList("--chdir", dir));
+            out.addAll(limits);
         }
         Collections.addAll(out, java, "-Djava.io.tmpdir=" + dir + "/tmp", "-Duser.home=" + dir + "/tmp", "-Djava.awt.headless=true", "-Dfile.encoding=UTF-8",
             "-Xmx512m", "-XX:MaxMetaspaceSize=256m", "-XX:TieredStopAtLevel=1", "-XX:-UsePerfData",

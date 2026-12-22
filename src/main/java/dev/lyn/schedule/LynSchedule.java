@@ -208,7 +208,16 @@ public final class LynSchedule {
      * lock is taken as the scheduler takes it; {@link Task#onOneServer} isn't asked, and the scheduler still runs the task
      * when it is due. False when it wasn't run because it is still running; what the task throws comes out.
      */
-    public static boolean runNow(Task t) { return runUnlessGoing(t); }
+    public static boolean runNow(Task t) { return runUnlessGoing(t, () -> { }); }
+
+    /** {@link #runNow(Task)}, with {@code starts} called when it may run and has its lock against overlapping, if it takes one. */
+    public static boolean runNow(Task t, Runnable starts) { return runUnlessGoing(t, starts); }
+
+    /** Gives back the lock of a task whose process ended while it ran: nobody else will before it expires. */
+    public static void endedBadly(Task t) {
+        LynCache.Store store = LynCache.store();
+        if (!t.overlaps() && store.shared()) store.forget("lyn:schedule:running:" + lockName(t));
+    }
 
     private static volatile boolean warnedUnshared;
 
@@ -224,14 +233,15 @@ public final class LynSchedule {
             String minute = time.withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime().withSecond(0).withNano(0).toString();
             if (!store.add("lyn:schedule:ran:" + lockName(t) + ":" + minute, 1, 3600)) return false;
         }
-        return runUnlessGoing(t);
+        return runUnlessGoing(t, () -> { });
     }
 
-    private static boolean runUnlessGoing(Task t) {
+    private static boolean runUnlessGoing(Task t, Runnable starts) {
         LynCache.Store store = LynCache.store();
         String running = "lyn:schedule:running:" + lockName(t);
         if (!t.overlaps() && !store.add(running, 1, t.overlapMinutes * 60)) return false;
         try {
+            starts.run();
             noted(t);
         } finally {
             if (!t.overlaps()) store.forget(running);
