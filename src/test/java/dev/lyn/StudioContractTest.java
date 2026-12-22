@@ -1,5 +1,6 @@
 package dev.lyn;
 
+import dev.lyn.admin.AdminPanel;
 import dev.lyn.auth.LynAuth;
 import dev.lyn.cache.LynCache;
 import dev.lyn.db.LynDb;
@@ -284,10 +285,38 @@ public final class StudioContractTest {
         app.studio(req -> true, "admin.shop.example");
         eq(403, call(app, "GET", "overview", remote, "203.0.113.9").status, "with allowed hosts only those");
         eq(200, call(app, "GET", "overview", with(remote, "Host", "admin.shop.example"), "203.0.113.9").status, "at the allowed host");
+        guardsAskWhoIsSignedIn(app);
         boolean refused = false;
         try { app.studio(null); } catch (IllegalArgumentException e) { refused = true; }
         ok(refused, "app.studio() needs a guard");
         app.project().close();
+    }
+
+    /** The guard the docs show, app.studio(req -> LynAuth.can("studio")): it is about the visitor, and about who is behind "sign in as". */
+    private static void guardsAskWhoIsSignedIn(LynApp app) {
+        LynAuth.setSecret("guard-test-secret-of-32-bytes-or-more!");
+        Map<String, Object> ann = Java8.linkedMap("id", 1, "name", "Ann", "role", "admin"), bob = Java8.linkedMap("id", 2, "name", "Bob", "role", "member");
+        LynAuth.registerUsers(Java8.listOf(ann, bob));
+        LynAuth.defineGate("studio", u -> "admin".equals(((Map<String, Object>) u).get("role")));
+        app.use(LynApp.sessionMiddleware(LynAuth.SESSION_COOKIE));
+        app.studio(req -> LynAuth.can("studio") && ((Map<String, Object>) req.user).get("name").equals("Ann"), "shop.example");
+        app.admin(AdminPanel.config().guard(req -> LynAuth.can("studio")).allowedHosts("shop.example"));
+        Map<String, String> guest = Java8.stringMap("Host", "shop.example", "X-Lyn-Studio", "1", "X-Lyn-Admin", "1", "Content-Type", "application/json");
+        Map<String, String> asAnn = with(guest, "Cookie", LynAuth.SESSION_COOKIE + "=" + LynAuth.encodeSession(ann, 600)), asBob = with(guest, "Cookie", LynAuth.SESSION_COOKIE + "=" + LynAuth.encodeSession(bob, 600));
+        eq("403 200 403", call(app, "GET", "impersonation", guest, "203.0.113.9").status + " " + call(app, "GET", "impersonation", asAnn, "203.0.113.9").status + " "
+            + call(app, "GET", "impersonation", asBob, "203.0.113.9").status, "Studio: a guest, an admin, a member");
+        StringBuilder console = new StringBuilder();
+        for (Map<String, String> h : Java8.listOf(guest, asAnn, asBob)) console.append(app.handle(new LynRequest("GET", "/_lyn/admin/api/schema", "", h, null, "203.0.113.9")).status).append(' ');
+        eq("403 200 403 ", console.toString(), "the Admin Console's guard too");
+
+        LynResponse started = app.handle(new LynRequest("POST", "/_lyn/studio/api/impersonation/start", "", asAnn, "{\"id\":2}".getBytes(StandardCharsets.UTF_8), "203.0.113.9"));
+        eq(200, started.status, "Ann acts as Bob: " + started.body());
+        Map<String, String> acting = with(asAnn, "Cookie", asAnn.get("Cookie") + "; " + started.headers.get("Set-Cookie").split(";")[0]);
+        LynResponse now = call(app, "GET", "impersonation", acting, "203.0.113.9");
+        ok(now.status == 200 && now.body().contains("\"impersonatorId\":1") && now.body().contains("Bob"), "Studio still answers Ann, about Bob: " + now.body());
+        eq(403, call(app, "GET", "impersonation", with(acting, "Cookie", asBob.get("Cookie") + "; " + started.headers.get("Set-Cookie").split(";")[0]), "203.0.113.9").status, "but not somebody else with that cookie");
+        LynResponse stopped = app.handle(new LynRequest("POST", "/_lyn/studio/api/impersonation/stop", "", acting, null, "203.0.113.9"));
+        ok(stopped.status == 200 && stopped.body().contains("Ann"), "and she can stop: " + stopped.body());
     }
 
     private static void overviewRoutesAndMiddleware() throws Exception {

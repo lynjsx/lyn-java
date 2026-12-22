@@ -120,10 +120,26 @@ public final class LynStudio {
         }
         LynResponse foreign = foreignOrigin(req);
         if (foreign != null) return foreign;
-        if (guard != null) return Boolean.TRUE.equals(guard.test(req)) ? null : error("Forbidden", 403);
+        if (guard != null) return allows(guard, req) ? null : error("Forbidden", 403);
         if (!local) return null;
         return LynApp.isLoopback(req.remoteAddr) && !LynApp.isProxied(req) ? null
             : error("Lyn Studio is restricted to localhost unless an explicit guard is configured" + LynApp.whyRemote(req), 403);
+    }
+
+    /**
+     * Asks the guard, with LynAuth and {@code req.user} about who is really signed in: also while they act as another
+     * user, who may not open Studio, or they couldn't stop.
+     */
+    private boolean allows(Predicate<LynRequest> guard, LynRequest req) {
+        boolean acting = req.impersonated != null;
+        Object seen = req.user, own = acting ? req.impersonator : currentUser.apply(req);
+        Object who = own == null && !acting ? LynAuth.user() : own;
+        if (acting) req.user = own;
+        try {
+            return LynAuth.withUser(who, () -> guard.test(req));
+        } finally {
+            if (acting) req.user = seen;
+        }
     }
 
     private List<String> allowedNames() {

@@ -1452,7 +1452,9 @@ public final class AdminPanel {
 
     private LynResponse accessError(LynRequest req, boolean isApi, Map<String, Object> adminSession, Object activeUser) {
         if (guard != null) {
-            if (!guard.test(req)) {
+            // LynAuth.can(...) in a guard is about this visitor
+            boolean allowed = activeUser != null && LynAuth.user() == null ? LynAuth.withUser(activeUser, () -> guard.test(req)) : guard.test(req);
+            if (!allowed) {
                 return isApi
                     ? LynResponse.json(Java8.linkedMap("ok", false, "error", "Forbidden"), 403)
                     : LynResponse.html(renderForbiddenHtml("Your request was rejected by the configured admin guard."), 403, Collections.<String, String>emptyMap());
