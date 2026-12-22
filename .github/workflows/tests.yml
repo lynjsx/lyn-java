@@ -46,5 +46,6 @@ jobs:
           sqlite3 --version
       - name: live() in several tabs
         run: node test/live_tabs.mjs
+      # On one JDK with JaCoCo: the same tests, and a minimum of tested lines (test/coverage.mjs)
       - name: Tests
-        run: bin/test
+        run: ${{ matrix.java == '17' && 'bin/coverage' || 'bin/test' }}

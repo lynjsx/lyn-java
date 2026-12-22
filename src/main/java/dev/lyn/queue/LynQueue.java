@@ -222,7 +222,15 @@ public final class LynQueue {
             Map<String, Object> rec = reserveKnown(nowMs);
             if (rec != null || storageDir == null) return rec;
             loadNew();
+            // A job that failed here may be queued again by now, or deleted: Studio does that from another process
+            for (Map<String, Object> j : new ArrayList<>(jobs.values())) if ("failed".equals(j.get("status"))) reread(String.valueOf(j.get("id")));
             return reserveKnown(nowMs);
+        }
+
+        private void reread(String id) {
+            Map<String, Object> onDisk = readRecord(id);
+            if (onDisk != null) jobs.put(id, onDisk);
+            else if (!Files.exists(storageDir.resolve(id + ".json"))) drop(id);
         }
 
         private Map<String, Object> reserveKnown(long nowMs) {
@@ -393,9 +401,7 @@ public final class LynQueue {
             for (String id : new ArrayList<>(order)) {
                 Map<String, Object> known = jobs.get(id);
                 if (known == null || "completed".equals(known.get("status")) || ++read > MAX_REREAD) continue;
-                Map<String, Object> onDisk = readRecord(id);
-                if (onDisk != null) jobs.put(id, onDisk);
-                else if (!Files.exists(storageDir.resolve(id + ".json"))) drop(id);
+                reread(id);
             }
         }
 

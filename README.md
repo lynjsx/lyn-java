@@ -119,3 +119,5 @@ bin/test
 ```
 
 It compiles `src/main/java` to Java 8 bytecode, compiles the tests, and runs `dev.lyn.LynJavaTestSuite`, which also runs the browser runtime's tests in Node. It needs a JDK 8 or newer (`$JAVA_HOME`, else `javac` on `PATH`), `node` and `sqlite3`. CI runs it on JDK 8, 17, 25 and 27 (`.github/workflows/tests.yml`).
+
+`bin/coverage` runs the same tests with [JaCoCo](https://www.jacoco.org/jacoco/) (downloaded to `build/tools/`, only for this) and fails when fewer lines are tested than the minimums in `test/coverage.mjs`; CI runs it on JDK 17.

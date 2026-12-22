@@ -33,7 +33,7 @@ Lyn Studio is on in development (`"studio": true` in `lyn.json`, not in producti
 Studio exposes routes, the environment and data, so it answers only a local developer:
 
 - only in development. `APP_ENV=production` and `lynj serve --prod` turn it off, whatever `lyn.json` says;
-- the connection must come from loopback (`127.0.0.1`, `::1`), the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (this blocks DNS-rebinding pages), and the request must not carry proxy headers (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`), because a reverse proxy on the same machine makes every visitor look local. Add other dev host names to `"studio_hosts"` or to `LYN_STUDIO_HOSTS` in `.env` (separated by commas), or set `"studio_remote": true` for a dev container you reach over the network (that lifts all three checks);
+- the connection must come from loopback (`127.0.0.1`, `::1`), the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (this blocks DNS-rebinding pages), and the request must not carry proxy headers (`Forwarded`, any `X-Forwarded-*`, `X-Real-IP` and those of tunnels such as `CF-Connecting-IP`), because a reverse proxy on the same machine makes every visitor look local. Add other dev host names to `"studio_hosts"` or to `LYN_STUDIO_HOSTS` in `.env` (separated by commas), or set `"studio_remote": true` for a dev container you reach over the network (that lifts all three checks);
 - requests that another site's page sent are refused, and everything that changes something takes only `POST` with the `X-Lyn-Studio: 1` header (in tests, use `LynAppTester.studioPost(...)`).
 
 To open it to other computers, or in production, give it a guard. Studio runs SQL and writes code into the project, so ask for more than a signed-in user:
@@ -47,6 +47,12 @@ app.studio(req -> LynAuth.can("studio"), "admin.example.com");   // guard, then 
 - **Environment** lists the variables read from `.env`. The value of a sensitive name (containing `SECRET`, `TOKEN`, `PASS`, `PWD`, `KEY`, `AUTH`, `DSN`, `SALT`, `SESSION`, ...) arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters are hidden whole), and credentials inside any URL value are hidden too (`postgres://••••••••@db`). **Copy** copies a value and **Unmask** shows it in full; both fetch it then from `POST /_lyn/studio/api/env/reveal`, which gives only values of `.env` files. A value that comes from the process environment is never sent to the page.
 - **SQL Runner** runs one read-only statement (`SELECT`, `WITH`, `VALUES`, `EXPLAIN` and read-only `PRAGMA`s) and shows at most 200 rows. A statement that could change something isn't run, unless you tick **Allow write queries**.
 - **Profiler** keeps the last 80 requests in memory, newest first, each with up to 50 queries. The bound values of a query that names a sensitive column (`password`, `token`, ...) are hidden, as are such fields in bodies and answers.
+
+### Components from GitHub
+
+- **UI & Generator** lists the components of [lynjsx/java-components](https://github.com/lynjsx/java-components) or of any other public repository: from its `registry.json`, else from its files (`components/<Category>/<Name>/component/<Name>.lynj`, with `demo/`, `docs/` and `faq/` beside it).
+- **Install** writes the version you looked at, not what the branch has become since, and records its commit and SHA-256 in `lyn-ui.lock.json`. A file that no longer matches that record is refused.
+- **A demo is somebody else's code, and showing it runs it.** Studio compiles and runs it in a process of its own, in an empty folder, without your project's `.env`, environment variables or database, for at most a minute; the page it makes is shown in a sandboxed frame that can't reach Studio. That process still has your user account's rights, as anything you run has: read the source (the preview shows it) before you open a demo from a repository you don't know.
 
 ### Components: the component graph
 

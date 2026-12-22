@@ -30,7 +30,8 @@ public final class EdgeCasesTest {
         assertions = 0;
         for (Case c : new Case[] { EdgeCasesTest::studioBodies, EdgeCasesTest::adminBodies, EdgeCasesTest::nothingThere, EdgeCasesTest::tables, EdgeCasesTest::oddNames,
             EdgeCasesTest::twiceAtOnce, EdgeCasesTest::paths, EdgeCasesTest::readOnlyFolder, EdgeCasesTest::production, EdgeCasesTest::signInAs, EdgeCasesTest::adminSessions,
-            EdgeCasesTest::invalidText, EdgeCasesTest::jobs, EdgeCasesTest::generatedPages }) {
+            EdgeCasesTest::invalidText, EdgeCasesTest::jobs, EdgeCasesTest::jobsOfAnotherProcess, EdgeCasesTest::cacheFolder, EdgeCasesTest::profiledSecrets, EdgeCasesTest::guardsBeforeMiddleware,
+            EdgeCasesTest::tooMuchSql, EdgeCasesTest::generatedPages }) {
             reset();
             try {
                 c.run();
@@ -514,6 +515,11 @@ public final class EdgeCasesTest {
         for (String bad : new String[] { token.substring(0, token.length() - 2), token + "x", "x" + token, token.replace('.', '-'), "", "null", "..", token.toUpperCase(Locale.ROOT) }) {
             error(admin(app, "GET", "schema", null, "Cookie", name + "=" + bad), 401, "a changed session");
         }
+        Map<String, Object> claims = new LinkedHashMap<>(LynAuth.verifyToken(AdminPanel.TOKEN_PURPOSE, token));
+        for (String own : new String[] { "_exp", "_iat", "_ims", "_aud", "_jti" }) claims.remove(own);
+        json(admin(app, "GET", "schema", null, "Cookie", name + "=" + LynAuth.signToken(AdminPanel.TOKEN_PURPOSE, claims, 60)), 200, "the same session, a minute more");
+        error(admin(app, "GET", "schema", null, "Cookie", name + "=" + LynAuth.signToken(AdminPanel.TOKEN_PURPOSE, claims, -5)), 401, "the same session, expired");
+        error(admin(app, "GET", "schema", null, "Cookie", name + "=" + LynAuth.signToken(LynAuth.PURPOSE_SESSION, claims, 60)), 401, "a session of the app is none of the console");
         ok(send(app, "GET", "/_lyn/admin", null, "Cookie", name + "=" + token + "x").body().contains("\"devAccounts\":"), "the page is the sign-in page then");
         ok(!send(app, "GET", "/_lyn/admin", null, "Cookie", ada).body().contains("\"devAccounts\":"), "with the real one it is the console");
         LynDb.table("users").where("name", "Ada").update(Java8.<String, Object>linkedMap("role", "member"));
@@ -572,6 +578,144 @@ public final class EdgeCasesTest {
         eq(1, ((Number) json(studio(app, "queue/retry", Java8.linkedMap("id", String.valueOf(number))), 200, "retry by its number as text").get("retried")).intValue(), "retried");
         LynQueue.manager().work(1);
         eq(1, ((Number) json(studio(app, "queue/retry", Java8.linkedMap("id", id)), 200, "retry by its own id").get("retried")).intValue(), "retried");
+        app.project().close();
+    }
+
+    /** A worker is another process: what it did to the jobs shows, and what Studio does reaches it. */
+    private static void jobsOfAnotherProcess() throws Exception {
+        Path dir = Files.createTempDirectory("lynj-queue-");
+        LynQueue.Manager web = new LynQueue.Manager(dir), worker = new LynQueue.Manager(dir);
+        for (LynQueue.Manager each : new LynQueue.Manager[] { web, worker }) {
+            each.define("fails", 1, (payload, job) -> { throw new IllegalStateException("no luck"); });
+            each.define("works", 1, (payload, job) -> "done");
+        }
+        for (String name : new String[] { "fails", "works", "fails", "fails" }) web.dispatch(name, Java8.linkedMap("n", 1), 0);
+        eq(4, web.counts().get("pending"), "waiting");
+        eq(4, worker.work(10), "the other process works them");
+        eq("0 0 3", web.counts().get("pending") + " " + web.counts().get("reserved") + " " + web.counts().get("failed"), "what it did is seen here");
+        List<Map<String, Object>> failed = web.failedList(2);
+        eq(2, failed.size(), "as many as asked for");
+        ok(web.forget(failed.get(0).get("id")), "one is deleted here");
+        eq(2, worker.counts().get("failed"), "and gone there");
+        eq(2, web.retryAll(), "the others are tried again");
+        eq(2, worker.work(10), "there");
+        eq(2, web.flushFailed(), "and deleted when they fail again");
+        try (java.util.stream.Stream<Path> files = Files.list(dir)) { eq(1L, files.filter(f -> f.toString().endsWith(".json")).count(), "only the finished job is left on the disk"); }
+
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", HOME));
+        LynQueue.define("fails", 1, (payload, job) -> { throw new IllegalStateException("no luck"); });
+        LynQueue.dispatch("fails", null);
+        LynQueue.dispatch("fails", null);
+        eq(2, ((Number) json(studio(app, "queue/work", "{\"maxJobs\":\"5\",\"queue\":\"mail, default\"}"), 200, "queue/work").get("processed")).intValue(), "worked");
+        eq(0, ((Number) json(studio(app, "queue/work", "{\"queue\":\"mail\"}"), 200, "queue/work").get("processed")).intValue(), "no other queue here");
+        eq(2, ((Number) json(studio(app, "queue/retry", "{\"all\":true}"), 200, "retry all").get("retried")).intValue(), "all retried");
+        LynQueue.manager().work(5);
+        eq(2, ((Number) json(studio(app, "queue/forget", "{\"all\":true}"), 200, "forget all").get("removed")).intValue(), "all deleted");
+        String id = LynQueue.dispatch("fails", null);
+        LynQueue.manager().work(1);
+        ok(id.equals(LynQueue.retry(id)) && LynQueue.retryAll() == 0 && !LynQueue.forget(id), "the app's own calls: one that waits again is no failed job");
+        LynQueue.manager().work(1);
+        ok(LynQueue.forget(id) && LynQueue.flushFailed() == 0, "deleted");
+        app.project().close();
+    }
+
+    private static void cacheFolder() throws Exception {
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", HOME));
+        Path dir = Files.createTempDirectory("lynj-cache-");
+        LynCache.use(new LynCache.FileStore(dir));
+        for (String key : new String[] { "ü ☕ </script>", "a/../b", "line\nbreak", "\"" }) LynCache.put(key, "v", 60);
+        Java8.writeString(dir.resolve("junk.cache"), "{not json");
+        Java8.writeString(dir.resolve("old.cache"), "{\"val\":1}");
+        List<Object> entries = (List<Object>) json(studio(app, "cache", null), 200, "cache").get("entries");
+        eq(4, entries.size(), "every key, and no file that isn't an entry: " + entries);
+        ok(entries.toString().contains("a/../b") && !entries.toString().contains("\"v\""), "keys, not values");
+        json(studio(app, "cache/forget", Java8.linkedMap("key", "a/../b")), 200, "delete one");
+        eq(null, LynCache.get("a/../b"), "gone");
+        json(studio(app, "cache/flush", "{}"), 200, "flush");
+        eq(Collections.emptyList(), json(studio(app, "cache", null), 200, "cache").get("entries"), "empty");
+        try (java.util.stream.Stream<Path> files = Files.walk(dir)) {
+            for (Path p : (Iterable<Path>) files.sorted(Comparator.reverseOrder())::iterator) Files.delete(p);
+        }
+        ok(String.valueOf(json(studio(app, "cache", null), 200, "a cache folder that is gone").get("error")).startsWith("Can't list "), "the page says so");
+        app.project().close();
+    }
+
+    private static void profiledSecrets() throws Exception {
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", HOME, "ui/api/x.lynj", String.join("\n",
+            "@Route(value = \"/api/echo\", methods = {\"POST\"})", "public LynResponse echo(LynRequest req) { return LynResponse.text(req.rawBody(), 200); }",
+            "@Route(\"/api/broken\")", "public LynResponse broken() { LynResponse r = LynResponse.text(\"{\\\"token\\\":\\\"tok-9f3a7c21\\\",\", 200); r.headers.put(\"Content-Type\", \"application/json\"); return r; }",
+            "public Map<String, Object> login(String email, String password, String apiToken) { return mapOf(\"ok\", true); }",
+            "public LynNode Hidden() { return (<button onClick={() -> { login(\"a\", \"b\", \"c\"); }}>x</button>); }")));
+        String secret = "hunter2-9f3a7c21";
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i < 130; i++) many.append(i == 0 ? "?" : "&").append("p").append(i).append("=").append(i);
+        List<Object> list = new ArrayList<>();
+        for (int i = 0; i < 130; i++) list.add(i);
+        send(app, "GET", "/" + many + "&api_key=" + secret, null);
+        send(app, "POST", "/api/echo", bytes("name=Ada&password=" + secret + "&note=x"), "Content-Type", "text/plain");
+        send(app, "POST", "/api/echo", bytes("{\"password\":\"" + secret + "\",\"list\":" + LynJson.stringify(list)), "Content-Type", "application/json"); // cut off
+        send(app, "POST", "/api/echo", bytes(LynJson.stringify(Java8.linkedMap("list", list, "secrets", Collections.singletonList(secret), "deep", nestedMap(12)))));
+        send(app, "POST", "/api/echo", bytes("password=" + secret + "&a=1"), "Content-Type", "application/x-www-form-urlencoded");
+        send(app, "GET", "/api/broken", null);
+        for (String call : new String[] { "{\"fn\":\"login\",\"args\":[\"ada@example.com\",\"" + secret + "\",\"" + secret + "\"]}", "{\"batch\":[{\"fn\":\"login\",\"args\":[\"x\",\"" + secret + "\",\"" + secret + "\"]}]}",
+            "{\"fn\":\"login\",\"args\":[\"x\",\"" + secret + "\"", "{\"fn\":\"nobody\",\"args\":{\"password\":\"" + secret + "\"}}" }) {
+            send(app, "POST", "/_lyn/rpc", bytes(call), "X-Lyn-RPC", "1");
+        }
+        String all = send(app, "GET", "/_lyn/studio/api/profiler", null).body();
+        int at = all.indexOf(secret);
+        ok(at < 0, "no password in any body, answer or call: " + (at < 0 ? "" : all.substring(Math.max(0, at - 400), at + 40)));
+        ok(!all.contains("tok-9f3a7c21"), "nor in an answer that is no JSON");
+        ok(all.contains("ada@example.com") && all.contains("(30 more)") && all.contains("name=Ada"), "the rest is there, long lists cut short");
+        ok(((List<Object>) LynJson.parseObject(all).get("entries")).size() == 10, "each request");
+        app.project().close();
+    }
+
+    private static Object nestedMap(int depth) { return depth == 0 ? "end" : Collections.singletonMap("d", nestedMap(depth - 1)); }
+
+    /** An item's own guards come before its middleware, which could otherwise be asked by somebody who may not. */
+    private static void guardsBeforeMiddleware() throws Exception {
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", HOME, "ui/api/admin.lynj", String.join("\n",
+            "@Admin(title = \"One\") @Auth(\"chief\") @Middleware(\"seen\") @Route(value = \"/api/one\", methods = {\"POST\"})", "public Map<String, Object> one() { return mapOf(\"ran\", 1); }",
+            "@Admin(title = \"Two\") @Permission(\"vault.open\") @Middleware(\"seen\")", "public Map<String, Object> two() { return mapOf(\"ran\", 2); }",
+            "@Admin(title = \"Three\") @Auth(\"chief\") @Middleware(\"seen\")", "private Map<String, Object> three() { return mapOf(\"ran\", 3); }")));
+        final List<String> seen = new ArrayList<>();
+        app.middleware("seen", (req, next) -> { seen.add(req.path); return next.apply(req); });
+        final Object ada = Java8.linkedMap("id", 2, "name", "Ada", "role", "chief", "permissions", Java8.listOf("chief", "vault.open")),
+            bob = Java8.linkedMap("id", 1, "name", "Bob", "role", "helper", "permissions", Java8.listOf("chief")), cyd = Java8.linkedMap("id", 3, "name", "Cyd", "role", "chief");
+        final Object[] who = { ada };
+        app.use((req, next) -> { req.user = who[0]; return next.apply(req); });
+        app.admin(AdminPanel.config().guard(r -> true));
+        app.project().serverRegistry().setAuthChecker((user, ability) -> user instanceof Map<?, ?> && ability.equals(((Map<?, ?>) user).get("role")));
+        List<String> ids = new ArrayList<>();
+        for (Object i : (List<Object>) json(admin(app, "GET", "schema", null), 200, "schema").get("items")) ids.add(String.valueOf(((Map<String, Object>) i).get("id")));
+        eq(3, ids.size(), "an endpoint, a server function and one for the console only: " + ids);
+        for (Object no : new Object[] { bob, cyd }) for (String id : ids) { // the app's own checker says no to Bob; Cyd isn't even shown them
+            who[0] = no;
+            LynResponse res = admin(app, "POST", "invoke", Java8.linkedMap("id", id));
+            ok(res.status == 403 && seen.isEmpty(), id + " without its guard's yes: " + res.status + " " + res.body() + seen);
+        }
+        who[0] = ada;
+        for (String id : ids) {
+            seen.clear();
+            eq(1, ((Map<String, Object>) json(admin(app, "POST", "invoke", Java8.linkedMap("id", id)), 200, id).get("result")).size(), "with it");
+            eq(1, seen.size(), "through the middleware, once");
+        }
+        app.project().close();
+    }
+
+    private static void tooMuchSql() throws Exception {
+        LynApp app = LynApp.fromDir(project("lyn.json", LYN_JSON, "ui/pages/index.lynj", HOME));
+        ok(error(studio(app, "db/query", Java8.linkedMap("sql", "SELECT hex(zeroblob(40000000)) AS a")), 500, "80 MB in one value").contains("larger than 64 MB: add a LIMIT"), "a result too large to show says what to do");
+        Thread.currentThread().interrupt();
+        try {
+            LynDb.connection().readOnlySelect("SELECT 1 AS a", 1);
+            ok(false, "ran");
+        } catch (RuntimeException e) {
+            ok(Thread.interrupted(), "a request that is stopped stays stopped: " + e.getMessage());
+        } finally {
+            Thread.interrupted();
+        }
+        eq(1, ((Number) json(studio(app, "db/query", Java8.linkedMap("sql", "SELECT 1 AS a")), 200, "the next one").get("count")).intValue(), "works");
         app.project().close();
     }
 
