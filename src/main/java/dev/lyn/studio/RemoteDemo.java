@@ -50,6 +50,8 @@ public final class RemoteDemo {
         }
     }
 
+    private static final String NOBODY_WAITS = "Studio stopped waiting for it";
+
     static String run(String title, String component, String demo, long limitMs, long maxBytes) {
         Path dir = null;
         try {
@@ -83,7 +85,7 @@ public final class RemoteDemo {
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                stopped = "Studio stopped waiting for it";
+                stopped = NOBODY_WAITS;
             } finally {
                 started.addAll(descendants(p));
                 p.destroyForcibly();
@@ -95,7 +97,8 @@ public final class RemoteDemo {
             if (!Files.exists(page)) throw new IllegalStateException("The demo doesn't run: it ended without a page");
             return Java8.readString(page);
         } catch (IOException e) {
-            throw new IllegalStateException("The demo could not be run: " + e.getMessage(), e);
+            // Java 8 can notice the interrupt while it writes the files
+            throw new IllegalStateException(Thread.currentThread().isInterrupted() ? "The demo was stopped: " + NOBODY_WAITS : "The demo could not be run: " + e.getMessage(), e);
         } finally {
             if (dir != null) deleteTree(dir);
         }
