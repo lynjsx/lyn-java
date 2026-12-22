@@ -39,6 +39,7 @@ public final class AdminContractTest {
                 reset();
             }
         }
+        ok(COMPARED.containsAll(Arrays.asList("schema", "rbac", "rbac/permissions", "rbac/roles", "rbac/groups", "rbac/inspect")), "every answer of the contract was compared: " + COMPARED);
         return assertions;
     }
 
@@ -112,8 +113,17 @@ public final class AdminContractTest {
     private static LynResponse api(LynApp app, String method, String action, Object body, String... extra) {
         Map<String, String> h = new LinkedHashMap<>(ADMIN);
         for (int i = 0; i < extra.length; i += 2) h.put(extra[i], extra[i + 1]);
-        return call(app, method, "/_lyn/admin/api/" + action, h, body, "127.0.0.1");
+        LynResponse res = call(app, method, "/_lyn/admin/api/" + action, h, body, "127.0.0.1");
+        ACTION.put(res, action);
+        return res;
     }
+
+    private static final Set<String> COMPARED = new TreeSet<>();
+
+    /** Which action gave an answer. */
+    private static final Map<LynResponse, String> ACTION = new IdentityHashMap<LynResponse, String>() {
+        @Override public String get(Object res) { return containsKey(res) ? super.get(res) : ""; }
+    };
 
     private static Map<String, Object> json(LynResponse res) { return LynJson.parseObject(res.body()); }
 
@@ -121,6 +131,8 @@ public final class AdminContractTest {
         eq(200, res.status, what + ": " + res.body());
         Map<String, Object> m = json(res);
         eq(true, m.get("ok"), what + " is ok");
+        eq(Collections.emptyList(), ContractShapes.problems(ACTION.get(res), m), what + " answers as the contract says");
+        COMPARED.add(ACTION.get(res).split("\\?")[0]);
         return m;
     }
 
@@ -587,8 +599,11 @@ public final class AdminContractTest {
         refused(429, limited, "the eleventh");
         ok(Integer.parseInt(limited.headers.get("Retry-After")) <= 60, "Retry-After: " + limited.headers.get("Retry-After"));
 
-        // 20 in five minutes at one account, except from where its owner has signed in
+        // 20 in five minutes at one account, except from where its owner has signed in. A console that other computers
+        // reach says who may come in: here an ability
         AdminPanel.clearRateLimits();
+        LynAuth.defineGate("console", u -> true);
+        app.admin(AdminPanel.config().ability("console"));
         Object right = Java8.linkedMap("email", "ada@example.com", "password", "right"), wrong = Java8.linkedMap("email", "ada@example.com", "password", "wrong");
         eq(200, call(app, "POST", "/_lyn/admin/api/login", ADMIN, right, "198.51.100.1").status, "the owner signs in at home");
         for (int i = 0; i < 20; i++) eq(401, call(app, "POST", "/_lyn/admin/api/login", ADMIN, wrong, "203.0.113." + (i + 1)).status, "guess " + i);
@@ -597,6 +612,7 @@ public final class AdminContractTest {
         int wait = Integer.parseInt(limited.headers.get("Retry-After"));
         ok(wait > 60 && wait <= 300, "Retry-After: " + wait);
         eq(200, call(app, "POST", "/_lyn/admin/api/login", ADMIN, right, "198.51.100.1").status, "the owner still gets in from home");
+        LynAuth.defineGate("console", null);
     }
 
     private static void accessControl() throws Exception {

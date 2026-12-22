@@ -1,5 +1,6 @@
 package dev.lyn.studio;
 
+import dev.lyn.LynProject;
 import dev.lyn.compiler.Analyzer.Param;
 import dev.lyn.db.LynDb;
 import dev.lyn.http.LynRequest;
@@ -21,9 +22,9 @@ import java.util.regex.Pattern;
  *
  * <p>Sensitive headers (Cookie, Authorization, ...) and values under sensitive keys (password, token, secret, ...) are
  * hidden before they are kept. A server function's arguments are sent by position, so they are matched to its
- * parameter names first. Text that isn't JSON or a form is searched for {@code password=...} and the like. SQL values
- * and text are also hidden where they repeat a value hidden in the request; SQL values when they go to a sensitive
- * column or look like a password hash.
+ * parameter names first. Text that isn't JSON or a form is searched for {@code password=...} and the like. A value
+ * hidden in the request is hidden wherever else the entry repeats it: the URL, a header, the answer, an error, SQL and
+ * its values. SQL values are also hidden when they go to a sensitive column or look like a password hash.
  */
 public final class Profiler {
     private static final int MAX_ENTRIES = 80;
@@ -33,13 +34,22 @@ public final class Profiler {
     private static final String MASK = "••••••••";
     private static final Set<String> REDACT_HEADERS = new HashSet<>(Arrays.asList("cookie", "set-cookie", "authorization",
         "x-csrf-token", "x-api-key", "proxy-authorization", "x-lyn-service-sig", "x-lyn-service-sig-v2", "x-lyn-service-sig-v3"));
-    private static final String[] REDACT_KEYS = { "password", "passwd", "pwd", "passphrase", "secret", "token", "api_key", "apikey",
-        "private_key", "privatekey", "credit_card", "creditcard", "cvv", "ssn" };
+    /** Compared with a name's letters and digits only: api_key, api-key and apiKey are all apikey. */
+    private static final String[] REDACT_KEYS = { "password", "passwd", "pwd", "passphrase", "secret", "token", "apikey",
+        "privatekey", "credential", "authorization", "creditcard", "cardnumber", "cvv" };
+    private static final Pattern SSN = Pattern.compile("(?i:(?<![A-Za-z])ssn(?![a-z]))|Ssn(?![a-z])|(?<![A-Z])SSN(?![A-Za-z])"); // not className
     private static final Pattern PASSWORD_HASH = Pattern.compile("\\$(?:2[abxy]|argon2i|argon2id)\\$.*|pbkdf2\\$.*", Pattern.DOTALL);
     /** A sensitive name and its value in plain text: password=x, "api_key": "x", X-Token: x, &lt;secret>x. */
     private static final Pattern SECRET_IN_TEXT = Pattern.compile(
-        "([\\w.-]{0,40}(?:password|passwd|pwd|passphrase|secret|token|api_?key|private_?key|credit_?card|cvv|ssn|authorization)[\\w.-]{0,40}\\\\*[\"']?\\s*[:=>]\\s*)"
+        "([\\w.-]{0,40}(?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|private[_-]?key|credit[_-]?card|card[_-]?number|cvv|(?<![a-z])ssn(?![a-z])|authorization)[\\w.-]{0,40}\\\\*[\"']?\\s*[:=>]\\s*)"
         + "(\\\\*\"(?:[^\"\\\\]|\\\\.)*+\"?|'[^']*+'?|(?:Bearer |Basic )?[^\\s,;&<>\"'{}\\[\\]]+)", Pattern.CASE_INSENSITIVE);
+    /** A list or an object under a name in text: where it ends isn't known. */
+    private static final Pattern LIST_IN_TEXT = Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*+)\"\\s*:\\s*[\\[{]");
+    /** A URL's or a form's name=value, whose name may be percent-encoded. */
+    private static final Pattern PAIR_IN_TEXT = Pattern.compile("((?:^|[?&;\\s])([^=&?;\\s\"<>]{1,200})=)[^&;\\s\"<>]+");
+    /** A page's field or meta tag. */
+    private static final Pattern FIELD_IN_TEXT = Pattern.compile("(\\bname=\"([^\"]*)\"[^<>]*?\\s(?:value|content)=\")[^\"]+");
+    private static final Pattern HASH_OR_JWT = Pattern.compile("\\$(?:2[abxy]|argon2id?)\\$[^\\s\"'<>&]+|\\bpbkdf2\\$[^\\s\"'<>&]+|\\beyJ[\\w-]+\\.[\\w-]+\\.[\\w-]*");
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final SecureRandom RNG = new SecureRandom();
 
@@ -60,6 +70,9 @@ public final class Profiler {
 
     public void record(LynRequest req, LynResponse res, double durationMs, Details d, ServerRegistry functions) {
         Set<String> secrets = new HashSet<>();
+        Object routeParams = d.route == null ? null : d.route.get("params");
+        collectSecrets(rawQuery(req), null, secrets, 0);
+        collectSecrets(routeParams, null, secrets, 0);
         Object body = body(req, secrets);
         Object rpc = null;
         if (body instanceof Map<?, ?> && (((Map<?, ?>) body).containsKey("fn") || ((Map<?, ?>) body).containsKey("batch"))) {
@@ -71,10 +84,9 @@ public final class Profiler {
         for (LynDb.QueryRecord q : d.queries) {
             sqlMs += q.durationMs;
             if (queries.size() < MAX_QUERIES) {
-                queries.add(Java8.linkedMap("sql", q.sql, "bindings", redactBindings(q, secrets), "rows", q.rows, "durationMs", round(q.durationMs)));
+                queries.add(Java8.linkedMap("connection", q.connection, "sql", forget(q.sql, secrets), "bindings", redactBindings(q, secrets), "rows", q.rows, "durationMs", round(q.durationMs), "time", q.time));
             }
         }
-        Object routeParams = d.route == null ? null : d.route.get("params");
         Runtime vm = Runtime.getRuntime();
 
         Map<String, Object> e = new LinkedHashMap<>();
@@ -82,22 +94,23 @@ public final class Profiler {
         e.put("time", LocalTime.now().format(CLOCK));
         e.put("timestamp", System.currentTimeMillis() / 1000.0);
         e.put("method", req.method);
-        e.put("uri", req.path + (req.queryString.isEmpty() ? "" : "?" + redactQueryString(req.queryString)));
-        e.put("path", req.path);
+        e.put("uri", redactText(req.path + (req.queryString.isEmpty() ? "" : "?" + req.queryString), secrets, 1024));
+        e.put("path", forget(req.path, secrets));
         e.put("ip", req.clientIp());
         e.put("status", res.status);
         e.put("durationMs", round(durationMs));
         e.put("memoryMb", round((vm.totalMemory() - vm.freeMemory()) / 1048576.0));
-        e.put("route", sanitize(d.route, 0));
-        e.put("params", Java8.linkedMap("query", queryParams(req), "route", sanitize(routeParams == null ? new LinkedHashMap<String, Object>() : routeParams, 0),
-            "body", body, "rpc", rpc));
-        e.put("headers", redactHeaders(req.headers));
-        e.put("context", Java8.linkedMap("user", userSummary(d.user), "isImpersonating", d.impersonating, "values", sanitize(d.context, 0)));
-        e.put("response", Java8.linkedMap("status", res.status, "size", res.bodyBytes.length, "headers", redactHeaders(res.headers), "preview", preview(res, secrets)));
+        e.put("route", forgetIn(sanitize(d.route, 0), secrets));
+        e.put("params", Java8.linkedMap("query", forgetIn(sanitize(rawQuery(req), 0), secrets),
+            "route", forgetIn(sanitize(routeParams == null ? new LinkedHashMap<String, Object>() : routeParams, 0), secrets),
+            "body", forgetIn(body, secrets), "rpc", forgetIn(rpc, secrets)));
+        e.put("headers", redactHeaders(req.headers, secrets));
+        e.put("context", Java8.linkedMap("user", userSummary(d.user), "isImpersonating", d.impersonating, "values", forgetIn(sanitize(d.context, 0), secrets)));
+        e.put("response", Java8.linkedMap("status", res.status, "size", res.bodyBytes.length, "headers", redactHeaders(res.headers, secrets), "preview", preview(res, secrets)));
         e.put("queryCount", d.queries.size());
         e.put("totalSqlMs", round(sqlMs));
         e.put("queries", queries);
-        e.put("error", d.error);
+        e.put("error", d.error == null ? null : forget(d.error, secrets));
         synchronized (entries) {
             entries.addFirst(e);
             while (entries.size() > MAX_ENTRIES) entries.removeLast();
@@ -122,28 +135,12 @@ public final class Profiler {
 
     public static double round(double ms) { return Math.round(ms * 100.0) / 100.0; }
 
-    private static Map<String, Object> queryParams(LynRequest req) {
+    private static Object rawQuery(LynRequest req) {
         try {
-            return asMap(sanitize(req.query(), 0));
+            return req.query();
         } catch (RuntimeException tooMany) {
-            return new LinkedHashMap<>();
+            return new LinkedHashMap<String, Object>();
         }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> asMap(Object v) {
-        return v instanceof Map<?, ?> ? (Map<String, Object>) v : new LinkedHashMap<String, Object>();
-    }
-
-    private static String redactQueryString(String qs) {
-        StringBuilder out = new StringBuilder();
-        for (String pair : qs.split("&", 200)) {
-            int eq = pair.indexOf('=');
-            if (out.length() > 0) out.append('&');
-            if (eq > 0 && isSensitiveKey(pair.substring(0, eq))) out.append(pair, 0, eq + 1).append(MASK);
-            else out.append(pair);
-        }
-        return cut(out.toString(), 1024);
     }
 
     private static Map<String, Object> userSummary(Object user) {
@@ -190,9 +187,77 @@ public final class Profiler {
     /** Text that has no keys to look at: the values of sensitive names in it, and what the request hid, are hidden. */
     static String redactText(String text, Set<String> secrets, int max) {
         // Some more than is shown, so that a value at the end isn't cut before it is recognized
-        String s = SECRET_IN_TEXT.matcher(text.length() > max * 2 ? text.substring(0, max * 2) : text).replaceAll("$1" + MASK);
-        for (String secret : secrets) if (secret.length() >= 4) s = s.replace(secret, MASK);
-        return cut(s, max);
+        String s = forget(text.length() > max * 2 ? text.substring(0, max * 2) : text, secrets);
+        s = SECRET_IN_TEXT.matcher(s).replaceAll("$1" + MASK);
+        // "tokens": [... or "args": [... (those go by position): all that follows
+        for (Matcher m = LIST_IN_TEXT.matcher(s); m.find(); ) {
+            if (m.group(1).equals("args") || isSensitiveKey(m.group(1))) {
+                s = s.substring(0, m.end()) + MASK;
+                break;
+            }
+        }
+        s = hideNamed(PAIR_IN_TEXT, s);
+        s = hideNamed(FIELD_IN_TEXT, s);
+        return cut(HASH_OR_JWT.matcher(s).replaceAll(MASK), max);
+    }
+
+    /** Hides what follows group 1 where group 2 is a sensitive name. */
+    private static String hideNamed(Pattern named, String text) {
+        StringBuffer out = new StringBuffer();
+        Matcher m = named.matcher(text);
+        while (m.find()) {
+            String name = m.group(2);
+            if (name.indexOf('%') >= 0) {
+                try { name = java.net.URLDecoder.decode(name, "UTF-8"); } catch (java.io.UnsupportedEncodingException | IllegalArgumentException asItIs) { /* not an escape */ }
+            }
+            m.appendReplacement(out, Matcher.quoteReplacement(isSensitiveKey(name) ? m.group(1) + MASK : m.group()));
+        }
+        return m.appendTail(out).toString();
+    }
+
+    /** Takes out the values hidden elsewhere in this request, however they are escaped (not ones so short that they are in every text). */
+    static String forget(String text, Set<String> secrets) {
+        if (text == null || secrets.isEmpty()) return text;
+        Set<String> forms = new TreeSet<>((a, b) -> a.length() != b.length() ? b.length() - a.length() : a.compareTo(b)); // the longest first
+        for (String secret : secrets) {
+            if (secret.length() < 4) continue;
+            String json = LynJson.stringify(secret), url = urlEncoded(secret);
+            forms.addAll(Arrays.asList(secret, json.substring(1, json.length() - 1), url, url.replace("+", "%20"), LynProject.escHtml(secret)));
+        }
+        for (String form : forms) text = text.replace(form, MASK);
+        return text;
+    }
+
+    private static String urlEncoded(String s) {
+        try { return java.net.URLEncoder.encode(s, "UTF-8"); } catch (java.io.UnsupportedEncodingException never) { return s; }
+    }
+
+    /** {@link #forget} in every text of a sanitized value. */
+    private static Object forgetIn(Object value, Set<String> secrets) {
+        if (secrets.isEmpty()) return value;
+        if (value instanceof String) return forget((String) value, secrets);
+        if (value instanceof Map<?, ?>) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) value).entrySet()) out.put(String.valueOf(e.getKey()), forgetIn(e.getValue(), secrets));
+            return out;
+        }
+        if (value instanceof List<?>) {
+            List<Object> out = new ArrayList<>();
+            for (Object v : (List<?>) value) out.add(forgetIn(v, secrets));
+            return out;
+        }
+        return value instanceof Number && secrets.contains(numberText(value)) ? MASK : value;
+    }
+
+    /** A secret's text: a string, or a number long enough to be one (a PIN, a card number). */
+    private static void remember(Object value, Set<String> secrets) {
+        String text = value instanceof String ? (String) value : value instanceof Number && numberText(value).length() >= 4 ? numberText(value) : "";
+        if (!text.isEmpty()) secrets.add(text);
+    }
+
+    private static String numberText(Object number) {
+        String s = LynJson.stringify(number);
+        return s.endsWith(".0") ? s.substring(0, s.length() - 2) : s;
     }
 
     private static Object preview(LynResponse res, Set<String> secrets) {
@@ -201,7 +266,7 @@ public final class Profiler {
         if (ct.contains("json") && res.bodyBytes.length <= MAX_PARSED_RESPONSE) {
             try {
                 Object parsed = LynJson.parse(res.body());
-                if (parsed instanceof Map<?, ?> || parsed instanceof List<?>) return sanitize(parsed, 0);
+                if (parsed instanceof Map<?, ?> || parsed instanceof List<?>) return forgetIn(sanitize(parsed, 0), secrets);
             } catch (RuntimeException notJson) { /* shown as text */ }
         }
         if (!ct.contains("json") && !ct.startsWith("text/") && !ct.contains("xml") && !ct.contains("javascript")) return "(" + res.bodyBytes.length + " bytes)";
@@ -231,7 +296,7 @@ public final class Profiler {
             Param p = names.isEmpty() ? null : names.get(Math.min(args.size(), names.size() - 1));
             // A function that isn't known can't be matched by name: keep nothing that could be a secret
             boolean hide = fn == null ? value instanceof String : p != null && isSensitiveKey(p.name());
-            if (hide && value instanceof String && !((String) value).isEmpty()) secrets.add((String) value);
+            if (hide) remember(value, secrets);
             args.add(hide ? MASK : value);
         }
         out.put("args", args);
@@ -245,8 +310,9 @@ public final class Profiler {
             Object v = q.bindings.get(i);
             String column = i < columns.size() ? columns.get(i) : null;
             boolean hide = (column != null && isSensitiveKey(column))
+                || (v instanceof Number && secrets.contains(numberText(v)))
                 || (v instanceof String && (secrets.contains(v) || PASSWORD_HASH.matcher((String) v).matches()));
-            out.add(hide ? MASK : v instanceof CharSequence || v instanceof Number || v instanceof Boolean || v == null ? sanitize(v, 0) : cut(String.valueOf(v), 200));
+            out.add(hide ? MASK : v instanceof CharSequence || v instanceof Number || v instanceof Boolean || v == null ? forgetIn(sanitize(v, 0), secrets) : cut(String.valueOf(v), 200));
         }
         return out;
     }
@@ -257,7 +323,7 @@ public final class Profiler {
 
     /** The column each ? is compared with or put into, in order (null when it can't be told). */
     static List<String> placeholderColumns(String sql) {
-        String plain = sql.replaceAll("'(?:[^']|'')*'", "''"); // a ? inside a string is not a placeholder
+        String plain = sql.replaceAll("'[^']*+'", "''"); // a ? inside a string is not a placeholder
         List<String> out = new ArrayList<>();
         Matcher ins = INSERT.matcher(plain);
         String[] insertColumns = ins.find() ? ins.group(1).split(",") : new String[0];
@@ -286,16 +352,17 @@ public final class Profiler {
             for (Map.Entry<?, ?> e : ((Map<?, ?>) value).entrySet()) collectSecrets(e.getValue(), String.valueOf(e.getKey()), secrets, depth + 1);
         } else if (value instanceof Collection<?>) {
             for (Object v : (Collection<?>) value) collectSecrets(v, key, secrets, depth + 1);
-        } else if (key != null && isSensitiveKey(key) && value instanceof String && !((String) value).isEmpty()) {
-            secrets.add((String) value);
+        } else if (key != null && isSensitiveKey(key)) {
+            remember(value, secrets);
         }
     }
 
-    private static Map<String, Object> redactHeaders(Map<String, String> headers) {
+    private static Map<String, Object> redactHeaders(Map<String, String> headers, Set<String> secrets) {
         Map<String, Object> out = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : headers.entrySet()) {
             String name = e.getKey().toLowerCase(Locale.ROOT);
-            out.put(e.getKey(), REDACT_HEADERS.contains(name) || isSensitiveKey(name.replace('-', '_')) ? MASK : cut(e.getValue(), 1024));
+            out.put(e.getKey(), REDACT_HEADERS.contains(name) || isSensitiveKey(name) ? MASK
+                : e.getValue() == null ? null : redactText(e.getValue(), secrets, 1024)); // Referer and Location have URLs
         }
         return out;
     }
@@ -339,8 +406,8 @@ public final class Profiler {
     }
 
     static boolean isSensitiveKey(String key) {
-        String k = key.toLowerCase(Locale.ROOT);
+        String k = key.replaceAll("[^A-Za-z0-9]+", "").toLowerCase(Locale.ROOT);
         for (String s : REDACT_KEYS) if (k.contains(s)) return true;
-        return false;
+        return SSN.matcher(key).find();
     }
 }

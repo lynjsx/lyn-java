@@ -688,6 +688,7 @@ public final class LynApp {
         if (req.impersonated != null) {
             // An app's own middleware may have put its user in place of the one chosen in Studio
             if (req.user != req.impersonated) req.impersonator = req.user;
+            else if (req.impersonator == null) req.impersonator = LynAuth.user(); // ...or signed it in with LynAuth.login()
             req.user = req.impersonated;
             LynAuth.login(req.impersonated);
         }

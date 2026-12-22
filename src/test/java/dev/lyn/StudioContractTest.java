@@ -61,6 +61,10 @@ public final class StudioContractTest {
             profiler();
             components();
             onlineComponents();
+            Set<String> left = new TreeSet<>(ContractShapes.actions());
+            left.removeAll(COMPARED);
+            left.removeIf(a -> a.equals("schema") || a.startsWith("rbac")); // the console's: AdminContractTest
+            eq(Collections.emptySet(), left, "every answer of the contract was compared");
         } finally {
             reset();
         }
@@ -159,10 +163,20 @@ public final class StudioContractTest {
         return app.handle(new LynRequest(method, path, query, with(headers, "Content-Type", "application/json"), body, ip));
     }
 
-    private static Map<String, Object> get(LynAppTester t, String action) { return t.get("/_lyn/studio/api/" + action).assertOk().jsonMap(); }
+    private static Map<String, Object> get(LynAppTester t, String action) { return asAgreed(action, t.get("/_lyn/studio/api/" + action).assertOk()).jsonMap(); }
 
     private static LynAppTester.Result post(LynAppTester t, String action, Object... body) {
-        return t.studioPost("/_lyn/studio/api/" + action, Java8.linkedMap(body));
+        return asAgreed(action, t.studioPost("/_lyn/studio/api/" + action, Java8.linkedMap(body)));
+    }
+
+    private static final Set<String> COMPARED = new TreeSet<>();
+
+    /** An answer with the names and types the contract gives it, and no others. */
+    private static LynAppTester.Result asAgreed(String action, LynAppTester.Result r) {
+        if (r.status() != 200) return r;
+        eq(Collections.emptyList(), ContractShapes.problems(action, r.jsonMap()), action + " answers as the contract says");
+        COMPARED.add(action.split("\\?")[0]);
+        return r;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -301,11 +315,14 @@ public final class StudioContractTest {
             "dbNotConnected", "queueEmpty", "queueProgressEmpty", "crudAuthLabel", "bundlePlaceholder");
         ok(!String.valueOf(o.get("text")).contains("<?php"), "in Java");
 
+        eq("eu", post(t, "env/reveal", "key", "REGION").assertOk().jsonMap().get("value"), "a value of .env");
+        post(t, "env/reveal", "key", "PATH").assertStatus(404);
+
         Map<String, Object> r = shape("routes", get(t, "routes"), "pages", "endpoints", "serverFunctions");
         Map<String, Object> page = byKey(r, "pages", "path", "/account");
         eq(Java8.linkedMap("method", "GET", "path", "/account", "component", "Account", "layouts", Java8.listOf("Frame"),
             "attributes", Java8.listOf("@Auth(\"admin\")", "@RateLimit(60/60s)")), page, "a page");
-        eq(Java8.linkedMap("method", "POST", "path", "/api/notes/:id", "function", "writeNote", "params", Java8.listOf("id"),
+        eq(Java8.linkedMap("method", "POST", "path", "/api/notes/:id", "function", "writeNote", "params", Java8.listOf(Java8.linkedMap("name", "id", "type", "String", "optional", false)),
             "attributes", Java8.listOf("@Middleware(\"audit\")", "@Admin(Notes:action)", "@Permission(\"notes.write\")")), byKey(r, "endpoints", "function", "writeNote"), "an endpoint");
         Map<String, Object> fn = byKey(r, "serverFunctions", "function", "saveNote");
         eq(Java8.listOf("ui/pages/index.lynj"), fn.get("callers"), "callers");
@@ -390,6 +407,8 @@ public final class StudioContractTest {
         bob.get("/me").assertSee("Bob");
         bob.rpc("saveNote", "x").assertJsonPath("result.by", "Bob");
         eq(null, get(bob, "impersonation").get("impersonatorId"), "a visitor who wasn't signed in");
+        LynAppTester.Result stopped = post(new LynAppTester(app).withHeader("Cookie", cookie(post(t, "impersonation/start", "id", 1))), "impersonation/stop").assertOk().assertJsonPath("isImpersonating", false);
+        eq(null, stopped.jsonMap().get("currentUser"), "is nobody again afterwards, and the answer says so");
 
         // Signed in as Ada, acting as Bob: Ada is the one behind it
         String session = LynAuth.SESSION_COOKIE + "=" + LynAuth.encodeSession(Java8.<String, Object>linkedMap("id", 1, "name", "Ada"), 600);
@@ -517,7 +536,8 @@ public final class StudioContractTest {
         Map<String, Object> failed = shape("a failed job", (Map<String, Object>) ((List<Object>) q.get("failed")).get(0), "id", "queue", "name", "payload", "exception_class", "error_message");
         eq("smtp is down", failed.get("error_message"), "its error");
         ok(String.valueOf(failed.get("exception_class")).endsWith("IllegalStateException"), "its class");
-        shape("progress", (Map<String, Object>) ((List<Object>) q.get("progress")).get(0), "jobId", "queue", "name", "status", "progress", "message", "error", "updatedAt");
+        ok(String.valueOf(failed.get("trace")).startsWith("java.lang.IllegalStateException: smtp is down\n\tat "), "and where it was thrown: " + failed.get("trace"));
+        shape("progress", (Map<String, Object>) ((List<Object>) q.get("progress")).get(0), "jobId", "queue", "name", "status", "progress", "message", "result", "error", "updatedAt");
         post(t, "queue/retry").assertStatus(400);
         post(t, "queue/forget").assertStatus(400);
         post(t, "queue/retry", "id", 12345).assertStatus(404);
@@ -527,7 +547,7 @@ public final class StudioContractTest {
         post(t, "queue/retry", "all", true).assertJsonPath("retried", 1);
         post(t, "queue/work");
         post(t, "queue/forget", "id", failed.get("id")).assertOk().assertJsonPath("ok", true).assertJsonPath("removed", 1);
-        post(t, "queue/forget", "id", failed.get("id")).assertOk().assertJsonPath("ok", false).assertJsonPath("removed", 0);
+        post(t, "queue/forget", "id", failed.get("id")).assertStatus(404);
         post(t, "queue/forget", "all", true).assertOk().assertJsonPath("removed", 0);
 
         LynCache.reset();
@@ -635,6 +655,7 @@ public final class StudioContractTest {
         t.app().project().close();
     }
 
+    private static final String DEMO_CSP = "sandbox allow-scripts; frame-ancestors 'self'; form-action 'none'; base-uri 'none'";
     private static final String COMMIT = "0123456789012345678901234567890123456789";
 
     private static void onlineComponents() throws Exception {
@@ -666,8 +687,8 @@ public final class StudioContractTest {
         LynAppTester frame = new LynAppTester(t.app()).withHeader("Sec-Fetch-Site", "same-origin");
         LynAppTester.Result shown = frame.get("/_lyn/studio/api/ui/remote/demo?repo=acme/ui&file=" + item.get("file") + "&demo=" + item.get("demo")).assertOk();
         shown.assertSee("From the demo").assertSee("padding:16px").assertHeader("X-Frame-Options", "SAMEORIGIN").assertHeader("Cache-Control", "no-store")
-            .assertHeader("Content-Security-Policy", "sandbox allow-scripts; frame-ancestors 'self'");
-        frame.get("/_lyn/studio/api/ui/remote/demo?repo=acme/ui&file=" + item.get("file") + "&demo=components/Layout/Card/demo/None.lynj").assertStatus(502)
+            .assertHeader("Content-Security-Policy", DEMO_CSP);
+        frame.get("/_lyn/studio/api/ui/remote/demo?repo=acme/ui&file=" + item.get("file") + "&demo=components/Layout/Card/demo/None.lynj").assertStatus(500).assertHeader("Content-Security-Policy", DEMO_CSP)
             .assertHeader("Content-Type", "text/plain").assertSee("None.lynj");
         ok(!t.app().project().components().containsKey("Card"), "the demo isn't part of the app");
 

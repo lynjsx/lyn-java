@@ -206,6 +206,8 @@ public final class LynQueue {
                     if ("Queued".equals(rec.get("message"))) rec.put("message", "Completed");
                     rec.put("result", result);
                     rec.put("error", null);
+                    rec.remove("error_class");
+                    rec.remove("trace");
                     persist(rec);
                     pruneFinished(String.valueOf(rec.get("id")));
                 }
@@ -213,7 +215,7 @@ public final class LynQueue {
                 return rec;
             } catch (Throwable e) {
                 // An Error too (a StackOverflowError on a hostile payload): the job fails, the worker goes on
-                return fail(rec, e.getMessage() != null ? e.getMessage() : e.toString(), e.getClass().getName());
+                return fail(rec, e.getMessage() != null ? e.getMessage() : e.toString(), e);
             }
         }
 
@@ -358,11 +360,12 @@ public final class LynQueue {
             return out;
         }
 
-        private Map<String, Object> fail(Map<String, Object> rec, String msg, String errorClass) {
+        private Map<String, Object> fail(Map<String, Object> rec, String msg, Throwable cause) {
             synchronized (this) {
                 if (!stillOurs(rec)) return lateResult(rec, "failed");
                 rec.put("error", msg);
-                rec.put("error_class", errorClass);
+                rec.put("error_class", cause == null ? null : cause.getClass().getName());
+                rec.put("trace", cause == null ? null : trace(cause));
                 int att = ((Number) rec.get("attempts")).intValue();
                 int max = ((Number) rec.get("max_attempts")).intValue();
                 if (att < max) {
@@ -378,6 +381,16 @@ public final class LynQueue {
             }
             publish(rec);
             return rec;
+        }
+
+        private static final int TRACE_CHARS = 8_000;
+
+        /** For Studio: job status answers and progress events don't have it. */
+        private static String trace(Throwable cause) {
+            java.io.StringWriter out = new java.io.StringWriter();
+            cause.printStackTrace(new java.io.PrintWriter(out, true));
+            String text = out.toString();
+            return text.length() > TRACE_CHARS ? text.substring(0, TRACE_CHARS) + "..." : text;
         }
 
         // ---- What Lyn Studio's Queue tab shows and does ----
@@ -458,7 +471,7 @@ public final class LynQueue {
                 String id = String.valueOf(j.get("id"));
                 out.add(Java8.linkedMap("id", number(id), "jobId", id, "queue", "default", "name", j.get("name"), "payload", j.get("payload"),
                     "attempts", j.get("attempts"), "exception_class", j.get("error_class") == null ? "" : j.get("error_class"),
-                    "error_message", j.get("error") == null ? "" : j.get("error"), "failed_at", seconds(j.get("updated_at"))));
+                    "error_message", j.get("error") == null ? "" : j.get("error"), "trace", j.get("trace"), "failed_at", seconds(j.get("updated_at"))));
             }
             return out;
         }
@@ -478,7 +491,7 @@ public final class LynQueue {
                 if (!Boolean.TRUE.equals(j.get("reported"))) continue;
                 if (out.size() >= limit) break;
                 out.add(Java8.linkedMap("jobId", number(String.valueOf(j.get("id"))), "queue", "default", "name", j.get("name"), "status", j.get("status"),
-                    "progress", j.get("percent"), "message", j.get("message"), "error", j.get("error"), "updatedAt", seconds(j.get("updated_at"))));
+                    "progress", j.get("percent"), "message", j.get("message"), "result", j.get("result"), "error", j.get("error"), "updatedAt", seconds(j.get("updated_at"))));
             }
             return out;
         }

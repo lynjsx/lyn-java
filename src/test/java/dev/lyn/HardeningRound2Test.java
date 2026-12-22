@@ -497,10 +497,19 @@ public final class HardeningRound2Test {
         LynAuth.setSecret(SECRET32);
         LynAuth.registerUsers(Arrays.asList(user(1, "mia", "member", "pw"), user(2, "ann", "admin", "pw")));
         LynApp app = LynApp.fromDir(project("{\"dev\":true,\"studio\":false}", "ui/pages/index.lynj", HOME));
-        LynResponse mia = admin(app, "POST", "login", null, "{\"email\":\"mia@acme.test\",\"password\":\"pw\"}", "203.0.113.1");
+        LynResponse mia = admin(app, "POST", "login", null, "{\"email\":\"mia@acme.test\",\"password\":\"pw\"}", "127.0.0.1");
         eq(403, mia.status, "A member's password doesn't open the Admin Console: " + mia.body());
-        String ann = cookieOf(admin(app, "POST", "login", null, "{\"email\":\"ann@acme.test\",\"password\":\"pw\"}", "203.0.113.1"));
-        eq(200, admin(app, "GET", "schema", ann, null, "203.0.113.1").status, "An admin's does");
+        String ann = cookieOf(admin(app, "POST", "login", null, "{\"email\":\"ann@acme.test\",\"password\":\"pw\"}", "127.0.0.1"));
+        eq(200, admin(app, "GET", "schema", ann, null, "127.0.0.1").status, "An admin's does");
+        // With nothing configured a dev server's console is this computer's: nobody else on the network gets to guess passwords
+        for (String path : new String[] { "login", "dev-login", "logout" }) {
+            eq(403, admin(app, "POST", path, null, "{\"email\":\"ann@acme.test\",\"password\":\"pw\",\"id\":2}", "203.0.113.1").status, path + " from another computer");
+        }
+        eq(403, admin(app, "GET", "schema", ann, null, "203.0.113.1").status, "Nor does an admin's session work there");
+        eq(403, app.handle(req("GET", "/_lyn/admin/login", "", ADMIN_JSON, null, "203.0.113.1")).status, "Nor is the sign-in page shown");
+        app.admin(AdminPanel.config().ability("admin.access"));
+        LynAuth.defineGate("admin.access", u -> true);
+        eq(200, admin(app, "POST", "login", null, "{\"email\":\"ann@acme.test\",\"password\":\"pw\"}", "203.0.113.1").status, "With an ability configured they can sign in");
     }
 
     private static void adminDevPickerIsLocalOnly() throws Exception {
@@ -543,7 +552,7 @@ public final class HardeningRound2Test {
         Map<String, String> h = new LinkedHashMap<>(ADMIN_JSON);
         h.put("Cookie", cookie);
         eq(200, app.handle(req("GET", "/_lyn/admin/api/schema", "", h, null, "127.0.0.1")).status, "signed in");
-        eq(401, app.handle(req("GET", "/_lyn/admin/api/schema", "", h, null, "203.0.113.7")).status, "but not from another computer");
+        eq(403, app.handle(req("GET", "/_lyn/admin/api/schema", "", h, null, "203.0.113.7")).status, "but not from another computer");
         LynAuth.registerUsers(Arrays.asList(user(1, "ann", "member", "pw")));
         eq(401, app.handle(req("GET", "/_lyn/admin/api/schema", "", h, null, "127.0.0.1")).status, "nor after the account was demoted");
         LynAuth.registerUsers(Arrays.asList(user(2, "bea", "admin", "pw")));
@@ -561,16 +570,16 @@ public final class HardeningRound2Test {
         LynApp app = LynApp.fromDir(dir);
         Map<String, String> c = new LinkedHashMap<>();
         for (String n : new String[] { "ann", "bea", "cat" }) {
-            c.put(n, cookieOf(admin(app, "POST", "login", null, "{\"email\":\"" + n + "@acme.test\",\"password\":\"pw\"}", "203.0.113.1")));
-            eq(200, admin(app, "GET", "schema", c.get(n), null, "203.0.113.1").status, n + " is signed in");
+            c.put(n, cookieOf(admin(app, "POST", "login", null, "{\"email\":\"" + n + "@acme.test\",\"password\":\"pw\"}", "127.0.0.1")));
+            eq(200, admin(app, "GET", "schema", c.get(n), null, "127.0.0.1").status, n + " is signed in");
         }
         LynDb.table("users").where("email", "ann@acme.test").update(Java8.linkedMap("password", LynAuth.hashPassword("new", 1_000)));
-        eq(401, admin(app, "GET", "schema", c.get("ann"), null, "203.0.113.1").status, "Changing the password ends the admin sessions made with the old one");
+        eq(401, admin(app, "GET", "schema", c.get("ann"), null, "127.0.0.1").status, "Changing the password ends the admin sessions made with the old one");
         LynDb.table("users").where("email", "bea@acme.test").update(Java8.linkedMap("role", "member"));
-        int bea = admin(app, "GET", "schema", c.get("bea"), null, "203.0.113.1").status;
+        int bea = admin(app, "GET", "schema", c.get("bea"), null, "127.0.0.1").status;
         ok(bea == 401 || bea == 403, "A demoted admin loses the console at once, not 8 hours later (got " + bea + ")");
         LynDb.table("users").where("email", "cat@acme.test").delete();
-        eq(401, admin(app, "GET", "schema", c.get("cat"), null, "203.0.113.1").status, "So does a deleted account");
+        eq(401, admin(app, "GET", "schema", c.get("cat"), null, "127.0.0.1").status, "So does a deleted account");
     }
 
     /** revokeUserTokens: every token of one user, on every node that shares the store; later tokens work. */

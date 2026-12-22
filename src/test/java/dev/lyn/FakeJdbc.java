@@ -73,8 +73,9 @@ public final class FakeJdbc {
 
     private List<Map<String, Object>> run(String sql, List<Object> params) throws SQLException {
         String s = sql.trim().toUpperCase(Locale.ROOT);
+        if (s.equals("PRAGMA QUERY_ONLY")) return Collections.singletonList(Java8.<String, Object>linkedMap("query_only", queryOnly ? 1 : 0));
         if (s.startsWith("PRAGMA QUERY_ONLY")) {
-            queryOnly = s.endsWith("ON");
+            queryOnly = s.endsWith("ON") || s.endsWith("1");
             log.add("query_only=" + queryOnly);
             return Collections.emptyList();
         }
@@ -135,7 +136,7 @@ public final class FakeJdbc {
                 case "next": return ++at[0] < rows.size();
                 case "getObject": { String c = columns.get((Integer) args[0] - 1); return value(c, rows.get(at[0]).get(c)); }
                 case "getString": { Object v = rows.get(at[0]).get(args[0]); return v == null ? null : String.valueOf(v); }
-                case "getInt": return ((Number) rows.get(at[0]).get(args[0])).intValue();
+                case "getInt": return ((Number) rows.get(at[0]).get(args[0] instanceof Integer ? columns.get((Integer) args[0] - 1) : args[0])).intValue();
                 case "getMetaData": return proxy(ResultSetMetaData.class, (md, mm, a) -> mm.getName().equals("getColumnCount") ? (Object) columns.size() : columns.get((Integer) a[0] - 1));
                 default: throw new SQLFeatureNotSupportedException("ResultSet." + m.getName());
             }

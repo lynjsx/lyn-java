@@ -222,7 +222,7 @@ public final class LynStudio {
             case "queue/forget": return mutation(req, () -> queueForget(req));
             case "cache": return LynResponse.json(cache());
             case "cache/forget": return mutation(req, () -> {
-                String key = text(req.jsonMap(), "key");
+                String key = text(body(req), "key");
                 if (key.isEmpty()) return error("Missing key", 422);
                 LynCache.forget(key);
                 return LynResponse.json(Java8.linkedMap("ok", true));
@@ -254,15 +254,36 @@ public final class LynStudio {
         }
     }
 
-    /** A text field of a JSON body, trimmed; "" when it isn't there. */
-    private static String text(Map<String, Object> body, String key) {
-        Object v = body.get(key);
-        return v == null || v instanceof Map<?, ?> || v instanceof List<?> ? "" : String.valueOf(v).trim();
+    /** The JSON object a call sends; an empty body has no fields. */
+    private static Map<String, Object> body(LynRequest req) {
+        try {
+            return req.jsonMap();
+        } catch (HttpError notAnObject) {
+            throw new HttpError("Send a JSON object", 400);
+        }
     }
 
+    /** A text field of a JSON body, trimmed; "" when it isn't there. A list, an object or a boolean isn't converted: 422. */
+    private static String text(Map<String, Object> body, String key) {
+        Object v = body.get(key);
+        if (v != null && !(v instanceof String) && !(v instanceof Number)) throw new HttpError("\"" + key + "\" must be text", 422);
+        return v == null ? "" : String.valueOf(v).trim();
+    }
+
+    /** On only for true, or 1: what switches something on (writes, overwriting a file) must not do so by its type. */
     private static boolean flag(Map<String, Object> body, String key) {
         Object v = body.get(key);
-        return Boolean.TRUE.equals(v) || "true".equals(v) || "1".equals(String.valueOf(v));
+        String s = v == null ? "" : String.valueOf(v);
+        if (Boolean.TRUE.equals(v) || s.equals("1")) return true;
+        if (Boolean.FALSE.equals(v) || s.isEmpty() || s.equals("0")) return false;
+        throw new HttpError("\"" + key + "\" must be true or false", 422);
+    }
+
+    private static int wholeNumber(Map<String, Object> body, String key, int def, int min, int max) {
+        Object v = body.get(key);
+        if (v == null) return def;
+        if (!(v instanceof String || v instanceof Number) || !String.valueOf(v).trim().matches("[+-]?\\d{1,18}")) throw new HttpError("\"" + key + "\" must be a whole number", 422);
+        return number(v, def, min, max);
     }
 
     private static int number(Object v, int def, int min, int max) {
@@ -366,8 +387,8 @@ public final class LynStudio {
     }
 
     private static LynResponse revealEnv(LynRequest req) {
-        Object k = req.jsonMap().get("key");
-        String value = k instanceof String ? LynEnv.loadedFromFile((String) k) : null;
+        String k = text(body(req), "key");
+        String value = LynEnv.loadedFromFile(k);
         if (value == null) return error("Unknown .env variable", 404);
         return LynResponse.json(Java8.linkedMap("key", k, "value", value));
     }
@@ -388,21 +409,23 @@ public final class LynStudio {
         }
         for (EndpointRoute ep : project.endpoints()) {
             endpoints.add(Java8.linkedMap("method", String.join("|", ep.methods()), "path", ep.pattern(), "function", ep.name(),
-                "params", ep.paramNames(), "attributes", Attributes.of(ep)));
+                "params", params(ep.fnParams()), "attributes", Attributes.of(ep)));
         }
         for (ServerRegistry.Entry fn : project.serverRegistry().browserCalled()) {
-            List<Map<String, Object>> params = new ArrayList<>();
-            for (Analyzer.Param p : fn.params()) {
-                params.add(Java8.linkedMap("name", p.name(), "type", p.type(), "optional", p.defaultExpr() != null));
-            }
             List<String> callers = new ArrayList<>();
             for (Map.Entry<Path, CompiledFile> file : project.compiledFiles().entrySet()) {
                 if (file.getValue().serverCalls().contains(fn.name())) callers.add(project.displayPath(file.getKey()));
             }
             functions.add(Java8.linkedMap("function", fn.name(), "path", relPath(fn.file()), "line", fn.line(), "callers", callers,
-                "params", params, "signature", Attributes.signature(fn.name(), fn.params()), "attributes", Attributes.of(fn)));
+                "params", params(fn.params()), "signature", Attributes.signature(fn.name(), fn.params()), "attributes", Attributes.of(fn)));
         }
         return Java8.linkedMap("pages", pages, "endpoints", endpoints, "serverFunctions", functions);
+    }
+
+    private static List<Map<String, Object>> params(List<Analyzer.Param> of) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (of != null) for (Analyzer.Param p : of) out.add(Java8.linkedMap("name", p.name(), "type", p.type(), "optional", p.defaultExpr() != null));
+        return out;
     }
 
     private static Map<String, Object> services() {
@@ -463,7 +486,7 @@ public final class LynStudio {
     }
 
     private LynResponse impersonate(LynRequest req) {
-        String id = text(req.jsonMap(), "id"), email = text(req.jsonMap(), "email");
+        String id = text(body(req), "id"), email = text(body(req), "email");
         if (id.isEmpty() && email.isEmpty()) return error("Specify an account id or email to impersonate", 400);
         for (Map<String, Object> account : LynAuth.impersonatableAccounts(1000)) {
             Object of = account.get(LynAuth.idColumn()), mail = account.get(LynAuth.emailColumn());
@@ -475,7 +498,11 @@ public final class LynStudio {
 
     /** Gives the browser its own user back. Without a "sign in as" to stop, the button is a sign-out: it says so. */
     private LynResponse stopImpersonating(LynRequest req) {
-        if (req.impersonated != null) return signedInAs(req, Impersonation.set(req, null));
+        if (req.impersonated != null) {
+            String cookie = Impersonation.set(req, null);
+            LynAuth.login(req.user); // this request was signed in as the other user until now
+            return signedInAs(req, cookie);
+        }
         AdminPanel.endSession(req);
         LynResponse out = LynAuth.endSession(LynResponse.json(null), req);
         req.user = null;
@@ -513,50 +540,67 @@ public final class LynStudio {
         if (table == null || !db.tables().contains(table)) return error("Unknown table", 404);
         Map<String, Object> page = db.page(table, number(req.query("page"), 1, 1, Integer.MAX_VALUE), number(req.query("perPage"), 25, 1, 100));
         page.put("columns", db.columnDetails(table));
-        page.put("items", shown(page.get("items")));
+        page.put("items", shown(page.get("items"), false));
         return LynResponse.json(page);
     }
 
     /**
      * Rows as the page can show them: a browser would round a whole number beyond 2^53, so it goes as text, and
-     * binary values (a JDBC driver's byte[]) as SQL writes them.
+     * binary values as a text that says so.
      */
     @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> shown(Object rows) {
+    private static List<Map<String, Object>> shown(Object rows, boolean untyped) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> row : (List<Map<String, Object>>) rows) {
             Map<String, Object> r = new LinkedHashMap<>();
             for (Map.Entry<String, Object> e : row.entrySet()) {
                 Object v = e.getValue();
                 boolean big = v instanceof java.math.BigInteger || v instanceof java.math.BigDecimal
-                    || (v instanceof Long && Math.abs((Long) v) > 9007199254740991L);
-                r.put(e.getKey(), big ? String.valueOf(v) : v instanceof byte[] ? hex((byte[]) v) : v);
+                    || (v instanceof Long && ((Long) v > MAX_SAFE || (Long) v < -MAX_SAFE)); // (Math.abs(Long.MIN_VALUE) is negative)
+                r.put(e.getKey(), big ? String.valueOf(v) : v instanceof byte[] ? binary((byte[]) v) : untyped && v instanceof String ? binaryOrText((String) v) : v);
             }
             out.add(r);
         }
         return out;
     }
 
-    private static String hex(byte[] bytes) {
-        StringBuilder out = new StringBuilder("X'");
-        for (int i = 0; i < bytes.length && i < 64; i++) out.append(String.format("%02X", bytes[i]));
-        return out.append(bytes.length > 64 ? "…' (" + bytes.length + " bytes)" : "'").toString();
+    private static final long MAX_SAFE = 9007199254740991L;
+
+    /** As {@link LynDb.Conn#page} says it for a table's columns. */
+    private static String binary(byte[] bytes) {
+        StringBuilder out = new StringBuilder(String.format(Locale.ROOT, "binary, %,d bytes: 0x", bytes.length));
+        for (int i = 0; i < bytes.length && i < 32; i++) out.append(String.format("%02x", bytes[i]));
+        return out.append(bytes.length > 32 ? "..." : "").toString();
+    }
+
+    /**
+     * The sqlite3 program writes a BLOB as a text of one character a byte. The SQL Runner's columns have no type to ask
+     * for, so a text of such characters with control characters no text has is taken for one.
+     */
+    private static String binaryOrText(String text) {
+        boolean control = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c > 0xff) return text;
+            control |= c < 0x20 ? c != '\t' && c != '\n' && c != '\r' && c != '\f' && c != 0x1b : c >= 0x7f && c < 0xa0;
+        }
+        return control ? binary(text.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)) : text;
     }
 
     private static LynResponse dbQuery(LynRequest req) {
         if (!LynDb.hasConnection()) return error(NOT_CONNECTED, 400);
-        String sql = text(req.jsonMap(), "sql");
+        String sql = text(body(req), "sql");
         if (sql.isEmpty()) return error("SQL query is required", 400);
         LynDb.Conn db = LynDb.connection();
         String problem = SqlGuard.problem(sql, db.dialect());
-        if (problem != null && !flag(req.jsonMap(), "allowWrite")) {
+        if (problem != null && !flag(body(req), "allowWrite")) {
             return error("Not run, because " + problem + ". To run it anyway, enable \"Allow write queries\"", 403);
         }
         long t0 = System.nanoTime();
         Map<String, Object> out = Java8.linkedMap("type", problem == null ? "select" : "statement");
         if (problem == null) {
             out.putAll(SqlGuard.select(db, sql, 200));
-            out.put("rows", shown(out.get("rows")));
+            out.put("rows", shown(out.get("rows"), !db.isJdbc()));
         }
         else out.put("affected", db.statement(sql));
         out.put("durationMs", Profiler.round((System.nanoTime() - t0) / 1e6));
@@ -595,10 +639,10 @@ public final class LynStudio {
 
     private LynResponse queueWork(LynRequest req) {
         LynQueue.Manager q = LynQueue.manager();
-        String queue = text(req.jsonMap(), "queue");
+        String queue = text(body(req), "queue");
         // lyn-java has one queue, "default"
         int processed = queue.isEmpty() || Arrays.asList(queue.split("\\s*,\\s*")).contains("default")
-            ? q.work(number(req.jsonMap().get("maxJobs"), 25, 1, 100)) : 0;
+            ? q.work(wholeNumber(body(req), "maxJobs", 25, 1, 100)) : 0;
         return LynResponse.json(Java8.linkedMap("ok", true, "processed", processed, "stats", q.counts()));
     }
 
@@ -606,8 +650,8 @@ public final class LynStudio {
 
     private static LynResponse queueRetry(LynRequest req) {
         LynQueue.Manager q = LynQueue.manager();
-        if (flag(req.jsonMap(), "all")) return LynResponse.json(Java8.linkedMap("ok", true, "retried", q.retryAll(), "stats", q.counts()));
-        String id = text(req.jsonMap(), "id");
+        if (flag(body(req), "all")) return LynResponse.json(Java8.linkedMap("ok", true, "retried", q.retryAll(), "stats", q.counts()));
+        String id = text(body(req), "id");
         if (id.isEmpty() || id.equals("0")) return error(WHICH_JOB, 400);
         String job = q.retry(id);
         if (job == null) return error("No failed job has the id " + id, 404);
@@ -616,11 +660,11 @@ public final class LynStudio {
 
     private static LynResponse queueForget(LynRequest req) {
         LynQueue.Manager q = LynQueue.manager();
-        if (flag(req.jsonMap(), "all")) return LynResponse.json(Java8.linkedMap("ok", true, "removed", q.flushFailed(), "stats", q.counts()));
-        String id = text(req.jsonMap(), "id");
+        if (flag(body(req), "all")) return LynResponse.json(Java8.linkedMap("ok", true, "removed", q.flushFailed(), "stats", q.counts()));
+        String id = text(body(req), "id");
         if (id.isEmpty() || id.equals("0")) return error(WHICH_JOB, 400);
-        boolean removed = q.forget(id);
-        return LynResponse.json(Java8.linkedMap("ok", removed, "removed", removed ? 1 : 0, "stats", q.counts()));
+        if (!q.forget(id)) return error("No failed job has the id " + id, 404);
+        return LynResponse.json(Java8.linkedMap("ok", true, "removed", 1, "stats", q.counts()));
     }
 
     // Cache
@@ -701,7 +745,7 @@ public final class LynStudio {
     private static LynResponse uiDemo(LynRequest req) {
         String file = req.query("file"), demo = req.query("demo");
         if (file == null || file.trim().isEmpty() || demo == null || demo.trim().isEmpty()) {
-            return LynResponse.text("Both file and demo parameters are required", 400);
+            return demo(LynResponse.text("Both file and demo parameters are required", 400));
         }
         try {
             String repo = repo(req.query("repo"));
@@ -709,12 +753,20 @@ public final class LynStudio {
             // The same commit, also when the branch moves between the two
             RemoteRegistry.Preview shown = RemoteRegistry.preview(demo.trim(), repo, component.commit);
             String title = file.trim().substring(file.trim().lastIndexOf('/') + 1).replaceAll("\\..*", "") + " Demo";
-            return LynResponse.html(RemoteDemo.page(title, component.source, shown.source), 200, Java8.mapOf("Cache-Control", "no-store",
-                "Content-Security-Policy", "sandbox allow-scripts; frame-ancestors 'self'", "X-Frame-Options", "SAMEORIGIN",
-                "X-Content-Type-Options", "nosniff", "Referrer-Policy", "no-referrer"));
+            return demo(LynResponse.html(RemoteDemo.page(title, component.source, shown.source), 200, Collections.<String, String>emptyMap()));
         } catch (RuntimeException e) { // shown in the frame, as text
-            return LynResponse.text(e.getMessage() != null ? e.getMessage() : e.toString(), 502);
+            return demo(LynResponse.text(e.getMessage() != null ? e.getMessage() : e.toString(), 500));
         }
+    }
+
+    /** The headers of whatever the frame shows, an error too (it may repeat the demo's own words): also right when it is opened by itself. */
+    private static LynResponse demo(LynResponse res) {
+        res.headers.put("Cache-Control", "no-store");
+        res.headers.put("Content-Security-Policy", "sandbox allow-scripts; frame-ancestors 'self'; form-action 'none'; base-uri 'none'");
+        res.headers.put("X-Frame-Options", "SAMEORIGIN");
+        res.headers.put("X-Content-Type-Options", "nosniff");
+        res.headers.put("Referrer-Policy", "no-referrer");
+        return res;
     }
 
     /** After a file was written: a mistake in it is Diagnostics' business, not a failed installation. */
@@ -724,25 +776,26 @@ public final class LynStudio {
     }
 
     private LynResponse uiRemoteInstall(LynRequest req) {
-        Map<String, Object> body = req.jsonMap();
+        Map<String, Object> body = body(req);
         String file = text(body, "file");
         if (file.isEmpty()) return error("Component file is required", 400);
         // The commit the developer looked at, not what the branch points to by now
         String commit = text(body, "commit");
+        if (!commit.isEmpty() && !COMMIT.matcher(commit).matches()) return error("\"commit\" must be a full commit id (40 or 64 hex digits)", 422);
         RemoteRegistry.Installed done = RemoteRegistry.installPinned(file, componentsDir(), repo(text(body, "repo")), branch(text(body, "branch")),
-            COMMIT.matcher(commit).matches() ? commit : null, flag(body, "force"));
+            commit.isEmpty() ? null : commit, flag(body, "force"));
         return written(Java8.linkedMap("ok", true, "path", project.displayPath(done.path), "namespace", NAMESPACE, "commit", done.commit, "sha256", done.sha256));
     }
 
     private LynResponse uiAdd(LynRequest req) {
-        String name = text(req.jsonMap(), "name");
+        String name = text(body(req), "name");
         if (name.isEmpty()) return error("Component name is required", 400);
-        Path path = UiKit.add(name, componentsDir(), flag(req.jsonMap(), "force"));
+        Path path = UiKit.add(name, componentsDir(), flag(body(req), "force"));
         return written(Java8.linkedMap("ok", true, "path", project.displayPath(path), "namespace", NAMESPACE));
     }
 
     private LynResponse uiCrud(LynRequest req) {
-        Map<String, Object> body = req.jsonMap();
+        Map<String, Object> body = body(req);
         String model = text(body, "model");
         if (model.isEmpty()) return error("Model or table name is required", 400);
         String fields = text(body, "fields");
@@ -756,7 +809,7 @@ public final class LynStudio {
 
     /** A project file as a bundle. Only the project's own .lynj files: the path comes from the page. */
     private LynResponse uiExport(LynRequest req) {
-        Map<String, Object> body = req.jsonMap();
+        Map<String, Object> body = body(req);
         String wanted = text(body, "file");
         if (wanted.isEmpty() || wanted.contains("..")) return error("Valid project .lynj file is required", 400);
         Path file = null;
@@ -775,9 +828,9 @@ public final class LynStudio {
     }
 
     private LynResponse uiInstall(LynRequest req) {
-        String bundle = text(req.jsonMap(), "bundle");
+        String bundle = text(body(req), "bundle");
         if (bundle.isEmpty()) return error("Paste a .lyn-ui.json bundle to install", 400);
-        Path path = UiKit.installText(bundle, componentsDir(), flag(req.jsonMap(), "force"));
+        Path path = UiKit.installText(bundle, componentsDir(), flag(body(req), "force"));
         return written(Java8.linkedMap("ok", true, "path", project.displayPath(path), "namespace", NAMESPACE));
     }
 
@@ -794,9 +847,9 @@ public final class LynStudio {
     }
 
     private LynResponse liveNotify(LynRequest req) {
-        String channel = text(req.jsonMap(), "channel");
+        String channel = text(body(req), "channel");
         if (channel.isEmpty()) return error("Channel required", 400);
-        LiveHub.Event ev = project.liveHub().notify(channel, req.jsonMap().get("payload"));
+        LiveHub.Event ev = project.liveHub().notify(channel, body(req).get("payload"));
         return LynResponse.json(Java8.linkedMap("ok", true, "event", Java8.linkedMap("id", ev.id(), "channel", ev.channel(), "ts", ev.ts())));
     }
 }

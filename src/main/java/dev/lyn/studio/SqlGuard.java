@@ -100,8 +100,13 @@ public final class SqlGuard {
         return rest.isEmpty() || ofTable ? null : "PRAGMA " + name + " would set a value";
     }
 
-    /** The SQL as words, quoted names, strings and other marks, without comments; {@link Refused} when it can't be told for sure. */
-    private static List<Token> tokens(String sql, LynDb.Dialect dialect) {
+    private static List<Token> tokens(String sql, LynDb.Dialect dialect) { return tokens(sql, dialect, new StringBuilder()); }
+
+    /**
+     * The SQL as words, quoted names, strings and other marks, without comments; {@link Refused} when it can't be told
+     * for sure. {@code plain} gets the same SQL with a space for each comment, line break or other space outside quotes.
+     */
+    private static List<Token> tokens(String sql, LynDb.Dialect dialect, StringBuilder plain) {
         boolean mysql = dialect == LynDb.Dialect.MYSQL, postgres = dialect == LynDb.Dialect.POSTGRES, sqlite = dialect == LynDb.Dialect.SQLITE;
         if (sql.indexOf('\0') >= 0) throw new Refused("it contains a NUL byte");
         List<Token> out = new ArrayList<>();
@@ -110,6 +115,7 @@ public final class SqlGuard {
             char c = sql.charAt(i);
             char next = i + 1 < n ? sql.charAt(i + 1) : 0;
             if (" \t\n\r\f\u000b".indexOf(c) >= 0) {
+                plain.append(' ');
                 i++;
             } else if (c == '-' && next == '-') {
                 if (mysql && i + 2 < n && " \t\r\n".indexOf(sql.charAt(i + 2)) < 0) {
@@ -119,6 +125,7 @@ public final class SqlGuard {
                 String line = sql.substring(i, end < 0 ? n : end);
                 int cr = line.indexOf('\r');
                 if (cr >= 0 && !line.substring(cr).replace("\r", "").isEmpty()) throw new Refused("a comment contains a carriage return");
+                plain.append(' ');
                 i += line.length();
             } else if (c == '/' && next == '*') {
                 int end = sql.indexOf("*/", i + 2);
@@ -126,6 +133,7 @@ public final class SqlGuard {
                 if (end < 0 || comment.contains("/*") || comment.startsWith("!") || comment.startsWith("+") || comment.startsWith("M!")) {
                     throw new Refused("a comment is nested, not closed, or one that the server runs (/*! */)");
                 }
+                plain.append(' ');
                 i = end + 2;
             } else if (c == '#' && mysql) {
                 throw new Refused("it has a # comment; use -- instead");
@@ -144,6 +152,7 @@ public final class SqlGuard {
                 String text = sql.substring(i, end + 1);
                 if (!sqlite && c != '[' && text.indexOf('\\') >= 0) throw new Refused("a backslash inside quotes can be read two ways");
                 out.add(new Token(c == '\'' ? Kind.STRING : Kind.NAME, text));
+                plain.append(text);
                 i = end + 1;
             } else {
                 Matcher m = WORD.matcher(sql).region(i, n);
@@ -152,9 +161,11 @@ public final class SqlGuard {
                     if (ODD_SPACE.matcher(word).find()) throw new Refused("it has a space outside quotes that is not an ordinary one");
                     if (postgres && Character.isDigit(word.charAt(0)) && word.indexOf('$') >= 0) throw new Refused("it has a dollar-quoted string");
                     out.add(new Token(Kind.WORD, word));
+                    plain.append(word);
                     i += word.length();
                 } else {
                     out.add(new Token(Kind.MARK, String.valueOf(c)));
+                    plain.append(c);
                     i++;
                 }
             }
@@ -164,8 +175,16 @@ public final class SqlGuard {
 
     /** {@code db/query}'s answer for SQL {@link #problem} accepted: the first {@code keep} rows and the count of all. */
     public static Map<String, Object> select(LynDb.Conn db, String sql, int keep) {
-        // The sqlite3 program would read the text after the last semicolon as another statement of its own
-        String one = sql.trim();
+        String one = sql;
+        if (!db.isJdbc()) {
+            // The sqlite3 program reads lines: one with only "/" or "go" ends a statement as a semicolon does, so what
+            // was checked as one statement could run as several. On a line of its own there is nothing left to end it.
+            StringBuilder plain = new StringBuilder();
+            tokens(sql, db.dialect(), plain);
+            one = plain.toString();
+        }
+        // The text after the last semicolon would be another statement of its own
+        one = one.trim();
         while (one.endsWith(";")) one = one.substring(0, one.length() - 1).trim();
         return db.readOnlySelect(one, keep);
     }

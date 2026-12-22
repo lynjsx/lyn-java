@@ -159,7 +159,7 @@ public final class LocalVisitorTest {
         String cookie = quick(app, HERE[0]).headers.get("Set-Cookie").split(";")[0];
         eq(200, send(app, "/_lyn/admin/api/schema", null, "127.0.0.1", HERE[1], "Cookie", cookie).status, "at this computer");
         for (String[] headers : TUNNELS) ok(send(app, "/_lyn/admin/api/schema", null, "127.0.0.1", headers, "Cookie", cookie).status >= 401, "its cookie used elsewhere: " + Arrays.toString(headers));
-        eq(401, send(app, "/_lyn/admin/api/schema", null, "192.168.1.20", HERE[0], "Cookie", cookie).status, "from the network");
+        eq(403, send(app, "/_lyn/admin/api/schema", null, "192.168.1.20", HERE[0], "Cookie", cookie).status, "from the network");
         LynEnv.set("LYN_ADMIN_PASSWORD", "supersecret");
         eq(401, send(app, "/_lyn/admin/api/schema", null, "127.0.0.1", HERE[0], "Cookie", cookie).status, "a password was set since");
         LynEnv.unset("LYN_ADMIN_PASSWORD");

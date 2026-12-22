@@ -324,6 +324,11 @@ public final class AdminPanel {
         if (hostErr != null) {
             return withSecurityHeaders(hostErr);
         }
+        // While nothing says who may come in, a dev server's console is this computer's: its sign-in page and the
+        // passwords of the users table too
+        if (allowLoopbackDev && !hasExplicitAuth() && !LynApp.isLoopback(req.remoteAddr)) {
+            return withSecurityHeaders(onlyLocal(req));
+        }
 
         String sub = req.path.length() > prefix.length() ? req.path.substring(prefix.length()) : "/";
         if (sub.isEmpty()) sub = "/";
@@ -348,13 +353,13 @@ public final class AdminPanel {
             if (!builtInLogin) {
                 return withSecurityHeaders(LynResponse.json(Java8.linkedMap("ok", false, "error", "Built-in login is disabled"), 404));
             }
-            return withSecurityHeaders(apiLogin(req));
+            return withSecurityHeaders(answer(() -> apiLogin(req)));
         }
 
         if ("/api/dev-login".equals(sub)) {
             LynResponse callErr = requireAdminCall(req);
             if (callErr != null) return withSecurityHeaders(callErr);
-            return withSecurityHeaders(apiDevLogin(req));
+            return withSecurityHeaders(answer(() -> apiDevLogin(req)));
         }
 
         if ("/api/logout".equals(sub)) {
@@ -389,7 +394,7 @@ public final class AdminPanel {
 
         if (isApi) {
             String action = sub.substring(5);
-            return withSecurityHeaders(handleApi(action, req, activeUser, rawUser));
+            return withSecurityHeaders(answer(() -> handleApi(action, req, activeUser, rawUser)));
         }
 
         return withSecurityHeaders(LynResponse.text("Not Found", 404));
@@ -507,6 +512,18 @@ public final class AdminPanel {
             if (c != 0) return c;
             return strVal(a.get("name")).toLowerCase(Locale.ROOT).compareTo(strVal(b.get("name")).toLowerCase(Locale.ROOT));
         });
+
+        // The slug is the group's address on the page. Two names ("R&D" and "R D", or two without a Latin letter) can
+        // come to the same one, or to one of the console's own tabs
+        Set<String> taken = new HashSet<>(Arrays.asList("overview", "rbac", "docs"));
+        for (Map<String, Object> group : groups) {
+            String base = strVal(group.get("slug")), slug = base;
+            for (int n = 2; !taken.add(slug); n++) slug = base + "-" + n;
+            group.put("slug", slug);
+        }
+        for (Map<String, Object> item : items) {
+            item.put("groupSlug", groupMap.get(strVal(item.get("group")).toLowerCase(Locale.ROOT)).get("slug"));
+        }
 
         return new DiscoveryResult(groups, items, handlers);
     }
@@ -662,7 +679,7 @@ public final class AdminPanel {
         item.put("id", id);
         item.put("kind", kind);
         item.put("group", admin.group);
-        item.put("groupSlug", slugify(admin.group));
+        item.put("groupSlug", null); // set with the groups
         item.put("groupOrder", admin.groupOrder);
         item.put("type", admin.type);
         item.put("title", itemTitle);
@@ -709,7 +726,7 @@ public final class AdminPanel {
         item.put("id", "registered:" + reg.id());
         item.put("kind", "admin_rpc"); // called like one; "discovery" says that it was registered
         item.put("group", admin.group);
-        item.put("groupSlug", slugify(admin.group));
+        item.put("groupSlug", null); // set with the groups
         item.put("groupOrder", admin.groupOrder);
         item.put("type", admin.type);
         item.put("title", itemTitle);
@@ -919,22 +936,27 @@ public final class AdminPanel {
     // Admin JSON API
 
     private LynResponse handleApi(String action, LynRequest req, Map<String, Object> activeUser, Object rawUser) {
-        try {
-            if ("schema".equals(action)) return apiSchema(req, activeUser, rawUser);
-            if ("invoke".equals(action)) return apiInvoke(req, rawUser);
-            if ("docs".equals(action)) return apiDocs(req);
-            if (action.equals("rbac") || action.startsWith("rbac/")) {
-                // Opening the console is one thing, deciding who may do what another
-                if (!isFullAdmin(rawUser) && !LynAuth.can(RBAC_PERMISSION, rawUser)) {
-                    return rbacForbidden("Access Control needs an administrator or the '" + RBAC_PERMISSION + "' permission.");
-                }
-                if ("rbac".equals(action)) return apiRbacState(req);
-                if ("rbac/permissions".equals(action)) return apiRbacPermissions(req, rawUser);
-                if ("rbac/roles".equals(action)) return apiRbacRoles(req, rawUser);
-                if ("rbac/groups".equals(action)) return apiRbacGroups(req, rawUser);
-                if ("rbac/inspect".equals(action)) return apiRbacInspect(req);
+        if ("schema".equals(action)) return apiSchema(req, activeUser, rawUser);
+        if ("invoke".equals(action)) return apiInvoke(req, rawUser);
+        if ("docs".equals(action)) return apiDocs(req);
+        if (action.equals("rbac") || action.startsWith("rbac/")) {
+            // Opening the console is one thing, deciding who may do what another
+            if (!isFullAdmin(rawUser) && !LynAuth.can(RBAC_PERMISSION, rawUser)) {
+                return rbacForbidden("Access Control needs an administrator or the '" + RBAC_PERMISSION + "' permission.");
             }
-            return LynResponse.json(Java8.linkedMap("ok", false, "error", "Unknown admin API endpoint"), 404);
+            if ("rbac".equals(action)) return apiRbacState(req);
+            if ("rbac/permissions".equals(action)) return apiRbacPermissions(req, rawUser);
+            if ("rbac/roles".equals(action)) return apiRbacRoles(req, rawUser);
+            if ("rbac/groups".equals(action)) return apiRbacGroups(req, rawUser);
+            if ("rbac/inspect".equals(action)) return apiRbacInspect(req);
+        }
+        return LynResponse.json(Java8.linkedMap("ok", false, "error", "Unknown admin API endpoint"), 404);
+    }
+
+    /** What an API call answers, its errors too: they get the console's headers like every other answer. */
+    private LynResponse answer(Supplier<LynResponse> call) {
+        try {
+            return call.get();
         } catch (HttpError e) { // a body that isn't a JSON object: 400
             return LynResponse.json(Java8.linkedMap("ok", false, "error", e.getMessage()), e.status);
         } catch (IllegalArgumentException e) {
@@ -1074,6 +1096,9 @@ public final class AdminPanel {
         String id = payload.get("id") instanceof String ? ((String) payload.get("id")).trim() : "";
         if (id.isEmpty()) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Specify an admin item id"), 400);
+        }
+        if (payload.get("args") != null && !(payload.get("args") instanceof Map<?, ?>)) {
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", "\"args\" must be an object: {\"name\": value}"), 422);
         }
         Map<String, Object> args = payload.get("args") instanceof Map<?, ?>
             ? (Map<String, Object>) payload.get("args") : Collections.<String, Object>emptyMap();
@@ -1293,7 +1318,7 @@ public final class AdminPanel {
             }
             int id = rowId(body.get("id"), "id");
             String name = textOf(body, "name");
-            String slug = body.get("slug") instanceof String ? (String) body.get("slug") : null;
+            String slug = body.get("slug") == null ? null : textOf(body, "slug");
             String desc = textOf(body, "description");
             List<String> perms = toStringList(listOf(body, "permissions"));
             LynResponse no = beyondReach(rawUser, perms, id > 0 ? Collections.singletonList(id) : Collections.<Integer>emptyList(),
@@ -1326,7 +1351,7 @@ public final class AdminPanel {
             }
             int id = rowId(body.get("id"), "id");
             String name = textOf(body, "name");
-            String slug = body.get("slug") instanceof String ? (String) body.get("slug") : null;
+            String slug = body.get("slug") == null ? null : textOf(body, "slug");
             String desc = textOf(body, "description");
             List<Integer> roleIds = rowIds(listOf(body, "roleIds"), "roleIds");
             List<String> memberIds = toStringList(listOf(body, "memberIds"));
@@ -1476,13 +1501,17 @@ public final class AdminPanel {
 
         if (allowLoopbackDev) {
             if (LynApp.isLoopback(req.remoteAddr) && !LynApp.isProxied(req)) return null;
-            return LynResponse.json(Java8.linkedMap(
-                "ok", false,
-                "error", "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" + LynApp.whyRemote(req)
-            ), 403);
+            return onlyLocal(req);
         }
 
         return LynResponse.json(Java8.linkedMap("ok", false, "error", "Forbidden"), 403);
+    }
+
+    private static LynResponse onlyLocal(LynRequest req) {
+        return LynResponse.json(Java8.linkedMap(
+            "ok", false,
+            "error", "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" + LynApp.whyRemote(req)
+        ), 403);
     }
 
     private static final String NOT_AN_ADMIN =
@@ -1550,9 +1579,9 @@ public final class AdminPanel {
         }
 
         Map<String, Object> payload = req.jsonMap();
-        String identity = strVal(payload.get("email")).trim();
-        if (identity.isEmpty()) identity = strVal(payload.get("username")).trim();
-        String password = strVal(payload.get("password"));
+        String identity = textOf(payload, "email").trim();
+        if (identity.isEmpty()) identity = textOf(payload, "username").trim();
+        String password = textOf(payload, "password");
         if (identity.isEmpty() || password.isEmpty()) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Email/username and password are required."), 422);
         }
@@ -1685,7 +1714,7 @@ public final class AdminPanel {
             ), 403);
         }
         Map<String, Object> payload = req.jsonMap();
-        String targetId = payload.containsKey("id") && payload.get("id") != null ? String.valueOf(payload.get("id")).trim() : "";
+        String targetId = textOf(payload, "id").trim();
         if (targetId.isEmpty()) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Specify an admin account id"), 422);
         }
@@ -1748,7 +1777,7 @@ public final class AdminPanel {
      * come in (an admin password, a guard, an ability, an authenticator).
      */
     private boolean isLocalDevQuickLoginAllowed(LynRequest req) {
-        if (!allowLoopbackDev || LynConfig.isProductionEnv() || hasExplicitAuth()) return false;
+        if (!allowLoopbackDev || !project.config().dev || LynConfig.isProductionEnv() || hasExplicitAuth()) return false;
         // A tunnel or proxy on this machine makes every visitor's socket local, and DNS rebinding makes another site's
         // page talk to 127.0.0.1 under its own name. A name in LYN_ADMIN_HOSTS doesn't count: a tunnel's name is one
         String host = req.header("host");

@@ -93,7 +93,7 @@ public final class JdbcTest {
 
         List<Object> rows = (List<Object>) t.get("/_lyn/studio/api/db/rows?table=order_items").assertOk().jsonMap().get("items");
         Map<String, Object> one = (Map<String, Object>) rows.get(0), two = (Map<String, Object>) rows.get(1);
-        eq("X'616263'", one.get("photo_bin"), product + ": bytes are shown as hex");
+        eq("binary, 3 bytes: 0x616263", one.get("photo_bin"), product + ": bytes are shown as such");
         eq("12.50", one.get("price_dec"), product + ": an exact decimal keeps its digits");
         eq("9007199254740993", one.get("big"), product + ": past 2^53 as text, which JavaScript doesn't round");
         eq(5L, ((Number) two.get("big")).longValue(), product + ": a small one stays a number");
@@ -124,6 +124,12 @@ public final class JdbcTest {
         eq(sqlite ? Java8.listOf("query_only=true", "query_only=false") : Java8.listOf("readOnly=true", "autoCommit=false", "rollback", "autoCommit=true", "readOnly=false"),
             fake.log, product + ": read-only while it reads, as it was afterwards");
         ok(fake.writable(), product + ": writable again");
+        if (sqlite) {
+            db.execute("PRAGMA query_only = ON");
+            db.readOnlySelect("SELECT id FROM order_items", 1);
+            ok(!fake.writable(), product + ": an app that only reads stays that way");
+            db.execute("PRAGMA query_only = OFF");
+        }
 
         for (String failing : new String[] { "SELECT nope FROM order_items", "DELETE FROM order_items" }) {
             try {

@@ -31,7 +31,8 @@ public final class EdgeCasesTest {
         for (Case c : new Case[] { EdgeCasesTest::studioBodies, EdgeCasesTest::adminBodies, EdgeCasesTest::nothingThere, EdgeCasesTest::tables, EdgeCasesTest::oddNames,
             EdgeCasesTest::twiceAtOnce, EdgeCasesTest::paths, EdgeCasesTest::readOnlyFolder, EdgeCasesTest::production, EdgeCasesTest::signInAs, EdgeCasesTest::adminSessions,
             EdgeCasesTest::invalidText, EdgeCasesTest::jobs, EdgeCasesTest::jobsOfAnotherProcess, EdgeCasesTest::cacheFolder, EdgeCasesTest::profiledSecrets, EdgeCasesTest::guardsBeforeMiddleware,
-            EdgeCasesTest::tooMuchSql, EdgeCasesTest::generatedPages }) {
+            EdgeCasesTest::tooMuchSql, EdgeCasesTest::generatedPages, EdgeCasesTest::sqlOnSeveralLines, EdgeCasesTest::typedFields, EdgeCasesTest::groupsWithOneName,
+            EdgeCasesTest::repeatedSecrets, EdgeCasesTest::whoAnAppSignsIn }) {
             reset();
             try {
                 c.run();
@@ -288,7 +289,9 @@ public final class EdgeCasesTest {
         eq("9007199254740993", first.get("c"), "past 2^53 as text");
         eq("-9007199254740993", second.get("c"), "below -2^53 too");
         eq(9007199254740991L, ((Number) third.get("c")).longValue(), "the largest exact number as a number");
-        ok(first.containsKey("b") && first.get("b") != null && third.get("b") == null, "a binary value has something to show, NULL doesn't: " + odd);
+        eq("binary, 3 bytes: 0x00ff10", first.get("b"), "a binary value says so");
+        eq("binary, 0 bytes: 0x", second.get("b"), "an empty one too");
+        ok(third.containsKey("b") && third.get("b") == null, "and NULL is NULL: " + odd);
         List<Object> keys = (List<Object>) json(studio(app, "db/rows?table=text_key", null), 200, "text keys").get("items");
         eq(new HashSet<>(Arrays.asList("a</script>", "007", "🙂")), new HashSet<Object>(Arrays.asList(((Map<?, ?>) keys.get(0)).get("code"), ((Map<?, ?>) keys.get(1)).get("code"), ((Map<?, ?>) keys.get(2)).get("code"))), "ids that are text stay text");
 
@@ -298,6 +301,12 @@ public final class EdgeCasesTest {
         Map<String, Object> read = json(studio(app, "db/query", Java8.linkedMap("sql", "SELECT id, NULL AS none_here, 9007199254740993 AS big FROM many")), 200, "a long result");
         ok(((List<Object>) read.get("rows")).size() == 200 && ((Number) read.get("count")).intValue() == 450, "the first 200 rows, and how many there are");
         eq("9007199254740993", ((Map<String, Object>) ((List<Object>) read.get("rows")).get(0)).get("big"), "big numbers in a result");
+        read = json(studio(app, "db/query", Java8.linkedMap("sql", "SELECT -9223372036854775808 AS least, x'0001ff' AS b, zeroblob(2000) AS long_one, 'é\u00ff' AS t, 'a' || char(9, 27) || '[1m' AS log")), 200, "odd values");
+        eq(Java8.linkedMap("least", "-9223372036854775808", "b", "binary, 3 bytes: 0x0001ff", "long_one", "binary, 2,000 bytes: 0x" + String.join("", Collections.nCopies(32, "00")) + "...",
+            "t", "é\u00ff", "log", "a\t\u001b[1m"), ((List<Object>) read.get("rows")).get(0), "the smallest number as text, binary values as such, text as it is");
+        db.statement("CREATE TABLE \"or'd\" (\"a \"\"b\"\"\" TEXT, n INTEGER, twice INTEGER GENERATED ALWAYS AS (n * 2))");
+        db.statement("INSERT INTO \"or'd\" (n) VALUES (2)");
+        eq(Java8.linkedMap("a \"b\"", null, "n", 2L, "twice", 4L), ((List<Object>) json(studio(app, "db/rows?table=or%27d", null), 200, "quotes in names").get("items")).get(0), "every column, a computed one too");
         eq(0, ((Number) json(studio(app, "db/query", Java8.linkedMap("sql", "SELECT * FROM empty_one")), 200, "no rows").get("count")).intValue(), "an empty result");
         app.project().close();
     }
@@ -383,7 +392,7 @@ public final class EdgeCasesTest {
         eq(1, ((List<Object>) json(studio(app, "queue", null), 200, "queue").get("jobs")).size(), "one job waits");
         LynQueue.manager().work(5);
         r = twice(app, "queue/forget", Java8.linkedMap("id", number));
-        eq(1, ((Number) json(r.get(0), 200, "forget").get("removed")).intValue() + ((Number) json(r.get(1), 200, "forget").get("removed")).intValue(), "forgotten once");
+        ok(r.get(0).status == 200 && r.get(1).status == 404, "queue/forget twice at once: forgotten once: " + r.get(0).body() + r.get(1).body());
         app.project().close();
     }
 
@@ -671,6 +680,130 @@ public final class EdgeCasesTest {
         ok(!all.contains("tok-9f3a7c21"), "nor in an answer that is no JSON");
         ok(all.contains("ada@example.com") && all.contains("(30 more)") && all.contains("name=Ada"), "the rest is there, long lists cut short");
         ok(((List<Object>) LynJson.parseObject(all).get("entries")).size() == 10, "each request");
+        app.project().close();
+    }
+
+    /** The sqlite3 program ends a statement at a line with only "/" or "go", as at a semicolon. */
+    private static void sqlOnSeveralLines() throws Exception {
+        LynApp app = LynApp.fromDir(project("lyn.json", LYN_JSON, "ui/pages/index.lynj", HOME));
+        LynDb.Conn db = LynDb.connection();
+        db.statement("CREATE TABLE t (id INTEGER)");
+        for (String end : new String[] { "/", "go", "GO", " / ", "\tgo", "/ -- done", "go /* done */", "/\r" }) {
+            String sql = "SELECT 1\n" + end + "\nPRAGMA query_only = OFF\n" + end + "\nPRAGMA user_version = 7";
+            LynResponse res = studio(app, "db/query", Java8.linkedMap("sql", sql));
+            ok(res.status >= 400, "one statement, whatever is on its lines: " + LynJson.stringify(sql) + " " + res.body());
+            eq(0L, ((Number) db.queryOne("PRAGMA user_version", Collections.emptyList()).get("user_version")).longValue(), "nothing was written by " + LynJson.stringify(sql));
+        }
+        for (Object[] fine : new Object[][] { { "SELECT 6\n/\n2 AS n", 3L }, { "SELECT 'a\n/\ngo\n' AS n", "a\n/\ngo\n" }, { "-- first\nSELECT /* a\n/\n */ 5 -- it's five\n AS n -- end\n;\n;", 5L },
+            { "SELECT \"n\" FROM (SELECT 'x -- y /* z */' AS n)", "x -- y /* z */" } }) {
+            Map<String, Object> read = json(studio(app, "db/query", Java8.linkedMap("sql", fine[0])), 200, String.valueOf(fine[0]));
+            eq(Collections.singletonList(Java8.linkedMap("n", fine[1])), read.get("rows"), "read as it is written: " + fine[0]);
+        }
+        app.project().close();
+    }
+
+    /** A field of another type is refused by name: converted, "false" would allow writes and ["a"] name a file. */
+    private static void typedFields() throws Exception {
+        LynApp app = LynApp.fromDir(project("lyn.json", LYN_JSON, "ui/pages/index.lynj", HOME));
+        LynDb.connection().statement("CREATE TABLE t (id INTEGER)");
+        Object list = Collections.singletonList("a"), object = Collections.singletonMap("a", 1);
+        for (Object[] f : new Object[][] { { "impersonation/start", "id" }, { "impersonation/start", "email" }, { "env/reveal", "key" }, { "db/query", "sql" }, { "queue/work", "queue" },
+            { "queue/retry", "id" }, { "queue/forget", "id" }, { "cache/forget", "key" }, { "ui/remote/install", "file" }, { "ui/add", "name" }, { "ui/crud", "model" }, { "ui/export", "file" }, { "ui/install", "bundle" } }) {
+            for (Object wrong : new Object[] { list, object, true }) {
+                eq("\"" + f[1] + "\" must be text", json(studio(app, (String) f[0], Java8.linkedMap(f[1], wrong)), 422, f[0] + " " + f[1]).get("error"), "says which");
+            }
+        }
+        for (Object wrong : new Object[] { "true", "yes", "false", 2, list, object }) {
+            json(studio(app, "db/query", Java8.linkedMap("sql", "INSERT INTO t VALUES (1)", "allowWrite", wrong)), 422, "allowWrite: " + wrong);
+            json(studio(app, "queue/forget", Java8.linkedMap("all", wrong)), 422, "all: " + wrong);
+            json(studio(app, "ui/add", Java8.linkedMap("name", "DataTable", "force", wrong)), 422, "force: " + wrong);
+        }
+        for (Object off : new Object[] { false, 0, "0", "", null }) json(studio(app, "db/query", Java8.linkedMap("sql", "INSERT INTO t VALUES (1)", "allowWrite", off)), 403, "allowWrite: " + off);
+        eq(0L, LynDb.connection().rowCount("t"), "nothing was written");
+        json(studio(app, "db/query", Java8.linkedMap("sql", "INSERT INTO t VALUES (1)", "allowWrite", 1)), 200, "allowWrite: 1");
+        for (Object wrong : new Object[] { "many", 1.5, true, list }) json(studio(app, "queue/work", Java8.linkedMap("maxJobs", wrong)), 422, "maxJobs: " + wrong);
+        json(studio(app, "queue/work", Java8.linkedMap("maxJobs", "3")), 200, "maxJobs as text");
+        // A commit that isn't one must not mean "whatever the branch has by now"
+        for (String wrong : new String[] { "abc", "main", String.join("", Collections.nCopies(41, "a")) }) {
+            json(studio(app, "ui/remote/install", Java8.linkedMap("file", "a/B.lynj", "commit", wrong)), 422, "commit: " + wrong);
+        }
+
+        LynAuth.registerUsers(Java8.listOf(Java8.<String, Object>linkedMap("id", 1, "name", "Ada", "email", "ada@example.com", "role", "admin", "password", LynAuth.hashPassword("right", 1000))));
+        for (Object[] f : new Object[][] { { "login", Java8.linkedMap("email", list, "password", "right") }, { "login", Java8.linkedMap("email", "ada@example.com", "password", true) }, { "dev-login", Java8.linkedMap("id", list) },
+            { "login", list }, { "dev-login", list } }) {
+            LynResponse res = admin(app, "POST", (String) f[0], f[1]);
+            eq(false, json(res, f[1] instanceof List ? 400 : 422, f[0] + " " + f[1]).get("ok"), "an answer like the others");
+            ok("no-store".equals(res.header("Cache-Control")) && "frame-ancestors 'none'".equals(res.header("Content-Security-Policy")), "with the console's headers: " + res.headers);
+        }
+        app.admin(AdminPanel.config().guard(r -> true));
+        for (Object[] f : new Object[][] { { "rbac/roles", Java8.linkedMap("name", "A", "slug", list) }, { "rbac/groups", Java8.linkedMap("name", "A", "slug", list) }, { "invoke", Java8.linkedMap("id", "x", "args", list) } }) {
+            json(admin(app, "POST", (String) f[0], f[1]), 422, f[0] + " " + f[1]);
+        }
+        app.project().close();
+    }
+
+    /** Two groups never share a tab, and none takes the place of the console's own. */
+    private static void groupsWithOneName() throws Exception {
+        StringBuilder api = new StringBuilder();
+        String[] names = { "R&D", "R D", "Docs", "Overview", "RBAC", "日本", "中国", "r&d" };
+        for (int i = 0; i < names.length; i++) api.append("@Admin(group = \"").append(names[i]).append("\", type = Admin.STATS, order = ").append(i).append(")\nprivate Map<String, Object> stats").append(i).append("() { return mapOf(\"n\", ").append(i).append("); }\n");
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", HOME, "ui/api/stats.lynj", api.toString()));
+        app.admin(AdminPanel.config().guard(r -> true));
+        Map<String, Object> schema = json(admin(app, "GET", "schema", null), 200, "schema");
+        Map<Object, Object> slugs = new LinkedHashMap<>(), of = new LinkedHashMap<>();
+        for (Object g : (List<Object>) schema.get("groups")) slugs.put(((Map<?, ?>) g).get("name"), ((Map<?, ?>) g).get("slug"));
+        eq(Java8.linkedMap("R&D", "r-d", "R D", "r-d-2", "Docs", "docs-2", "Overview", "overview-2", "RBAC", "rbac-2", "日本", "general", "中国", "general-2"), slugs, "each its own address");
+        for (Object i : (List<Object>) schema.get("items")) of.put(((Map<?, ?>) i).get("fn"), ((Map<?, ?>) i).get("groupSlug"));
+        eq(Arrays.asList("r-d", "r-d-2", "docs-2", "overview-2", "rbac-2", "general", "general-2", "r-d"), new ArrayList<>(new TreeMap<Object, Object>(of).values()), "and its items are on that tab");
+        app.project().close();
+    }
+
+    /** What is hidden in one place of a request must not be readable in another: the URL, a header, the error, SQL. */
+    private static void repeatedSecrets() throws Exception {
+        LynApp app = LynApp.fromDir(project("lyn.json", LYN_JSON, "ui/pages/index.lynj", HOME, "ui/pages/reset/[token].lynj", "public LynNode Reset(String token) { return (<p>ok</p>); }", "ui/api/x.lynj", String.join("\n",
+            "public Map<String, Object> login(String email, String password, int cvvCode) { LynDb.connection().query(\"SELECT '\" + password + \"' AS a, ? AS b, ? AS c\", listOf(password, cvvCode)); throw new IllegalStateException(\"no account with \" + password + \" and \" + cvvCode); }",
+            "@Route(value = \"/api/echo\", methods = {\"POST\"})", "public LynResponse echo(LynRequest req) { LynResponse r = LynResponse.json(mapOf(\"said\", req.param(\"password\"), \"className\", \"card\"), 200); r.headers.put(\"Location\", \"/next?access_token=\" + str(req.param(\"password\"))); return r; }",
+            "@Route(\"/api/page\")", "public LynResponse page() { return LynResponse.html(\"<input type=\\\"hidden\\\" name=\\\"csrf_token\\\" value=\\\"form-tok-1\\\"><p>eyJhbGciOi.eyJzdWIiOi.c2lnbmF0 $2y$10$abcdefghijkl</p>\"); }",
+            "public LynNode Hidden() { return (<button onClick={() -> { login(\"a\", \"b\", 1); }}>x</button>); }")));
+        String secret = "p&ss \"w<rd'é";
+        send(app, "POST", "/_lyn/rpc", bytes(LynJson.stringify(Java8.linkedMap("fn", "login", "args", Arrays.asList("ada@example.com", "tr0ub4dor", 48151623)))), "X-Lyn-RPC", "1", "Referer", "http://localhost/in?api-key=key-0815&next=tr0ub4dor");
+        send(app, "POST", "/api/echo?api%5Fkey=key-0815&again=key-0815", bytes(LynJson.stringify(Java8.linkedMap("password", secret, "credentials", "cred-0815", "card_number", 4111111111111111L, "note", "it is " + secret))));
+        send(app, "GET", "/reset/link-0815?from=link-0815", null, "X-Note", "link-0815");
+        send(app, "GET", "/api/page", null);
+        StringBuilder longText = new StringBuilder();
+        for (int i = 0; i < 20_000; i++) longText.append("it''s ");
+        LynApp big = LynApp.fromDir(project("lyn.json", LYN_JSON, "ui/pages/index.lynj", HOME));
+        big.use((req, next) -> { LynDb.connection().query("SELECT '" + longText + "' AS a, ? AS b", Collections.<Object>singletonList(1)); return next.apply(req); });
+        eq(200, send(big, "GET", "/", null).status, "a statement with a very long text in it");
+        big.project().close();
+
+        String all = send(app, "GET", "/_lyn/studio/api/profiler", null).body();
+        for (String no : new String[] { "tr0ub4dor", "48151623", "key-0815", "cred-0815", "4111111111111111", "link-0815", "form-tok-1", "c2lnbmF0", "abcdefghijkl", LynJson.stringify(secret).substring(1, 12), "p%26ss" }) {
+            int at = all.indexOf(no);
+            ok(at < 0, no + " is hidden: " + (at < 0 ? "" : all.substring(Math.max(0, at - 200), at + 40)));
+        }
+        List<Object> entries = (List<Object>) LynJson.parseObject(all).get("entries");
+        Map<String, Object> login = (Map<String, Object>) entries.get(3), echo = (Map<String, Object>) entries.get(2);
+        eq("no account with •••••••• and ••••••••", login.get("error"), "the error, without them");
+        Map<String, Object> query = (Map<String, Object>) ((List<Object>) login.get("queries")).get(0);
+        eq(Java8.linkedMap("connection", "default", "sql", "SELECT '••••••••' AS a, ? AS b, ? AS c", "bindings", Arrays.asList("••••••••", "••••••••")), Java8.linkedMap("connection", query.get("connection"), "sql", query.get("sql"), "bindings", query.get("bindings")), "SQL that has it in its text");
+        ok(query.get("time") instanceof Number && ((Number) query.get("time")).doubleValue() > 1.7e9, "when it ran: " + query.get("time"));
+        eq("card", ((Map<String, Object>) ((Map<String, Object>) echo.get("response")).get("preview")).get("className"), "className is no social security number");
+        ok(all.contains("ada@example.com") && all.contains("it is ••••••••"), "what is no secret stays");
+        app.project().close();
+    }
+
+    /** An app that signs its user in with LynAuth.login() instead of a session: Studio still knows whose place it took. */
+    private static void whoAnAppSignsIn() throws Exception {
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", HOME));
+        LynAuth.registerUsers(Java8.listOf(Java8.<String, Object>linkedMap("id", 1, "name", "Ada", "role", "admin"), Java8.<String, Object>linkedMap("id", 2, "name", "Bob", "role", "member")));
+        app.use((req, next) -> { LynAuth.login(Java8.linkedMap("id", 1, "name", "Ada")); return next.apply(req); });
+        LynResponse start = studio(app, "impersonation/start", Java8.linkedMap("id", 2));
+        String cookie = start.header("Set-Cookie").split(";")[0];
+        Map<String, Object> now = json(send(app, "GET", "/_lyn/studio/api/impersonation", null, "Cookie", cookie), 200, "as Bob");
+        eq("Bob 1", ((Map<String, Object>) now.get("currentUser")).get("name") + " " + now.get("impersonatorId"), "Ada is behind it");
+        Map<String, Object> after = json(send(app, "POST", "/_lyn/studio/api/impersonation/stop", bytes("{}"), "Cookie", cookie, "X-Lyn-Studio", "1"), 200, "stop");
+        eq("Ada", ((Map<String, Object>) after.get("currentUser")).get("name"), "Ada again");
         app.project().close();
     }
 

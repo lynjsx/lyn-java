@@ -81,8 +81,12 @@ public final class LynDb {
         /** Rows read (0 for a write). */
         public final int rows;
         public final double durationMs;
-        QueryRecord(String sql, List<Object> bindings, int rows, double durationMs) {
-            this.sql = sql; this.bindings = bindings; this.rows = rows; this.durationMs = durationMs;
+        /** The connection's name. */
+        public final String connection;
+        /** When it ran: Unix seconds. */
+        public final double time;
+        QueryRecord(String connection, String sql, List<Object> bindings, int rows, double durationMs, double time) {
+            this.connection = connection; this.sql = sql; this.bindings = bindings; this.rows = rows; this.durationMs = durationMs; this.time = time;
         }
     }
 
@@ -96,10 +100,11 @@ public final class LynDb {
         return () -> { if (before == null) RECORDING.remove(); else RECORDING.set(before); };
     }
 
-    private static <T> T recorded(String sql, List<Object> params, Supplier<T> run) {
+    private static <T> T recorded(Conn on, String sql, List<Object> params, Supplier<T> run) {
         List<QueryRecord> log = RECORDING.get();
         if (log == null) return run.get();
         long t0 = System.nanoTime();
+        double at = System.currentTimeMillis() / 1000.0;
         int rows = 0;
         try {
             T result = run.get();
@@ -108,9 +113,14 @@ public final class LynDb {
         } finally {
             if (log.size() < MAX_RECORDED) {
                 List<Object> values = params == null ? new ArrayList<>() : new ArrayList<>(params);
-                log.add(new QueryRecord(sql, values, rows, (System.nanoTime() - t0) / 1_000_000.0));
+                log.add(new QueryRecord(nameOf(on), sql, values, rows, (System.nanoTime() - t0) / 1_000_000.0, at));
             }
         }
+    }
+
+    private static String nameOf(Conn conn) {
+        for (Map.Entry<String, Conn> e : CONNECTIONS.entrySet()) if (e.getValue() == conn) return e.getKey();
+        return "default"; // made with new Conn(), or replaced since
     }
 
     public static Conn connectJdbc(java.sql.Connection jdbcConn, String name) {
@@ -245,7 +255,7 @@ public final class LynDb {
         /** sqlite3 echoes the failing input on later lines; keep the first line only, with quoted literals masked. */
         static String redactStderr(String stderr) {
             String first = stderr.split("\\r?\\n", 2)[0].trim();
-            first = first.replaceAll("'(?:[^']|'')*'", "'…'");
+            first = first.replaceAll("'[^']*+(?:''[^']*+)*+'", "'…'");
             return first.length() > 300 ? first.substring(0, 300) + "…" : first;
         }
 
@@ -390,7 +400,7 @@ public final class LynDb {
             }
         }
 
-        public boolean execute(String sql, List<Object> params) { return recorded(sql, params, () -> run(sql, params)); }
+        public boolean execute(String sql, List<Object> params) { return recorded(this, sql, params, () -> run(sql, params)); }
 
         private boolean run(String sql, List<Object> params) {
             if (jdbc != null) {
@@ -417,7 +427,7 @@ public final class LynDb {
 
         public boolean execute(String sql) { return execute(sql, Collections.<Object>emptyList()); }
 
-        public List<Map<String, Object>> query(String sql, List<Object> params) { return recorded(sql, params, () -> read(sql, params)); }
+        public List<Map<String, Object>> query(String sql, List<Object> params) { return recorded(this, sql, params, () -> read(sql, params)); }
 
         private static Map<String, Object> jdbcRow(ResultSet rs) throws SQLException {
             ResultSetMetaData md = rs.getMetaData();
@@ -621,13 +631,30 @@ public final class LynDb {
             return n instanceof Number ? ((Number) n).longValue() : 0L;
         }
 
+        /**
+         * The columns of a page. The sqlite3 program would write a BLOB as text of one character a byte, all of it: its
+         * size and first bytes instead.
+         */
+        private String shownColumns(String table) {
+            if (jdbc != null) return "*";
+            StringBuilder out = new StringBuilder();
+            for (Map<String, Object> c : query("PRAGMA table_xinfo(" + quoteAny(table) + ");")) {
+                if (c.get("hidden") instanceof Number && ((Number) c.get("hidden")).intValue() == 1) continue; // a virtual table's: not in *
+                String name = quoteAny(String.valueOf(c.get("name")));
+                out.append(out.length() == 0 ? "" : ", ").append("CASE WHEN typeof(").append(name).append(") = 'blob' THEN 'binary, ' || printf('%,d', length(").append(name)
+                    .append(")) || ' bytes: 0x' || lower(hex(substr(").append(name).append(", 1, 32))) || CASE WHEN length(").append(name)
+                    .append(") > 32 THEN '...' ELSE '' END ELSE ").append(name).append(" END AS ").append(name);
+            }
+            return out.length() == 0 ? "*" : out.toString();
+        }
+
         /** One page of a table {@link #tables()} names: items, total, page, perPage, lastPage and hasMore. */
         public Map<String, Object> page(String table, int page, int perPage) {
             int per = Math.max(1, Math.min(1000, perPage));
             long at = Math.max(1, page);
             long total = rowCount(table);
             long last = Math.max(1, (total + per - 1) / per);
-            List<Map<String, Object>> items = query("SELECT * FROM " + quoteAny(table) + " LIMIT " + per + " OFFSET " + (at - 1) * per);
+            List<Map<String, Object>> items = query("SELECT " + shownColumns(table) + " FROM " + quoteAny(table) + " LIMIT " + per + " OFFSET " + (at - 1) * per);
             return Java8.linkedMap("items", items, "total", total, "page", at, "perPage", per, "lastPage", last, "hasMore", at < last);
         }
 
@@ -648,13 +675,16 @@ public final class LynDb {
             lockJdbc();
             try {
                 boolean sqlite = dialect() == Dialect.SQLITE, wasAuto = jdbc.getAutoCommit(), wasReadOnly = jdbc.isReadOnly();
-                boolean pragma = false;
+                Object queryOnly = null; // as the app set it
                 if (!sqlite && wasAuto) {
                     try { jdbc.setReadOnly(true); } catch (SQLException unsupported) { /* the rollback still undoes writes */ }
                     jdbc.setAutoCommit(false);
                 }
                 try (Statement st = jdbc.createStatement()) {
-                    if (sqlite) { st.execute("PRAGMA query_only = ON"); pragma = true; }
+                    if (sqlite) {
+                        try (ResultSet rs = st.executeQuery("PRAGMA query_only")) { queryOnly = rs.next() ? rs.getInt(1) : 0; }
+                        st.execute("PRAGMA query_only = ON");
+                    }
                     try { st.setQueryTimeout(RUNNER_SECONDS); } catch (SQLException unsupported) { /* no limit then */ }
                     List<Map<String, Object>> rows = new ArrayList<>();
                     int count = 0;
@@ -666,7 +696,7 @@ public final class LynDb {
                     }
                     return Java8.linkedMap("rows", rows, "count", count);
                 } finally {
-                    if (pragma) try (Statement st = jdbc.createStatement()) { st.execute("PRAGMA query_only = OFF"); }
+                    if (queryOnly != null) try (Statement st = jdbc.createStatement()) { st.execute("PRAGMA query_only = " + queryOnly); }
                     // Whatever happened, the app gets its connection back as it was: read-only, it could not write any more
                     if (!sqlite && wasAuto) try {
                         jdbc.rollback();
@@ -758,7 +788,7 @@ public final class LynDb {
             });
         }
 
-        public Long insertJdbc(String sql, List<Object> params) { return recorded(sql, params, () -> insertAndGetId(sql, params)); }
+        public Long insertJdbc(String sql, List<Object> params) { return recorded(this, sql, params, () -> insertAndGetId(sql, params)); }
 
         private Long insertAndGetId(String sql, List<Object> params) {
             lockJdbc();
