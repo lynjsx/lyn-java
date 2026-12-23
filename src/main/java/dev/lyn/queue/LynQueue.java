@@ -514,7 +514,9 @@ public final class LynQueue {
                 String id = String.valueOf(j.get("id"));
                 out.add(Java8.linkedMap("id", number(id), "jobId", id, "queue", "default", "name", j.get("name"), "payload", j.get("payload"),
                     "attempts", j.get("attempts"), "exception_class", j.get("error_class") == null ? "" : j.get("error_class"),
-                    "error_message", j.get("error") == null ? "" : j.get("error"), "trace", j.get("trace"), "failed_at", seconds(j.get("updated_at"))));
+                    "error_message", j.get("error") == null ? "" : j.get("error"), "trace", j.get("trace"),
+                    // (one that failed under 0.7.3 or older has no updated_at)
+                    "failed_at", seconds(j.get("updated_at") != null ? j.get("updated_at") : j.get("available_at"))));
             }
             return out;
         }
