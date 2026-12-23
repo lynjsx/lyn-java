@@ -620,6 +620,61 @@ public final class ProjectLayoutTest {
         reset();
     }
 
+    /** Secrets and rights of a table: neither in the page's HTML nor in what its functions answer, nor can they be saved. */
+    private static void generatedPagesKeepSecrets(Path dir) throws Exception {
+        LynDb.Conn db = LynDb.connection();
+        db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL, author TEXT, age INTEGER, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member', "
+            + "is_admin INTEGER NOT NULL DEFAULT 0, remember_token TEXT, api_key TEXT, salt TEXT, otp TEXT, permissions TEXT, team TEXT NOT NULL DEFAULT 'none', created_at TEXT);");
+        db.execute("INSERT INTO users (id, name, email, password_hash, role, remember_token, api_key, salt, otp, permissions) VALUES (1, 'Ada', 'ada@example.com', 'HIDDEN-1', 'HIDDEN-2', 'HIDDEN-3', 'HIDDEN-4', 'HIDDEN-5', 'HIDDEN-6', 'HIDDEN-7');");
+        Path file = dir.resolve("ui/pages/users.lynj");
+        for (String how : new String[] { "", "--virtual" }) {
+            Ran made = done(how.isEmpty() ? cli("ui:crud", "User", dir) : cli("ui:crud", "User", dir, how, "--force"), "ui:crud users " + how);
+            ok(made.out.contains("(name, email, author, age, team)"), "the columns: " + made.out);
+            String source = Java8.readString(file);
+            TestKit.has(source, "// Left out, as they hold secrets or rights: password_hash (can't be empty), role, is_admin, remember_token, api_key, salt, otp, permissions.\n", "named in the page");
+            TestKit.has(source, "// A new row needs a value for what can't be empty", "and what to do");
+            LynAppTester t = LynAppTester.fromDir(dir);
+            String html = t.get("/users").assertOk().body(), list = t.rpc("listUsers", "Ada").assertOk().body();
+            Map<String, Object> sent = Java8.linkedMap("id", 1, "name", "Ada L", "email", "ada@example.com", "age", "", "team", "army", "role", "admin", "is_admin", 1, "password_hash", "mine");
+            String saved = t.rpc("saveUser", sent).assertOk().body();
+            TestKit.has(html, "ada@example.com", "the page");
+            TestKit.has(saved, "Ada L", "saved");
+            for (String answer : new String[] { html, list, saved }) {
+                TestKit.hasNot(answer, "HIDDEN", "a secret");
+                for (String column : new String[] { "password_hash", "is_admin", "remember_token", "api_key", "salt", "permissions" }) TestKit.hasNot(answer, column, "a hidden column");
+            }
+            eq("{password_hash=HIDDEN-1, role=HIDDEN-2, is_admin=0, age=null}", String.valueOf(LynDb.table("users").select("password_hash", "role", "is_admin", "age").first()), "not saved; an empty number is a NULL");
+            t.rpc("saveUser", Java8.linkedMap("id", 1, "name", "Ada", "email", "ada@example.com", "team", "")).assertStatus(422); // NOT NULL with a default
+            t.app().project().close();
+        }
+        TestKit.write(dir, "ui/pages/users.lynj", Java8.readString(file).replace("    int id = toInt(", "    clean.put(\"password_hash\", \"HIDDEN-8\");\n    int id = toInt("));
+        LynAppTester t = LynAppTester.fromDir(dir);
+        String added = t.rpc("saveUser", Java8.linkedMap("name", "Grace", "email", "g@example.com", "team", "navy")).assertOk().body();
+        TestKit.has(added, "Grace", "a new row, with what the comment asks for");
+        TestKit.hasNot(added, "HIDDEN", "still not answered");
+        t.app().project().close();
+
+        done(cli("ui:crud", "User", dir, "--fields=name:string,role:string", "--force"), "columns the developer names");
+        TestKit.hasNot(Java8.readString(file), "Left out", "nothing is left out then");
+        t = LynAppTester.fromDir(dir);
+        TestKit.has(t.rpc("listUsers").assertOk().body(), "HIDDEN-2", "theirs to show");
+        t.app().project().close();
+
+        db.execute("CREATE TABLE plains (id INTEGER PRIMARY KEY, author TEXT, keyboard TEXT);");
+        db.execute("CREATE TABLE vaults (id INTEGER PRIMARY KEY, secret TEXT NOT NULL, \"odd token\nx();\" TEXT, created_at TEXT);");
+        db.execute("CREATE TABLE odds (id INTEGER PRIMARY KEY, amount INTEGER, \"a token\nx();\" TEXT);");
+        done(cli("ui:crud", "Plain", dir), "no secrets");
+        TestKit.hasNot(Java8.readString(dir.resolve("ui/pages/plains.lynj")), "Left out", "author and keyboard are none");
+        failed(cli("ui:crud", "Vault", dir), "(secret, odd token_x___)", "a table of secrets alone");
+        ok(!Files.exists(dir.resolve("ui/pages/vaults.lynj")), "no page written");
+        done(cli("ui:crud", "Odd", dir), "a column's name can't end the comment");
+        TestKit.has(Java8.readString(dir.resolve("ui/pages/odds.lynj")), "rights: a token_x___.\n", "made harmless");
+        t = LynAppTester.fromDir(dir);
+        t.rpc("saveOdd", Java8.linkedMap("amount", 5)).assertOk();
+        t.rpc("listOdds", "5").assertOk().assertJsonPath("result.total", 1); // numbers alone: nothing to search in
+        t.app().project().close();
+    }
+
     private static void crudAndOnlineComponents() throws Exception {
         Path dir = project("lyn.json", "{\"database\":\"database/app.sqlite\"}");
         failed(cli("ui:crud"), "Usage: lynj ui:crud", "ui:crud without a model");
@@ -643,6 +698,7 @@ public final class ProjectLayoutTest {
         LynAppTester.Result page = t.get("/stories").assertOk();
         ok(page.body().contains("Ünï ☕") && !page.body().contains("☕ </script>"), "a value can't end the page's script");
         t.app().project().close();
+        generatedPagesKeepSecrets(dir);
 
         final String card = "public LynNode Card(String title) { return (<b>{title}</b>); }";
         final String commit = "0123456789abcdef0123456789abcdef01234567";

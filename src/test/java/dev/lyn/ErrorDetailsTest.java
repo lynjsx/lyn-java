@@ -146,15 +146,22 @@ public final class ErrorDetailsTest {
         for (Map<String, Object> e : hub.since(0, Collections.singletonList("job:" + id))) {
             hasNot(String.valueOf(e.get("payload")), "no table", "an event that goes to every browser");
         }
-        String hidden = "Failed: no table orders at redis://" + DOTS + "@db.example";
-        eq(hidden, LynQueue.progress(id).get("message"), "without a request, as in a command");
+        eq("Failed The job failed", LynQueue.progress(id).get("message") + " " + LynQueue.progress(id).get("error"), "without a request, as in a command");
+        has(String.valueOf(LynQueue.failedJobs().get(0).get("error")), "no table orders", "the failed jobs have it");
         LynApp app = app("ui/api/job.lynj", "@Route(\"/api/job\")\npublic Map<String, Object> job(String id) { return dev.lyn.queue.LynQueue.progress(id); }\n"
             + "@Route(\"/api/jobs\")\npublic Map<String, Object> jobs() { return dev.lyn.queue.LynQueue.stats(); }\n");
-        String mine = send(app, "127.0.0.1", "/api/job?id=" + id, null).body(), other = send(app, "192.0.2.7", "/api/job?id=" + id, null).body();
-        eq(hidden, LynJson.parseObject(mine).get("message"), "the developer");
-        eq("Failed The job failed", LynJson.parseObject(other).get("message") + " " + LynJson.parseObject(other).get("error"), "somebody else");
-        has(send(app, "127.0.0.1", "/api/jobs", null).body(), "no table", "all jobs, for the developer");
-        hasNot(send(app, "192.0.2.7", "/api/jobs", null).body(), "no table", "for somebody else");
+        for (String who : new String[] { "127.0.0.1", "192.0.2.7" }) {
+            Map<String, Object> seen = LynJson.parseObject(send(app, who, "/api/job?id=" + id, null).body());
+            eq("Failed The job failed", seen.get("message") + " " + seen.get("error"), who);
+            hasNot(send(app, who, "/api/jobs", null).body(), "no table", "all jobs: " + who);
+        }
+        LynQueue.define("polite", 1, (payload, job) -> { throw new LynErrors.HttpError("The file has no rows", 422); });
+        LynQueue.define("strict", 1, (payload, job) -> { throw new LynErrors.ValidationError(map("email", "The email is missing")); });
+        for (String[] said : new String[][] { { "polite", "The file has no rows" }, { "strict", "The email is missing" } }) {
+            String job = LynQueue.dispatch(said[0], map());
+            stderr(LynQueue::workNext);
+            eq("Failed: " + said[1] + " " + said[1], LynQueue.progress(job).get("message") + " " + LynQueue.progress(job).get("error"), "written for visitors");
+        }
         dev.lyn.env.LynEnv.set("APP_ENV", "production");
         eq("The job failed", LynQueue.progress(id).get("error"), "in production");
     }

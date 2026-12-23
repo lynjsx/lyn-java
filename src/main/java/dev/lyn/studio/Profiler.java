@@ -402,7 +402,7 @@ public final class Profiler {
         return s.substring(0, end) + "…";
     }
 
-    static boolean isSensitiveKey(String key) {
+    public static boolean isSensitiveKey(String key) {
         String k = key.replaceAll("[^A-Za-z0-9]+", "").toLowerCase(Locale.ROOT);
         for (String s : REDACT_KEYS) if (k.contains(s)) return true;
         return SSN.matcher(key).find();

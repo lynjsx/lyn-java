@@ -977,7 +977,8 @@ public final class HardeningRound2Test {
         });
         String id = q.dispatch("sync", null, 0);
         q.workNext();
-        ok(String.valueOf(q.progress(id)).contains("db-7.internal"), "Outside production the text is there");
+        ok(!String.valueOf(q.progress(id)).contains("db-7.internal"), "nor in development, where a tunnel brings other visitors");
+        ok(String.valueOf(q.failedJobs()).contains("db-7.internal"), "where failedJobs() has it too");
     }
 
     /** One JDBC connection serves every request: a write by another thread must not join (and roll back with) a transaction. */

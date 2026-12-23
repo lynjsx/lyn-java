@@ -1858,19 +1858,11 @@ public final class AdminPanel {
     }
 
     private static List<Map<String, Object>> adminAccounts() {
-        List<Map<String, Object>> all;
         try {
-            all = LynAuth.impersonatableAccounts(50);
+            return LynAuth.accountsWithRole(ADMIN_ROLES, 50);
         } catch (Throwable e) {
             return Collections.emptyList();
         }
-        List<Map<String, Object>> admins = new ArrayList<>();
-        for (Map<String, Object> acc : all) {
-            String role = strVal(acc.get("role")).trim().toLowerCase(Locale.ROOT);
-            if (!ADMIN_ROLES.contains(role)) continue;
-            admins.add(LynAuth.stripPassword(acc));
-        }
-        return admins;
     }
 
     private String buildSessionCookie(Map<String, Object> user, Map<String, Object> session, LynRequest req) {

@@ -99,14 +99,26 @@ public final class LynConfig {
         readTrustedProxiesEnv();
     }
 
-    /** True when LYN_ENV or APP_ENV (process environment or a loaded .env) is "production"/"prod", or after markProduction(). */
+    /**
+     * True after markProduction(), or when LYN_ENV or APP_ENV (process environment or a loaded .env) names something other
+     * than development, dev, local, test or testing. A name nobody knows ("staging", a typo) must not open the development
+     * tools, so it counts as production, and stderr says so once.
+     */
     public static boolean isProductionEnv() {
         if (forcedProduction) return true;
-        for (String key : new String[] { "LYN_ENV", "APP_ENV" }) {
-            String v = LynEnv.get(key);
-            if (v != null && (v.trim().equalsIgnoreCase("production") || v.trim().equalsIgnoreCase("prod"))) return true;
+        return namesProduction("LYN_ENV") | namesProduction("APP_ENV");
+    }
+
+    private static final Set<String> DEVELOPMENT = Java8.setOf("development", "dev", "local", "test", "testing");
+
+    private static boolean namesProduction(String key) {
+        String v = LynEnv.get(key), name = v == null ? "" : v.trim().toLowerCase(Locale.ROOT);
+        if (name.isEmpty() || DEVELOPMENT.contains(name)) return false;
+        if (!name.equals("production") && !name.equals("prod")) {
+            String shown = key + "=" + LogText.line(v.trim().substring(0, Math.min(v.trim().length(), 64)));
+            if (NOTICED.put(shown, true) == null) System.err.println("[lyn] " + shown + " counts as production. Where you develop, write local, development or test");
         }
-        return false;
+        return true;
     }
 
     /** The body limit for a request: the smaller JSON limit for RPC calls and JSON content types. */

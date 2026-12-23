@@ -83,7 +83,7 @@ LynQueue.define("export", (payload, job) -> {
 
 A worker holds a job for its lease. When a worker dies, another one runs the job again once the lease has run out (it counts as an attempt); a late result from the first worker is logged and dropped, and its `job.progress(...)` changes nothing.
 
-`LynQueue.progress(id)` doesn't include the exception text of a failed job (it can name tables, hosts and paths, and progress goes to browsers), except for [a browser on the developer's computer](studio-lsp-testing.md#who-sees-what-an-error-tells): `error` is `"The job failed"`. The `job:<id>` channel never has it. The terminal and `LynQueue.failedJobs()` have the full text. For a message meant for the user, report it as progress from the handler.
+`LynQueue.progress(id)` doesn't include the exception text of a failed job (it can name tables, hosts and paths, and progress goes to browsers), in development too: `error` is `"The job failed"`, also in `stats()` and on the `job:<id>` channel. The terminal, Lyn Studio and `LynQueue.failedJobs()` have the full text. For a message meant for the user, throw `new LynErrors.HttpError("The file has no rows", 422)` or a `ValidationError`, or report it as progress from the handler.
 
 The last 1,000 finished jobs are kept in memory. With a directory, older ones stay on disk.
 

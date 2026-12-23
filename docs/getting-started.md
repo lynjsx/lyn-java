@@ -111,7 +111,7 @@ it (`src/`, `"title"`), which keep working.
 }
 ```
 
-Set `LYN_ENV=production` (`APP_ENV=production` and the value `prod` work too), or pass `--prod` to `lynj serve`, to disable hot-reload polling and ship **0 bytes JS** on static pages when `navigation` is `"mpa"`. Production mode also turns Lyn Studio off, hides versions in `/_lyn/health`, masks internal error messages, and requires `APP_KEY` or `LYN_APP_SECRET`.
+Set `LYN_ENV=production` (`APP_ENV=production` and the value `prod` work too, and every name other than `local`, `development`, `dev`, `test` and `testing` counts as production), or pass `--prod` to `lynj serve`, to disable hot-reload polling and ship **0 bytes JS** on static pages when `navigation` is `"mpa"`. Production mode also turns Lyn Studio off, hides versions in `/_lyn/health`, masks internal error messages, and requires `APP_KEY` or `LYN_APP_SECRET`.
 
 The keys up to `port` are the same in every Lyn port ([what each means](project-structure.md#lynjson)). The others are lyn-java's:
 

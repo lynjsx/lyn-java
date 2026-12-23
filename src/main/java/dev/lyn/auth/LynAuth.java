@@ -335,6 +335,23 @@ public final class LynAuth {
         return out;
     }
 
+    /** The accounts with one of these roles (any case), without their passwords: asked for by role, so that customers in front of them don't hide them. */
+    public static List<Map<String, Object>> accountsWithRole(Collection<String> roles, int limit) {
+        List<Map<String, Object>> rows = new ArrayList<>(impersonatableAccounts(accountsResolver == null ? limit : Integer.MAX_VALUE));
+        if (accountsResolver == null && LynDb.hasConnection() && LynDb.hasTable(tableName)
+            && LynDb.connection().columnDetails(tableName).stream().anyMatch(c -> "role".equals(c.get("name")))) {
+            Set<Object> written = new LinkedHashSet<>();
+            for (String r : roles) Collections.addAll(written, r, r.toUpperCase(Locale.ROOT), Character.toUpperCase(r.charAt(0)) + r.substring(1));
+            for (Map<String, Object> row : LynDb.table(tableName).whereIn("role", written).limit(limit).get()) rows.add(stripPassword(row));
+        }
+        Map<String, Map<String, Object>> found = new LinkedHashMap<>();
+        for (Map<String, Object> a : rows) {
+            boolean one = a.get("role") != null && roles.contains(String.valueOf(a.get("role")).trim().toLowerCase(Locale.ROOT));
+            if (one && found.size() < limit) found.putIfAbsent(String.valueOf(idOf(a)), a);
+        }
+        return new ArrayList<>(found.values());
+    }
+
     /**
      * The row of the account with this id in the users table, password column included; null when none has it. The id may
      * be text for a number or a UUID: PostgreSQL compares no column with a value of another type, and MySQL takes "7x" for 7.

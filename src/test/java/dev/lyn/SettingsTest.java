@@ -14,7 +14,7 @@ public final class SettingsTest {
     private SettingsTest() {}
 
     public static int runAll() throws Exception {
-        return run(SettingsTest::theAppsOwnFilesWin, SettingsTest::productionStays, SettingsTest::whereJsonIsWrong, SettingsTest::host, SettingsTest::appFolder);
+        return run(SettingsTest::theAppsOwnFilesWin, SettingsTest::productionStays, SettingsTest::unknownNames, SettingsTest::whereJsonIsWrong, SettingsTest::host, SettingsTest::appFolder);
     }
 
     /** .env is read before the app's code runs, as its weakest values. */
@@ -44,6 +44,42 @@ public final class SettingsTest {
         eq("local", LynEnv.get("MAIL_HOST"), "until it is unset");
         LynEnv.load(dir.resolve(".env.more"), true);
         eq("more", LynEnv.get("MAIL_HOST"), "or a file is loaded over it");
+        LynEnv.clear();
+    }
+
+    /** A name nobody knows is production, and is named once: the development tools must not open for a typo. */
+    private static void unknownNames() throws Exception {
+        LynEnv.clear();
+        String known = stderr(() -> {
+            for (String key : new String[] { "LYN_ENV", "APP_ENV" }) {
+                for (String name : new String[] { "development", "Development", "dev", "local", "test", "TESTING", " local ", "", "  " }) {
+                    LynEnv.set(key, name);
+                    ok(!LynConfig.isProductionEnv(), key + "=<" + name + ">");
+                }
+                for (String name : new String[] { "production", "Production", " prod " }) {
+                    LynEnv.set(key, name);
+                    ok(LynConfig.isProductionEnv(), key + "=<" + name + ">");
+                }
+                LynEnv.unset(key);
+            }
+        });
+        eq("", known, "names that are known need no word");
+        String said = stderr(() -> {
+            LynEnv.set("APP_ENV", "producton");
+            LynEnv.set("LYN_ENV", "Staging\u001b[31m");
+            for (int i = 0; i < 3; i++) ok(LynConfig.isProductionEnv(), "a name nobody knows");
+        });
+        LynEnv.clear();
+        eq(2, said.trim().split("\n").length, "each named once: " + said);
+        has(said, "LYN_ENV=Staging", "the name");
+        hasNot(said, "\u001b", "without control characters");
+        has(said, "[lyn] APP_ENV=producton counts as production. Where you develop, write local, development or test", "what to write");
+        Path dir = project(".env", "APP_ENV=staging\nAPP_KEY=0123456789abcdef0123456789abcdef\n", "lyn.json", "{\"dev\":true,\"studio\":true}", "ui/pages/index.lynj", "public LynNode Home() { return (<p>home</p>); }");
+        stderr(() -> {
+            dev.lyn.http.LynApp app = open(dir);
+            hasNot(get(app, "/").body(), "lyn-hmr", "no hot reload");
+            for (String path : new String[] { "/_lyn/studio", "/_lyn/admin", "/_lyn/hmr" }) eq(404, get(app, path, "Host", "localhost").status, path);
+        });
         LynEnv.clear();
     }
 

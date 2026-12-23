@@ -341,7 +341,6 @@ public final class LynApp {
         Runnable restoreUser = LynAuth.beginRequest(), restoreGrants = Permissions.beginRequest();
         Page.State prevPage = Page.enter(req.path, null);
         Page.snapshot().request = req;
-        Page.snapshot().seesErrors = LocalVisitor.seesErrors(req, config);
         ZIndex.reset();
         try {
             return handleRequest(req);

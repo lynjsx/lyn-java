@@ -20,7 +20,7 @@ public final class AdminAccountsTest {
     private AdminAccountsTest() {}
 
     public static int runAll() throws Exception {
-        return run(AdminAccountsTest::closedWhileTheDatabaseIsDown, AdminAccountsTest::theConfiguredIdDecides, AdminAccountsTest::aSignInEndsSignInAs,
+        return run(AdminAccountsTest::closedWhileTheDatabaseIsDown, AdminAccountsTest::theConfiguredIdDecides, AdminAccountsTest::anAdministratorBehindManyCustomers, AdminAccountsTest::aSignInEndsSignInAs,
             AdminAccountsTest::beyondTheFirstThousand, AdminAccountsTest::withoutADatabase, AdminAccountsTest::whatACallSends, AdminAccountsTest::guardsComeFirst);
     }
 
@@ -135,6 +135,26 @@ public final class AdminAccountsTest {
         String quick = cookie(admin(app, "POST", "/api/dev-login", map("id", "2")));
         eq("Bob", in(LynJson.parseObject(admin(app, "GET", "/api/schema", null, "Cookie", quick).body()), "user").get("name"), "the quick sign-in");
         eq("Ann", LynAuth.attempt("ann@x.example", "long-enough").get("name"), "an app's own sign-in");
+        LynAuth.logout();
+    }
+
+    /** With 1200 customers in front, the administrators are offered all the same, and found by their address. */
+    private static void anAdministratorBehindManyCustomers() throws Exception {
+        LynApp app = app();
+        LynDb.connect(folder().resolve("app.sqlite").toString());
+        LynDb.connection().execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, password TEXT, role TEXT);");
+        LynDb.connection().execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1200) INSERT INTO users SELECT i, 'C' || i, 'c' || i || '@x.example', 'x', 'member' FROM n;");
+        LynDb.connection().execute("INSERT INTO users VALUES (5000, 'Zoe', 'zoe@x.example', 'x', 'owner'), (5001, 'Yan', 'yan@x.example', 'x', 'Admin');");
+        String login = get(app, "/_lyn/admin/login", "Host", "localhost").body();
+        has(login, "\"name\":\"Zoe\"", "offered for the quick sign-in");
+        has(login, "\"name\":\"Yan\"", "however the role is written");
+        for (String id : new String[] { "5000", "5001" }) eq(200, admin(app, "POST", "/api/dev-login", map("id", id)).status, id);
+        eq(403, admin(app, "POST", "/api/dev-login", map("id", "1100")).status, "a customer");
+        for (String email : new String[] { "zoe@x.example", "ZOE@x.example" }) eq("Zoe", in(studioOk(app, "impersonation/start", map("email", email)), "currentUser").get("name"), email);
+        List<Map<String, Object>> many = new ArrayList<>();
+        for (int i = 1; i <= 300; i++) many.add(map("id", i, "name", "C" + i, "role", i == 300 ? "admin" : "member"));
+        LynAuth.setAccountsResolver(() -> many);
+        eq(200, admin(app, "POST", "/api/dev-login", map("id", "300")).status, "of the app's own accounts too");
         LynAuth.logout();
     }
 

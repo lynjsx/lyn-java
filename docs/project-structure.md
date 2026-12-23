@@ -95,7 +95,8 @@ lyn-java also has settings of its own (`dev`, `studio`, `csrf`, `login_path`, `m
 The project's `.env` is read before `lyn.json`, wherever the app starts. A value the process environment
 already has wins over the file's. These values are the weakest: when the app loads a file itself, that file's values
 replace them, so `LynEnv.load(Paths.get(".env.local"))` followed by `LynEnv.load(Paths.get(".env"))` keeps those of `.env.local`. `APP_KEY` signs sessions and tokens (`LYN_APP_SECRET`, when set, is used
-instead); `APP_ENV=production` turns development mode and Studio off. A comment may follow a value, after a space
+instead); `APP_ENV=production` turns development mode and Studio off, and so does every name other than `local`, `development`, `dev`,
+`test` and `testing`. A comment may follow a value, after a space
 (`APP_ENV="production" # live`). A `.env` that is there and can't be read stops the app.
 
 ### The database in lyn-java
@@ -180,6 +181,9 @@ A project keeps its folders and its lyn.json. These things are different from th
   should stay on this computer. `--host` wins over it.
 - `.env` is read by itself before the app's code, `APP_ENV` included: a file with `APP_ENV=production` turns
   development mode off. Files that your code loads still win (see [.env](#env)).
+- `LYN_ENV` or `APP_ENV` with a name Lyn doesn't know (`staging`, or a typo such as `producton`) counts as production; it
+  opened the development tools before. Development is `local`, `development`, `dev`, `test` or `testing`. One line in the
+  terminal names anything else.
 - In a double-quoted value of `.env`, `\\` is one backslash. A comment behind a value in quotes isn't part of it.
 - A `.env` that the app's user may not read stops the app, where it was passed over. Give that user the right to read it.
 - A lyn.json that isn't JSON stops the app, where it used to start with the defaults. Comments and trailing commas are
@@ -197,6 +201,10 @@ A project keeps its folders and its lyn.json. These things are different from th
   (`HttpError`, `ValidationError`) are as before.
 - `LynDb.hasTable()` throws when the database can't be read, where it said that there is no such table. The Admin
   Console stays closed then, and `lynj migrate:status` and `migrate:rollback` end with exit code 1.
+- Pages read only "The job failed" of a failed job, on your own computer too, unless it threw an `HttpError` or
+  `ValidationError`. The terminal, Studio and `LynQueue.failedJobs()` have the reason.
+- A worker that can't write to the queue's folder (disk full) leaves the jobs waiting; it ran the same job again and
+  again. A job whose end couldn't be written is written when that works again, and doesn't run a second time.
 - `LynQueue.dispatch()` throws when the job can't be written to the queue's folder.
 - `LynOAuth`'s `callback()` refuses (502) a profile whose id is missing, blank, or neither text nor a number.
 - `Permissions.setUserRoles()` refuses a role that doesn't exist (`Role #77 not found.`).
@@ -205,6 +213,10 @@ A project keeps its folders and its lyn.json. These things are different from th
 
 **What works differently**
 
+- **Make pages of `lynj ui:crud` again** (`--force`) when they show a table with passwords, tokens or roles. Their functions
+  sent every column of a row to the browser, a password's hash included, though the page showed only some. New pages leave
+  such columns out ([Generating a CRUD page](ui-components.md#generating-a-crud-page)) and ask for their own columns only.
+  Or add `.select("id", "name", ...)` to the queries of the old page.
 - `LynCache.flush()` leaves what Lyn itself keeps in the store: locks of scheduled tasks, rate limits, sign-outs, live
   events. With `RedisStore` it did nothing before; now it deletes your entries, those with the store's prefix. Without a
   prefix it still deletes nothing.

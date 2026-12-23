@@ -15,7 +15,7 @@ public final class QueueTest {
     private QueueTest() {}
 
     public static int runAll() throws Exception {
-        return run(QueueTest::aLateWorkerChangesNothing, QueueTest::aLateFailure, QueueTest::notWritten, QueueTest::changesThatCantBeWritten, QueueTest::againFromTheStart,
+        return run(QueueTest::aLateWorkerChangesNothing, QueueTest::aLateFailure, QueueTest::notWritten, QueueTest::changesThatCantBeWritten, QueueTest::endsWrittenLater, QueueTest::claimsThatCantBeWritten, QueueTest::againFromTheStart,
             QueueTest::progressByHand);
     }
 
@@ -121,6 +121,59 @@ public final class QueueTest {
         String next = q.dispatch("long", map(), 0);
         eq("", stderr(q::workNext), "nothing to say when it works again");
         eq("completed, attempt 1, 100 %", onDisk(dir, next), "written");
+    }
+
+    /** The folder is away while a job runs: its end is written when the folder is back, and it doesn't run again. */
+    private static void endsWrittenLater() throws Exception {
+        Path dir = folder(), away = dir.resolveSibling(dir.getFileName() + "-away");
+        int[] ran = { 0 };
+        LynQueue.Manager[] q = { new LynQueue.Manager(dir), new LynQueue.Manager(dir) };
+        q[0].define("once", 1, (payload, job) -> {
+            ran[0]++;
+            try {
+                Files.move(dir, away);
+                Files.write(dir, new byte[0]);
+            } catch (java.io.IOException e) { throw new IllegalStateException(e); }
+            return "done";
+        });
+        q[1].define("once", 2, (payload, job) -> { ran[0]++; return "again"; });
+        for (boolean taken : new boolean[] { false, true }) {
+            String id = q[0].dispatch("once", map(), 0);
+            stderr(q[0]::workNext);
+            eq("completed", q[0].progress(id).get("status"), "memory has it");
+            Files.delete(dir);
+            Files.move(away, dir);
+            eq("running, attempt 1", onDisk(dir, id), "the file doesn't");
+            if (taken) { // another worker was faster: its news stay
+                Map<String, Object> theirs = LynJson.parseObject(Java8.readString(dir.resolve(id + ".json")));
+                theirs.putAll(map("status", "completed", "reservation", "theirs", "result", "again"));
+                Java8.writePrivate(dir.resolve(id + ".json"), LynJson.stringify(theirs));
+            }
+            eq(null, q[0].workNext(System.currentTimeMillis() + 3_600_000), "nothing left to do");
+            has(onDisk(dir, id), "completed", "written when the folder is there again");
+            eq(taken ? "again" : "done", LynJson.parseObject(Java8.readString(dir.resolve(id + ".json"))).get("result"), "whose result");
+            eq(null, q[1].workNext(System.currentTimeMillis() + 3_600_000), "nor for another worker");
+        }
+        eq(2, ran[0], "each job once");
+    }
+
+    /** A folder that can be read but not written: a job that can't be claimed doesn't run, or it would run for ever. */
+    private static void claimsThatCantBeWritten() throws Exception {
+        Path dir = folder();
+        int[] ran = { 0 };
+        LynQueue.Manager q = new LynQueue.Manager(dir);
+        q.define("mail", 3, (payload, job) -> ++ran[0]);
+        String id = q.dispatch("mail", map(), 0);
+        if (!dir.toFile().setWritable(false) || Files.isWritable(dir)) return; // root, or Windows
+        try {
+            has(stderr(q::workAll), "can't be written", "it says so");
+            eq(0, ran[0], "not run");
+            eq("queued 0", q.progress(id).get("status") + " " + q.progress(id).get("attempts"), "it waits, with all its attempts");
+        } finally {
+            dir.toFile().setWritable(true);
+        }
+        q.workAll();
+        eq("completed, attempt 1, 100 % 1", onDisk(dir, id) + " " + ran[0], "run when it can be written again");
     }
 
     private static void againFromTheStart() throws Exception {

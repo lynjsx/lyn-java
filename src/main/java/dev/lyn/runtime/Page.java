@@ -18,8 +18,6 @@ public final class Page {
         public Map<String, String> params = new LinkedHashMap<>();
         /** The HTTP request being answered (null when rendering outside one, e.g. in a test). */
         public dev.lyn.http.LynRequest request;
-        /** Whether that request's visitor may see what an error tells ({@link dev.lyn.http.LocalVisitor#seesErrors}). */
-        public boolean seesErrors;
     }
 
     private static final ThreadLocal<State> CURRENT = ThreadLocal.withInitial(State::new);
@@ -29,7 +27,6 @@ public final class Page {
     public static State reset(String title, String path, Map<String, String> query, Map<String, String> params) {
         State st = new State();
         st.request = CURRENT.get().request; // the request outlives the page's own state
-        st.seesErrors = CURRENT.get().seesErrors;
         st.title = title;
         st.path = path == null ? "/" : path;
         if (query != null) st.query.putAll(query);

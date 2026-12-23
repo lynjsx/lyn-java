@@ -17,6 +17,7 @@ import java.util.stream.Stream;
  */
 public final class LynQueue {
     private static final List<String> PROGRESS_KEYS = Java8.listOf("id", "name", "status", "percent", "message", "attempts", "error", "result");
+    private static final Set<String> FOR_VISITORS = Java8.setOf(dev.lyn.LynErrors.HttpError.class.getName(), dev.lyn.LynErrors.ValidationError.class.getName());
 
     public static final class JobContext {
         private final Manager mgr;
@@ -190,26 +191,24 @@ public final class LynQueue {
                 Map<String, Object> onDisk = readRecord(id);
                 if (onDisk != null) rec = onDisk;
             }
-            return rec == null ? null : progressView(rec, seesErrors());
+            return rec == null ? null : progressView(rec);
         }
 
-        /** Whether who asks may see what a job's error tells: while a request is answered, only the developer. */
-        private static boolean seesErrors() {
-            dev.lyn.runtime.Page.State page = dev.lyn.runtime.Page.snapshot();
-            return page.request != null ? page.seesErrors : !dev.lyn.LynConfig.isProductionEnv();
-        }
-
-        private static Map<String, Object> progressView(Map<String, Object> rec, boolean seesErrors) {
+        /**
+         * What pages may read of a job: that it failed, not why (an exception's text names tables, hosts and paths), unless
+         * the job threw an HttpError or ValidationError, which are written for visitors. In development too: failedJobs(),
+         * Studio and the terminal have the reason.
+         */
+        private static Map<String, Object> progressView(Map<String, Object> rec) {
             Map<String, Object> out = new LinkedHashMap<>();
             for (String k : PROGRESS_KEYS) out.put(k, rec.get(k));
             if (rec.get("error") != null) {
                 String error = String.valueOf(rec.get("error")), message = String.valueOf(rec.get("message"));
                 boolean inMessage = message.endsWith(": " + error);
                 String before = inMessage ? message.substring(0, message.length() - error.length() - 2) : message;
-                // An exception's text names tables, hosts and paths. failedJobs() and the terminal have it
-                String shown = seesErrors ? dev.lyn.studio.Mask.secrets(error) : "The job failed";
-                if (inMessage) out.put("message", seesErrors ? before + ": " + shown : before);
-                out.put("error", shown);
+                boolean forVisitors = FOR_VISITORS.contains(String.valueOf(rec.get("error_class")));
+                if (inMessage && !forVisitors) out.put("message", before);
+                out.put("error", forVisitors ? error : "The job failed");
             }
             return out;
         }
@@ -264,7 +263,7 @@ public final class LynQueue {
         private void reread(String id) {
             Map<String, Object> onDisk = readRecord(id);
             if (onDisk != null) jobs.put(id, onDisk);
-            else if (!Files.exists(storageDir.resolve(id + ".json"))) drop(id);
+            else if (Files.isDirectory(storageDir) && !Files.exists(storageDir.resolve(id + ".json"))) drop(id); // (the folder is away, not the job)
         }
 
         private Map<String, Object> reserveKnown(long nowMs) {
@@ -296,7 +295,12 @@ public final class LynQueue {
                 j.put("attempts", ((Number) j.get("attempts")).intValue() + 1);
                 j.put("reservation", Long.toHexString(ID_RNG.nextLong()));
                 j.put("lease_until", nowMs + leaseMs);
-                persist(j);
+                if (!persist(j) && readRecord(jid) != null) {
+                    // The file still says "waiting" (disk full, folder read-only): the job would run again and again
+                    late.remove(jid);
+                    reread(jid);
+                    return null;
+                }
                 return j;
             }
             return null;
@@ -387,9 +391,8 @@ public final class LynQueue {
                 else if ("failed".equals(st)) f++;
             }
             List<Map<String, Object>> recent = new ArrayList<>();
-            boolean sees = seesErrors();
             int start = Math.max(0, order.size() - 25);
-            for (int i = order.size() - 1; i >= start; i--) recent.add(progressView(jobs.get(order.get(i)), sees));
+            for (int i = order.size() - 1; i >= start; i--) recent.add(progressView(jobs.get(order.get(i))));
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("queued", q);
             out.put("running", r);
@@ -620,7 +623,7 @@ public final class LynQueue {
         private void publish(Map<String, Object> rec) {
             String id = String.valueOf(rec.get("id"));
             // Everyone who follows the job gets the same event, so none has the error's text
-            LiveHub.global().notify("job:" + id, progressView(rec, false));
+            LiveHub.global().notify("job:" + id, progressView(rec));
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put("id", id);
             summary.put("name", rec.get("name"));
@@ -637,13 +640,17 @@ public final class LynQueue {
         private boolean unwritten;
 
         /** Writes a change of a known job. Memory has it when the disk doesn't: said once until a write works again. */
-        private void persist(Map<String, Object> rec) {
+        private boolean persist(Map<String, Object> rec) {
             try {
                 write(rec);
                 unwritten = false;
+                late.remove(String.valueOf(rec.get("id")));
+                return true;
             } catch (IOException e) {
+                late.add(String.valueOf(rec.get("id")));
                 if (!unwritten) System.err.println("[lyn] job " + rec.get("id") + " can't be written to " + storageDir + ", other processes don't see its changes: " + LogText.line(String.valueOf(e)));
                 unwritten = true;
+                return false;
             }
         }
 
@@ -653,8 +660,24 @@ public final class LynQueue {
 
         private void loadPersisted() { loadNew(); }
 
+        /** Jobs whose newest state couldn't be written (disk full, folder away). */
+        private final Set<String> late = new LinkedHashSet<>();
+
+        /** Writes them again: their files still say "running", and a job that is done would run once more after its lease. */
+        private void writeLate() {
+            if (late.isEmpty() || !Files.isDirectory(storageDir)) return;
+            for (String id : new ArrayList<>(late)) {
+                late.remove(id);
+                Map<String, Object> rec = jobs.get(id), onDisk = readRecord(id);
+                // Forgotten in the meantime, or another worker has the job: its news count more
+                if (rec == null || onDisk == null || !Objects.equals(onDisk.get("reservation"), rec.get("reservation"))) continue;
+                persist(rec);
+            }
+        }
+
         /** Reads the job files that have appeared since the last look: jobs other processes dispatched. */
         private void loadNew() {
+            writeLate();
             List<String> ids = new ArrayList<>();
             try (Stream<Path> stream = Files.list(storageDir)) {
                 stream.forEach(p -> {

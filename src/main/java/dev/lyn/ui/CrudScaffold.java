@@ -99,7 +99,11 @@ public final class CrudScaffold {
             plural = pascal(existing);
             singular = singularize(plural);
         }
-        List<Field> used = fields != null && !fields.isEmpty() ? fields : columnsOf(table);
+        Map<String, Boolean> keptOff = new LinkedHashMap<>();
+        List<Field> used = fields != null && !fields.isEmpty() ? fields : columnsOf(table, keptOff);
+        if (used.isEmpty() && !keptOff.isEmpty()) {
+            throw new IllegalArgumentException("The columns of '" + table + "' hold secrets or rights by their names (" + String.join(", ", keptOff.keySet()) + "): name the ones the page shows with --fields");
+        }
         if (used.isEmpty()) used = Arrays.asList(new Field("name", "string", true), new Field("status", "string", false));
 
         Path dir = cfg.pagesDir() != null ? cfg.pagesDir() : cfg.uiDir.toAbsolutePath().normalize();
@@ -110,7 +114,7 @@ public final class CrudScaffold {
         boolean isNew = false;
         try {
             if (!overwrite && Files.exists(file, LinkOption.NOFOLLOW_LINKS)) throw new FileAlreadyExistsException(file.toString());
-            UiKit.write(file, render(singular, plural, table, component, used, virtual, auth, cfg.pagesDir() == null ? page : null), overwrite, project);
+            UiKit.write(file, render(singular, plural, table, component, used, keptOff, virtual, auth, cfg.pagesDir() == null ? page : null), overwrite, project);
             isNew = !overwrite;
             if (existing == null && !hasMigration(cfg.migrationsDir, table)) {
                 String cls = "M" + STAMP.format(ZonedDateTime.now(ZoneOffset.UTC)) + "_create_" + page;
@@ -199,12 +203,23 @@ public final class CrudScaffold {
 
     private static boolean isLetter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
 
-    private static List<Field> columnsOf(String table) {
+    private static final Pattern RIGHTS = Pattern.compile("(?i)(?:^|.*_)(?:salt|otp)(?:_.*|$)|roles?|is_?(?:admin|staff|superuser)|admin|.*permissions?");
+
+    /**
+     * Whether a page made from a table leaves this column out: by its name it holds a secret (a password's hash, a token: the
+     * names Studio masks), or it decides who may do what (role, is_admin), which a form for everybody mustn't change.
+     */
+    private static boolean isKeptOff(String column) { return dev.lyn.studio.Profiler.isSensitiveKey(column) || RIGHTS.matcher(column).matches(); }
+
+    /** The columns a page of this table shows and asks for. {@code keptOff} gets those it leaves out, and whether a new row needs them. */
+    private static List<Field> columnsOf(String table, Map<String, Boolean> keptOff) {
         List<Field> out = new ArrayList<>();
         if (!LynDb.hasConnection() || !LynDb.hasTable(table)) return out;
         for (Map<String, Object> col : LynDb.connection().columnDetails(table)) {
             String name = String.valueOf(col.get("name"));
-            if (Boolean.TRUE.equals(col.get("pk")) || KEPT_BY_THE_TABLE.contains(name) || !name.matches("[A-Za-z_][A-Za-z0-9_]*")) continue;
+            if (Boolean.TRUE.equals(col.get("pk")) || KEPT_BY_THE_TABLE.contains(name)) continue;
+            if (isKeptOff(name)) keptOff.put(name.replaceAll("[^\\w ]", "_"), !Boolean.TRUE.equals(col.get("nullable")) && col.get("default") == null);
+            if (isKeptOff(name) || !name.matches("[A-Za-z_][A-Za-z0-9_]*")) continue;
             out.add(new Field(name, fieldType(String.valueOf(col.get("type"))), !Boolean.TRUE.equals(col.get("nullable"))));
         }
         return out;
@@ -262,7 +277,7 @@ public final class CrudScaffold {
     }
 
     private static String render(String singular, String plural, String table, String component, List<Field> fields,
-                                 boolean virtual, boolean auth, String route) {
+                                 Map<String, Boolean> keptOff, boolean virtual, boolean auth, String route) {
         StringBuilder sortable = new StringBuilder("\"id\""), columns = new StringBuilder(), rules = new StringBuilder();
         StringBuilder search = new StringBuilder(), bools = new StringBuilder();
         for (Field f : fields) {
@@ -275,8 +290,15 @@ public final class CrudScaffold {
                 bools.append("    if (clean.containsKey(\"").append(f.name).append("\")) clean.put(\"").append(f.name)
                     .append("\", listOf(\"1\", \"true\").contains(str(clean.get(\"").append(f.name).append("\"))));\n");
             }
-            search.append(search.length() == 0 ? "q.where(" : ".orWhere(").append('"').append(f.name).append("\", \"LIKE\", like)");
+            boolean text = f.type.equals("string") || f.type.equals("text") || f.type.equals("email");
+            if (!text && !f.required) bools.append("    if (str(clean.get(\"").append(f.name).append("\")).isEmpty()) clean.put(\"").append(f.name).append("\", null);\n");
+            // A LIKE on a number is an error on PostgreSQL
+            if (text) search.append(search.length() == 0 ? "q.where(" : ".orWhere(").append('"').append(f.name).append("\", \"LIKE\", like)");
         }
+        List<String> left = new ArrayList<>();
+        for (Map.Entry<String, Boolean> c : keptOff.entrySet()) left.add(c.getKey() + (c.getValue() ? " (can't be empty)" : ""));
+        String note = left.isEmpty() ? "" : "    // Left out, as they hold secrets or rights: " + String.join(", ", left) + ".\n"
+            + (keptOff.containsValue(true) ? "    // A new row needs a value for what can't be empty: set it here, as in clean.put(\"name\", value);\n" : "");
         int perPage = virtual ? VIRTUAL_ROWS : PER_PAGE;
         String reload = "var res = list" + plural + "(search, sortBy, sortDir, %s, perPage); items = get(res, \"items\"); total = get(res, \"total\"); page = get(res, \"page\"); lastPage = get(res, \"lastPage\");";
         String sort = "sortDir = eq(sortBy, %1$s) && eq(sortDir, \"asc\") ? \"desc\" : \"asc\"; sortBy = %1$s; " + String.format(reload, "1").replace("%", "%%");
@@ -292,7 +314,8 @@ public final class CrudScaffold {
             .replace("@TOP_STATE@", virtual ? "    int top = state(0);\n" : "")
             .replace("@AUTH@", auth ? "@Auth\n" : "")
             .replace("@ROUTE@", route != null ? "@Route(\"/" + route + "\")\n" : "")
-            .replace("@BOOLS@", bools).replace("@SEARCH@", search).replace("@SORTABLE@", sortable).replace("@COLUMNS@", columns).replace("@RULES@", rules)
+            .replace("@BOOLS@", bools).replace("@LEFT_OUT@", note).replace("@SEARCH@", search.length() == 0 ? "" : FILTER.replace("@BY@", search))
+            .replace("@OWN@", ".select(" + sortable + ")").replace("@SORTABLE@", sortable).replace("@COLUMNS@", columns).replace("@RULES@", rules)
             .replace("@PER_PAGE@", String.valueOf(perPage)).replace("@MAX_PER_PAGE@", String.valueOf(VIRTUAL_ROWS))
             .replace("@ROW@", String.valueOf(ROW_HEIGHT)).replace("@WINDOW@", String.valueOf(WINDOW))
             .replace("@SPAN@", String.valueOf(fields.size() + 2))
@@ -300,6 +323,14 @@ public final class CrudScaffold {
             .replace("@LOWER@", Character.toLowerCase(singular.charAt(0)) + singular.substring(1));
         return page;
     }
+
+    private static final String FILTER = String.join("\n",
+        "    if (!trim(search).isEmpty()) {",
+        "        String like = \"%\" + trim(search) + \"%\";",
+        "        found.whereGroup(q -> @BY@);",
+        "        rows.whereGroup(q -> @BY@);",
+        "    }",
+        "");
 
     private static final String HEAD = String.join("\n",
         "private Map<String, String> @LOWER@Rules() {",
@@ -314,13 +345,8 @@ public final class CrudScaffold {
         "    String dir = eq(lower(sortDir), \"asc\") ? \"ASC\" : \"DESC\";",
         "    int size = Math.max(1, Math.min(@MAX_PER_PAGE@, perPage));",
         "    LynDb.Query found = LynDb.table(\"@TABLE@\");",
-        "    LynDb.Query rows = LynDb.table(\"@TABLE@\");",
-        "    if (!trim(search).isEmpty()) {",
-        "        String like = \"%\" + trim(search) + \"%\";",
-        "        found.whereGroup(q -> @SEARCH@);",
-        "        rows.whereGroup(q -> @SEARCH@);",
-        "    }",
-        "    int total = found.count();",
+        "    LynDb.Query rows = LynDb.table(\"@TABLE@\")@OWN@;",
+        "@SEARCH@    int total = found.count();",
         "    int lastPage = Math.max(1, ceilDiv(total, size));",
         "    int at = Math.max(1, Math.min(lastPage, page));",
         "    return mapOf(\"items\", rows.orderBy(by, dir).limit(size).offset((at - 1) * size).get(),",
@@ -331,13 +357,13 @@ public final class CrudScaffold {
         "@AUTH@@RateLimit(max = 60, per = 60)",
         "public Map<String, Object> save@SINGULAR@(Map<String, Object> input) {",
         "    Map<String, Object> clean = validate(input, @LOWER@Rules());",
-        "@BOOLS@    int id = toInt(get(input, \"id\"));",
+        "@BOOLS@@LEFT_OUT@    int id = toInt(get(input, \"id\"));",
         "    if (id > 0) {",
         "        LynDb.table(\"@TABLE@\").where(\"id\", id).update(clean);",
-        "        return LynDb.table(\"@TABLE@\").where(\"id\", id).first();",
+        "        return LynDb.table(\"@TABLE@\")@OWN@.where(\"id\", id).first();",
         "    }",
         "    Long created = LynDb.table(\"@TABLE@\").insert(clean);",
-        "    return LynDb.table(\"@TABLE@\").where(\"id\", created).first();",
+        "    return LynDb.table(\"@TABLE@\")@OWN@.where(\"id\", created).first();",
         "}",
         "",
         "@AUTH@@RateLimit(max = 30, per = 60)",
