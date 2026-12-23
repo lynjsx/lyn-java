@@ -2,11 +2,14 @@ package dev.lyn.schedule;
 
 import dev.lyn.cache.LynCache;
 import dev.lyn.studio.Activity;
+import dev.lyn.studio.Mask;
+import dev.lyn.util.LogText;
 
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -20,11 +23,16 @@ public final class LynSchedule {
         private final Runnable action;
         private volatile int overlapMinutes = 0;
         private volatile boolean oneServer = false;
+        /** What is wrong with the time it was given, when that isn't one. */
+        private final String wrongTime;
 
-        public Task(String name, String expression, Runnable action) {
+        public Task(String name, String expression, Runnable action) { this(name, expression, action, null); }
+
+        private Task(String name, String expression, Runnable action, String wrongTime) {
             this.name = name;
             this.expression = expression;
             this.action = action;
+            this.wrongTime = wrongTime;
         }
 
         public String name() { return name; }
@@ -56,11 +64,11 @@ public final class LynSchedule {
         /** Notes a run that another process did for this one. */
         public void ran(Activity.LastRun run) { this.last = run; }
 
-        /** Why the scheduler can't run it: its expression can't be read. Null when it can. */
-        public String problem() { return LynSchedule.problem(expression); }
+        /** Why the scheduler can't run it: its expression or its time can't be read. Null when it can. */
+        public String problem() { return wrongTime != null ? wrongTime : LynSchedule.problem(expression); }
 
         /** The next minute after {@code now} its expression matches, or null when there is none within four years. */
-        public ZonedDateTime nextRun(ZonedDateTime now) { return LynSchedule.nextRun(expression, now); }
+        public ZonedDateTime nextRun(ZonedDateTime now) { return problem() != null ? null : LynSchedule.nextRun(expression, now); }
     }
 
     private static final List<Task> TASKS = new CopyOnWriteArrayList<>();
@@ -68,26 +76,32 @@ public final class LynSchedule {
     private LynSchedule() {}
 
     public static List<Task> tasks() { return Collections.unmodifiableList(new ArrayList<>(TASKS)); }
-    public static Task cron(String name, String expr, Runnable action) {
-        Task t = new Task(name, expr, action);
+    /** One that can't be read doesn't stop the app: the task never runs, and the terminal and Studio say why. The others run. */
+    public static Task cron(String name, String expr, Runnable action) { return add(new Task(name, expr, action)); }
+
+    private static Task add(Task t) {
         TASKS.add(t);
         String problem = t.problem();
-        if (problem != null) System.err.println("[lyn] the scheduled task " + dev.lyn.util.LogText.line(name) + " never runs: " + dev.lyn.util.LogText.line(problem));
+        if (problem != null) System.err.println("[lyn] the scheduled task " + LogText.line(t.name()) + " never runs: " + LogText.line(problem));
         return t;
+    }
+
+    private static final Pattern TIME = Pattern.compile("\\s*(\\d{1,2}):(\\d{1,2})\\s*");
+
+    private static Task at(String name, String hhmm, String days, Runnable action) {
+        Matcher m = TIME.matcher(String.valueOf(hhmm));
+        if (m.matches() && Integer.parseInt(m.group(1)) < 24 && Integer.parseInt(m.group(2)) < 60) {
+            return cron(name, Integer.parseInt(m.group(2)) + " " + Integer.parseInt(m.group(1)) + " " + days, action);
+        }
+        return add(new Task(name, hhmm + " " + days, action, "\"" + hhmm + "\" isn't a time of the day (HH:MM, 00:00 to 23:59)"));
     }
     public static Task everyMinute(String name, Runnable action) { return cron(name, "* * * * *", action); }
     public static Task everyFiveMinutes(String name, Runnable action) { return cron(name, "*/5 * * * *", action); }
     public static Task hourly(String name, int minute, Runnable action) { return cron(name, minute + " * * * *", action); }
 
-    public static Task dailyAt(String name, String hhmm, Runnable action) {
-        String[] p = hhmm.split(":", 2);
-        return cron(name, Integer.parseInt(p[1]) + " " + Integer.parseInt(p[0]) + " * * *", action);
-    }
+    public static Task dailyAt(String name, String hhmm, Runnable action) { return at(name, hhmm, "* * *", action); }
 
-    public static Task weekly(String name, int dayOfWeek, String hhmm, Runnable action) {
-        String[] p = hhmm.split(":", 2);
-        return cron(name, Integer.parseInt(p[1]) + " " + Integer.parseInt(p[0]) + " * * " + dayOfWeek, action);
-    }
+    public static Task weekly(String name, int dayOfWeek, String hhmm, Runnable action) { return at(name, hhmm, "* * " + dayOfWeek, action); }
 
     /**
      * True if the entry should run in the minute containing {@code time}, read as wall-clock time in its zone.
@@ -177,19 +191,25 @@ public final class LynSchedule {
     }
 
     public static List<Task> dueTasks(ZonedDateTime time) {
-        return TASKS.stream().filter(t -> matches(t.expression(), time)).collect(Collectors.toList());
+        return TASKS.stream().filter(t -> t.problem() == null && matches(t.expression(), time)).collect(Collectors.toList());
     }
 
     public static List<String> runDue() { return runDue(ZonedDateTime.now()); }
 
     /**
      * Runs the tasks that are due, each also when one before it failed. What the first of those threw is thrown when all
-     * have run, with that of the others as its suppressed ones.
+     * have run, with that of the others as its suppressed ones. A task that can't be told when to run is noted as failed.
      */
     public static List<String> runDue(ZonedDateTime time) {
         List<String> ran = new ArrayList<>();
         Throwable failed = null;
-        for (Task t : dueTasks(time)) {
+        for (Task t : tasks()) {
+            String problem = t.problem();
+            if (problem != null) {
+                didntRun(t, problem);
+                continue;
+            }
+            if (!matches(t.expression(), time)) continue;
             try {
                 if (runLocked(t, time)) ran.add(t.name());
             } catch (Throwable e) {
@@ -208,16 +228,24 @@ public final class LynSchedule {
      * lock is taken as the scheduler takes it; {@link Task#onOneServer} isn't asked, and the scheduler still runs the task
      * when it is due. False when it wasn't run because it is still running; what the task throws comes out.
      */
-    public static boolean runNow(Task t) { return runUnlessGoing(t, () -> { }); }
+    public static boolean runNow(Task t) { return runNow(t, UUID.randomUUID().toString(), () -> { }); }
 
-    /** {@link #runNow(Task)}, with {@code starts} called when it may run and has its lock against overlapping, if it takes one. */
-    public static boolean runNow(Task t, Runnable starts) { return runUnlessGoing(t, starts); }
+    /**
+     * {@link #runNow(Task)}, with {@code starts} called when it may run and has its lock against overlapping, if it takes
+     * one. {@code mark} is what the lock holds, unlike any other run's: for {@link #endedBadly}.
+     */
+    public static boolean runNow(Task t, String mark, Runnable starts) { return runUnlessGoing(t, mark, starts); }
 
-    /** Gives back the lock of a task whose process ended while it ran: nobody else will before it expires. */
-    public static void endedBadly(Task t) {
+    /**
+     * Gives back the lock of a run whose process ended while it ran: nobody else will before it expires. Only while it is
+     * still that run's: after the lock expired, another run may have taken it.
+     */
+    public static void endedBadly(Task t, String mark) {
         LynCache.Store store = LynCache.store();
-        if (!t.overlaps() && store.shared()) store.forget("lyn:schedule:running:" + lockName(t));
+        if (!t.overlaps() && store.shared()) store.forget(RUNNING + lockName(t), mark);
     }
+
+    private static final String RUNNING = "lyn:schedule:running:";
 
     private static volatile boolean warnedUnshared;
 
@@ -231,22 +259,52 @@ public final class LynSchedule {
         }
         if (t.runsOnOneServer()) {
             String minute = time.withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime().withSecond(0).withNano(0).toString();
-            if (!store.add("lyn:schedule:ran:" + lockName(t) + ":" + minute, 1, 3600)) return false;
+            if (!locked(t, store, "lyn:schedule:ran:" + lockName(t) + ":" + minute, 1, 3600)) return false;
         }
-        return runUnlessGoing(t, () -> { });
+        return runNow(t);
     }
 
-    private static boolean runUnlessGoing(Task t, Runnable starts) {
+    /** Takes a lock of the task. When the store can't be asked, the run is noted as failed: nobody knows whether it may run. */
+    private static boolean locked(Task t, LynCache.Store store, String key, Object value, int seconds) {
+        try {
+            return store.add(key, value, seconds);
+        } catch (RuntimeException e) {
+            String why = "its lock can't be taken: " + e.getMessage();
+            didntRun(t, "Not run: " + why);
+            throw new IllegalStateException("the scheduled task " + t.name() + " didn't run: " + why, e);
+        }
+    }
+
+    private static boolean runUnlessGoing(Task t, String mark, Runnable starts) {
         LynCache.Store store = LynCache.store();
-        String running = "lyn:schedule:running:" + lockName(t);
-        if (!t.overlaps() && !store.add(running, 1, t.overlapMinutes * 60)) return false;
+        String running = RUNNING + lockName(t);
+        boolean locks = !t.overlaps();
+        if (locks && !locked(t, store, running, mark, t.overlapMinutes * 60)) return false;
+        AtomicBoolean held = new AtomicBoolean(locks);
+        Runnable release = () -> {
+            if (!held.getAndSet(false)) return;
+            try {
+                store.forget(running, mark);
+            } catch (RuntimeException e) { // it expires by itself; what the task did counts
+                System.err.println("[lyn] the lock of the scheduled task " + LogText.line(t.name()) + " stays until it expires: " + LogText.line(e.getMessage()));
+            }
+        };
         try {
             starts.run();
-            noted(t);
+            noted(t, release);
         } finally {
-            if (!t.overlaps()) store.forget(running);
+            release.run();
         }
         return true;
+    }
+
+    /** Notes for Studio that a run failed that this process didn't see begin or end, and why. */
+    public static void didntRun(Task t, String reason) {
+        List<Task> tasks = tasks();
+        Activity store = Activity.keeping();
+        Activity.Run run = store == null || !tasks.contains(t) ? null : store.runStarted(keys(tasks).get(tasks.indexOf(t)));
+        t.last = Activity.LastRun.failed(Activity.now(), Mask.message(reason));
+        if (run != null) run.ended(t.last, keys(tasks));
     }
 
     /** Names needn't be unique: the second task of a name has locks of its own. */
@@ -266,8 +324,8 @@ public final class LynSchedule {
         return Activity.taskKeys(names);
     }
 
-    /** Runs the task, and notes for Studio that it runs and how it ended. */
-    private static void noted(Task t) {
+    /** Runs the task, and notes for Studio that it runs and how it ended. Its lock is free when that can be seen. */
+    private static void noted(Task t, Runnable release) {
         List<Task> tasks = tasks();
         int at = tasks.indexOf(t);
         Activity store = at < 0 ? null : Activity.keeping();
@@ -281,7 +339,9 @@ public final class LynSchedule {
             failed = e;
             throw e;
         } finally {
-            t.last = Activity.LastRun.ended(started, System.nanoTime() - t0, failed);
+            Activity.LastRun ended = Activity.LastRun.ended(started, System.nanoTime() - t0, failed);
+            release.run();
+            t.last = ended;
             t.going.decrementAndGet();
             if (run != null) run.ended(t.last, keys(tasks()));
         }

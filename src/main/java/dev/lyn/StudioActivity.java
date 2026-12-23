@@ -199,10 +199,11 @@ public final class StudioActivity {
     }
 
     private Map<String, Object> inAnotherProcess(String id, LynSchedule.Task task) throws IOException, InterruptedException {
-        Path dir = Files.createTempDirectory("lyn-run-now-"); // only this user can open it
+        Path dir = BuildDirs.temp(BuildDirs.RUN_NOW);
         Path file = dir.resolve("run.json");
+        String mark = UUID.randomUUID().toString();
         try {
-            Java8.writePrivate(file, LynJson.stringify(Java8.linkedMap("id", id)));
+            Java8.writePrivate(file, LynJson.stringify(Java8.linkedMap("id", id, "mark", mark)));
             List<String> cmd = new ArrayList<>(Collections.singletonList(Paths.get(System.getProperty("java.home"), "bin", "java").toString()));
             cmd.addAll(jvmOptions(java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments()));
             cmd.addAll(Arrays.asList("-cp", System.getProperty("java.class.path"), "dev.lyn.cli.LynCli", "schedule:run", "--studio=" + file,
@@ -214,23 +215,32 @@ public final class StudioActivity {
             log(p.getErrorStream(), System.err);
             while (true) {
                 boolean ended = p.waitFor(50, TimeUnit.MILLISECONDS);
-                Map<String, Object> res = read(file);
+                Map<String, Object> res;
+                try {
+                    res = read(file);
+                } catch (NoSuchFileException removed) {
+                    if (!ended) continue;
+                    LynSchedule.endedBadly(task, mark);
+                    LynSchedule.didntRun(task, FILE_REMOVED);
+                    return result("failed", null, FILE_REMOVED);
+                }
                 Object status = res == null ? null : res.get("status");
                 if (status != null && !status.equals("running")) { // (the process may go on, for threads the task started)
                     if (res.get("startedAt") instanceof Number) task.ran(Activity.LastRun.of(res));
                     return result(String.valueOf(status), res.get("durationMs"), res.get("error"));
                 }
                 if (ended) {
-                    if (status != null) LynSchedule.endedBadly(task);
+                    if (status != null) LynSchedule.endedBadly(task, mark);
                     return result("failed", null, status != null ? "The task ended its process (exit code " + p.exitValue() + ")"
                         : "The app ended before it ran the task (exit code " + p.exitValue() + "): the server's log may say why");
                 }
             }
         } finally {
-            Files.deleteIfExists(file);
-            Files.deleteIfExists(dir);
+            BuildDirs.release(dir);
         }
     }
+
+    private static final String FILE_REMOVED = "The task removed the file Studio keeps for this run";
 
     private static Map<String, Object> read(Path file) throws IOException {
         try {
@@ -268,7 +278,8 @@ public final class StudioActivity {
      * @param load loads the app, which registers its tasks
      */
     public static int runOne(Path file, Path cacheDir, Runnable load) throws IOException {
-        String id = String.valueOf(LynJson.parseObject(Java8.readString(file)).get("id"));
+        Map<String, Object> request = LynJson.parseObject(Java8.readString(file));
+        String id = String.valueOf(request.get("id"));
         try {
             load.run();
         } catch (Throwable e) {
@@ -287,11 +298,12 @@ public final class StudioActivity {
             }
             boolean ran;
             try {
-                ran = LynSchedule.runNow(t, () -> {
+                ran = LynSchedule.runNow(t, String.valueOf(request.get("mark")), () -> {
                     try { answer(file, "running", null, null, null); } catch (IOException e) { throw new UncheckedIOException(e); }
                 });
             } catch (Throwable e) {
-                if (t.lastRun() == null) { // the lock couldn't be asked for
+
+                if (t.lastRun() == null) { // it can't write how it goes
                     answer(file, "failed", null, null, Mask.message(e));
                     return 1;
                 }

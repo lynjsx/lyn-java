@@ -238,6 +238,9 @@ public final class Activity {
             return new LastRun(startedAt / 1_000_000, Profiler.round(nanos / 1e6), failed == null ? null : Mask.message(failed));
         }
 
+        /** One that ended before the task began. */
+        public static LastRun failed(long startedAt, String why) { return new LastRun(startedAt / 1_000_000, null, why); }
+
         /** What {@link #toMap} made. */
         public static LastRun of(Map<String, Object> m) {
             Object ms = m.get("durationMs"), error = m.get("error");

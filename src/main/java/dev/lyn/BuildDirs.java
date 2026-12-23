@@ -26,9 +26,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>A JVM killed outright (kill -9, a crash, an IDE's hard stop) runs no shutdown hook. Each directory therefore
  * holds an OS file lock for its whole life, and the first build in a JVM deletes the {@code lynj-build-*}
  * directories whose lock nobody holds any more: those left behind by dead processes, never one still in use.
+ * The folders of Studio's Run now and of demos ({@link #temp}) are kept and swept in the same way.
  */
-final class BuildDirs {
+public final class BuildDirs {
     static final String PREFIX = "lynj-build-";
+    /** The request of Studio's Run now, which the task's process reads: the server's end doesn't delete it. */
+    static final String RUN_NOW = "lyn-run-now-";
+    public static final String DEMO = "lyn-studio-demo-";
     static final String LOCK_FILE = ".lynj-build.lock";
     /** A directory younger than this may belong to a process that has created it but not yet locked it. */
     private static final long SWEEP_MIN_AGE_MS = 60_000L;
@@ -50,12 +54,23 @@ final class BuildDirs {
 
     /** Creates and locks a fresh build directory with its {@code dev/lyn/compiled} source folder. */
     static Path create(int buildId) {
-        Path dir;
+        Path dir = null;
         try {
-            dir = Files.createTempDirectory(PREFIX + buildId + "-");
+            dir = temp(PREFIX + buildId + "-");
+            Files.createDirectories(dir.resolve("dev/lyn/compiled"));
+            return dir;
         } catch (IOException e) {
+            release(dir);
             throw new RuntimeException("Cannot create compile directory", e);
         }
+    }
+
+    /**
+     * A new temporary folder that only this user can open; {@link #release} deletes it. When this process is killed before
+     * that, the next one that makes such a folder does.
+     */
+    public static Path temp(String prefix) throws IOException {
+        Path dir = Files.createTempDirectory(prefix);
         if (SWEPT.compareAndSet(false, true)) sweepAbandoned(tempRoot(), ownerOf(dir));
         try {
             FileChannel ch = FileChannel.open(dir.resolve(LOCK_FILE), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -65,16 +80,15 @@ final class BuildDirs {
             } catch (IOException | RuntimeException lockUnsupported) {
                 // some filesystems have no locks: the directory is still deleted on release and at exit
             }
-            Files.createDirectories(dir.resolve("dev/lyn/compiled"));
             return dir;
         } catch (IOException e) {
             release(dir);
-            throw new RuntimeException("Cannot create compile directory", e);
+            throw e;
         }
     }
 
     /** Unlocks and deletes a build directory. Safe to call twice. */
-    static void release(Path dir) {
+    public static void release(Path dir) {
         if (dir == null) return;
         FileChannel ch = LIVE.remove(dir);
         if (ch != null) {
@@ -84,7 +98,7 @@ final class BuildDirs {
     }
 
     static void releaseAll() {
-        for (Path dir : LIVE.keySet()) release(dir);
+        for (Path dir : LIVE.keySet()) if (!dir.getFileName().toString().startsWith(RUN_NOW)) release(dir);
     }
 
     static int liveCount() {
@@ -100,7 +114,7 @@ final class BuildDirs {
     }
 
     /**
-     * Deletes the {@code lynj-build-*} directories under root that another process left behind: each holds a lock file
+     * Deletes the {@code lynj-build-*} directories (and those of {@link #RUN_NOW}, {@link #DEMO}) under root that another process left behind: each holds a lock file
      * whose lock is free. Directories without one (made by older lyn-java versions) are left alone, since nothing shows
      * whether they are still in use. Returns how many were deleted.
      */
@@ -124,7 +138,7 @@ final class BuildDirs {
         if (me == null) return 0;
         int deleted = 0;
         long cutoff = System.currentTimeMillis() - SWEEP_MIN_AGE_MS;
-        try (DirectoryStream<Path> ds = Files.newDirectoryStream(root, PREFIX + "*")) {
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(root, "{" + PREFIX + "," + RUN_NOW + "," + DEMO + "}*")) {
             for (Path dir : ds) {
                 // never open the lock file of this JVM's own directories: on POSIX systems closing any channel to a
                 // file drops every lock this process holds on it

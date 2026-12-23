@@ -1,5 +1,6 @@
 package dev.lyn.studio;
 
+import dev.lyn.BuildDirs;
 import dev.lyn.LynConfig;
 import dev.lyn.LynProject;
 import dev.lyn.LynProject.PageRoute;
@@ -75,11 +76,12 @@ public final class RemoteDemo {
 
     static String run(String title, String component, String demo, long limitMs, long maxBytes, String os, String sandbox) {
         if (sandbox == null) throw new IllegalStateException(NO_SANDBOX);
-        Path dir = null;
+        Path made = null, dir;
         Process p = null;
         try {
             // The real path: a compiler and a demo would see two when the temporary folder is a symlink
-            dir = Files.createTempDirectory("lyn-studio-demo").toRealPath();
+            made = BuildDirs.temp(BuildDirs.DEMO);
+            dir = made.toRealPath();
             Path ui = Files.createDirectories(dir.resolve("ui"));
             Files.createDirectories(dir.resolve("tmp"));
             Java8.writeString(ui.resolve("component.lynj"), component);
@@ -112,7 +114,7 @@ public final class RemoteDemo {
             throw new IllegalStateException(Thread.currentThread().isInterrupted() ? "The demo was stopped: " + NOBODY_WAITS : "The demo could not be run: " + e.getMessage(), e);
         } finally {
             if (p != null) p.destroyForcibly();
-            if (dir != null) deleteTree(dir);
+            BuildDirs.release(made);
         }
     }
 
@@ -210,13 +212,6 @@ public final class RemoteDemo {
         return said.isEmpty() ? "it said nothing" : Mask.cut(said, 4000);
     }
 
-    private static void deleteTree(Path dir) {
-        try (java.util.stream.Stream<Path> s = Files.walk(dir)) {
-            s.sorted(Comparator.reverseOrder()).forEach(f -> {
-                try { Files.deleteIfExists(f); } catch (IOException leftForTheSystem) { /* a temporary folder */ }
-            });
-        } catch (IOException leftForTheSystem) { /* a temporary folder */ }
-    }
 
     // ---------------------------------------------------------------------------------------------
     // In the other process
