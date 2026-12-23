@@ -16,7 +16,7 @@ import static dev.lyn.TestKit.*;
 public final class MaskTest {
     private MaskTest() {}
 
-    public static int runAll() throws Exception { return run(MaskTest::addresses, MaskTest::settings, MaskTest::recorded, MaskTest::numbers, MaskTest::longStatements); }
+    public static int runAll() throws Exception { return run(MaskTest::addresses, MaskTest::settings, MaskTest::recorded, MaskTest::numbers, MaskTest::longStatements, MaskTest::addressesInAddresses); }
 
     private static final String T = Mask.TEXT;
 
@@ -105,5 +105,30 @@ public final class MaskTest {
         String wide = Java8.repeat("\uD83D\uDE00", 100_000);
         eq(wide, Profiler.sql(wide, none), "characters are counted, not halves of them");
         ok(Profiler.sql(wide + "x", none).startsWith(wide + "…"), "and none is cut in two");
+    }
+
+    /** An address in an address keeps its secret too, encoded once or several times. */
+    private static void addressesInAddresses() throws Exception {
+        eq("/a?page=1#token=x", Mask.url("/a?page=1#token=x"), "only a query");
+        eq("/a?api_key=" + T + "&x=1&reset%5Ftoken=" + T, Mask.url("/a?api_key=1&x=1&reset%5Ftoken=2"), "names that say it");
+        eq("/a?token=&b", Mask.url("/a?token=&b"), "nothing to hide");
+        String[] secret = { "/x?token=abc", "%2Fx%3Ftoken%3Dabc", "%252Fx%253Fa%253D1%2526token%253Dabc", "/x?a=1%26token=abc", "%2525252525252Fx" };
+        String[] plain = { "/x?page=2", "%2Fx%3Fpage%3D2", "100%25", "a%", "a%zz", "%2Ftoken%3Dabc", "/x?token=", "a+b" };
+        for (String next : secret) eq("/login?next=" + T + "&b=2", Mask.url("/login?next=" + next + "&b=2"), next);
+        for (String next : plain) eq("/login?next=" + next + "&b=2", Mask.url("/login?next=" + next + "&b=2"), next);
+
+        // In what the profiler keeps: the address, headers, a form's fields, JSON, and an answer
+        LynApp app = app("ui/api/in.lynj", "@Route(value = \"/api/in\", methods = {\"GET\", \"POST\"})\npublic LynResponse in(LynRequest req) { return LynResponse.text(\"see /login?next=/reset?token=abc5678 now\", 200); }");
+        for (int i = 0; i < 3; i++) {
+            String next = new String[] { "/reset?token=abc5678", "%2Freset%3Ftoken%3Dabc5678", "%252Freset%253Ftoken%253Dabc5678" }[i];
+            send(app, "127.0.0.1", "/api/in?next=" + next, map("next", next, "in", map("url", "https://x.example/login?next=" + next)), "Referer", "http://localhost/login?next=" + next);
+            String kept = LynJson.stringify(last(app));
+            hasNot(kept, "abc5678", next);
+            has(kept, "/login?next=" + T, "the rest stays");
+            send(app, "127.0.0.1", "/api/in", "a=1&next=" + next, "Content-Type", "application/x-www-form-urlencoded");
+            hasNot(LynJson.stringify(last(app)), "abc5678", "a form: " + next);
+        }
+        send(app, "127.0.0.1", "/api/in?next=/shop?page=2", null, "Referer", "http://localhost/shop?next=%2Fshop%3Fpage%3D2");
+        has(LynJson.stringify(last(app)), "/shop?page=2", "an address without one stays");
     }
 }

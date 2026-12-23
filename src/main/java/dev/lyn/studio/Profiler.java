@@ -49,9 +49,9 @@ public final class Profiler {
     /** A list or an object under a name in text: where it ends isn't known. */
     private static final Pattern LIST_IN_TEXT = Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*+)\"\\s*:\\s*[\\[{]");
     /** A URL's or a form's name=value, whose name may be percent-encoded. */
-    private static final Pattern PAIR_IN_TEXT = Pattern.compile("((?:^|[?&;\\s])([^=&?;\\s\"<>]{1,200})=)[^&;\\s\"<>]+");
+    private static final Pattern PAIR_IN_TEXT = Pattern.compile("((?:^|[?&;\\s])([^=&?;\\s\"<>]{1,200})=)([^&;\\s\"<>]+)");
     /** A page's field or meta tag. */
-    private static final Pattern FIELD_IN_TEXT = Pattern.compile("(\\bname=\"([^\"]*)\"[^<>]*?\\s(?:value|content)=\")[^\"]+");
+    private static final Pattern FIELD_IN_TEXT = Pattern.compile("(\\bname=\"([^\"]*)\"[^<>]*?\\s(?:value|content)=\")([^\"]+)");
     private static final Pattern HASH_OR_JWT = Pattern.compile("\\$(?:2[abxy]|argon2id?)\\$[^\\s\"'<>&]+|\\bpbkdf2\\$[^\\s\"'<>&]+|\\beyJ[\\w-]+\\.[\\w-]+\\.[\\w-]*");
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final SecureRandom RNG = new SecureRandom();
@@ -215,7 +215,7 @@ public final class Profiler {
         return cut(HASH_OR_JWT.matcher(s).replaceAll(MASK), max);
     }
 
-    /** Hides what follows group 1 where group 2 is a sensitive name. */
+    /** Hides group 3, which follows group 1, where group 2 is a sensitive name or it is an address with a secret of its own. */
     private static String hideNamed(Pattern named, String text) {
         StringBuffer out = new StringBuffer();
         Matcher m = named.matcher(text);
@@ -224,7 +224,7 @@ public final class Profiler {
             if (name.indexOf('%') >= 0) {
                 try { name = java.net.URLDecoder.decode(name, "UTF-8"); } catch (java.io.UnsupportedEncodingException | IllegalArgumentException asItIs) { /* not an escape */ }
             }
-            m.appendReplacement(out, Matcher.quoteReplacement(isSensitiveKey(name) ? m.group(1) + MASK : m.group()));
+            m.appendReplacement(out, Matcher.quoteReplacement(isSensitiveKey(name) || Mask.holdsSecret(m.group(3)) ? m.group(1) + MASK : m.group()));
         }
         return m.appendTail(out).toString();
     }
@@ -362,7 +362,9 @@ public final class Profiler {
         if (value == null || value instanceof Number || value instanceof Boolean) return value;
         if (value instanceof CharSequence || value instanceof Character) {
             // Masked before it is cut: the end of an address would be missing, and its password there in part
-            String text = value.toString();
+            String text = value.toString(), masked = Mask.url(text); // (a field can be an address with a secret: next=/reset?token=abc)
+            if (masked.equals(text) && Mask.holdsSecret(text)) return MASK;
+            text = masked;
             return cut(forget(text.length() > MAX_PARSED_RESPONSE ? text.substring(0, MAX_PARSED_RESPONSE) : text, secrets), 1024);
         }
         if (depth > 6) return "…";

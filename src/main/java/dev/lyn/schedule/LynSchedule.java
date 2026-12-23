@@ -67,7 +67,7 @@ public final class LynSchedule {
         /** Why the scheduler can't run it: its expression or its time can't be read. Null when it can. */
         public String problem() { return wrongTime != null ? wrongTime : LynSchedule.problem(expression); }
 
-        /** The next minute after {@code now} its expression matches, or null when there is none within four years. */
+        /** The next minute after {@code now} its expression matches, or null when it never matches. */
         public ZonedDateTime nextRun(ZonedDateTime now) { return problem() != null ? null : LynSchedule.nextRun(expression, now); }
     }
 
@@ -171,11 +171,11 @@ public final class LynSchedule {
         return new long[] { hi, after - before, before };
     }
 
-    /** The next minute after {@code now} the expression matches, or null when there is none within four years. */
+    /** The next minute after {@code now} the expression matches, or null when it never matches. */
     public static ZonedDateTime nextRun(String expression, ZonedDateTime now) {
         if (problem(expression) != null) return null;
         String[] fields = expression.trim().split("\\s+");
-        ZonedDateTime t = now.truncatedTo(ChronoUnit.MINUTES).plusMinutes(1), end = now.plusYears(4);
+        ZonedDateTime t = now.truncatedTo(ChronoUnit.MINUTES).plusMinutes(1), end = now.plusYears(9); // (29 February can be eight years away)
         while (!t.isAfter(end)) {
             // A day that can't match is skipped whole. The day after one that can isn't: its first minute may be the one
             // after a change of the clocks, where a task of the skipped minutes runs

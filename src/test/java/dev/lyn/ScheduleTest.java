@@ -17,7 +17,7 @@ public final class ScheduleTest {
     private ScheduleTest() {}
 
     public static int runAll() throws Exception {
-        return run(ScheduleTest::timesThatArent, ScheduleTest::problemsAreNoted, ScheduleTest::aLockThatCantBeTaken, ScheduleTest::aLockThatExpired,
+        return run(ScheduleTest::nextRunIsTheFirstDueMinute, ScheduleTest::timesThatArent, ScheduleTest::problemsAreNoted, ScheduleTest::aLockThatCantBeTaken, ScheduleTest::aLockThatExpired,
             ScheduleTest::freeBeforeItShows, ScheduleTest::aTaskThatDeletesItsRequest, ScheduleTest::folderOfADeadServer);
     }
 
@@ -202,5 +202,25 @@ public final class ScheduleTest {
         ok(Files.exists(mine) && !Files.exists(demo), "when the server stops, the task's process may still have to read its request");
         BuildDirs.release(mine);
         ok(!Files.exists(mine), "it goes when it has ended");
+    }
+
+    /** The next run is the first minute that is due, on the nights the clocks change too (Lord Howe's move by 30 minutes). */
+    private static void nextRunIsTheFirstDueMinute() {
+        String[] nights = { "2026-03-07T23:00 America/New_York", "2026-10-31T23:00 America/New_York", "2026-04-04T23:00 Australia/Lord_Howe", "2026-10-03T23:00 Australia/Lord_Howe",
+            "2026-09-05T22:00 America/Santiago", "2026-05-01T23:00 +05:45" };
+        for (String night : nights) {
+            java.time.ZoneId zone = java.time.ZoneId.of(night.split(" ")[1]);
+            java.time.ZonedDateTime start = java.time.LocalDateTime.parse(night.split(" ")[0]).atZone(zone).plusSeconds(17);
+            for (String line : new String[] { "0 0 * * *", "45 1 * * *", "30 2 * * *", "*/7 * * * *", "15 */2 * * *", "10-20 1,2 * * 0", "0 1-4 */2 * 1" }) {
+                for (int after = 0; after < 5 * 60; after += 41) {
+                    java.time.ZonedDateTime now = start.plusMinutes(after), want = now.plusSeconds(43);
+                    while (!LynSchedule.matches(line, want)) want = want.plusMinutes(1);
+                    eq(want, LynSchedule.nextRun(line, now), line + " after " + now);
+                }
+            }
+        }
+        java.time.ZonedDateTime late = java.time.ZonedDateTime.parse("2096-03-01T00:00Z");
+        eq(java.time.ZonedDateTime.parse("2104-02-29T00:00Z"), LynSchedule.nextRun("0 0 29 2 *", late), "2100 is no leap year");
+        eq(null, LynSchedule.nextRun("0 0 31 2 *", late), "a day that never comes");
     }
 }

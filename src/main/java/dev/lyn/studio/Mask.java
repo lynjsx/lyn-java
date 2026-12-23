@@ -5,6 +5,7 @@ import dev.lyn.util.Java8;
 
 import java.net.URLEncoder;
 import java.util.*;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -54,6 +55,39 @@ public final class Mask {
         if (text == null) return null;
         if (text.indexOf('@') >= 0) text = addresses(text);
         return PASSWORD.matcher(text).replaceAll("$1$2" + TEXT);
+    }
+
+    private static final Pattern QUERY_PAIR = Pattern.compile("([?&;])([^=&;?#\\s]+)=([^&;#\\s]+)");
+
+    /** The address without the values of secret names in its query: {@code /reset?token=}. In an address in it too: {@code /login?next=/reset?token=}. */
+    public static String url(String url) {
+        Matcher m = QUERY_PAIR.matcher(url);
+        StringBuffer out = new StringBuffer();
+        while (m.find()) {
+            m.appendReplacement(out, Matcher.quoteReplacement(isSecretName(decoded(m.group(2))) || holdsSecret(m.group(3)) ? m.group(1) + m.group(2) + "=" + TEXT : m.group()));
+        }
+        return m.appendTail(out).toString();
+    }
+
+    /** Whether the value of a query is an address with a secret in its own query, however often it is encoded. */
+    public static boolean holdsSecret(String value) {
+        for (int i = 0; i < 4; i++) {
+            for (Matcher m = QUERY_PAIR.matcher(value); m.find(); ) if (isSecretName(decoded(m.group(2)))) return true;
+            String plain = decoded(value);
+            if (plain.equals(value)) return false;
+            value = plain;
+        }
+        return true; // (encoded more often than any program does: what it says isn't known)
+    }
+
+    /** Without the escapes of an address; what is none stays (a "+" too). */
+    private static String decoded(String s) {
+        if (s.indexOf('%') < 0) return s;
+        try {
+            return java.net.URLDecoder.decode(s.replaceAll("%(?![0-9A-Fa-f]{2})", "%25").replace("+", "%2B"), "UTF-8");
+        } catch (java.io.UnsupportedEncodingException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** What a shell sets to a path, not to a secret, whatever the name looks like. */
