@@ -92,6 +92,7 @@ public final class LynJavaTestSuite {
         test("What an error tells: the developer's computer only, without passwords", () -> { assertions += ErrorDetailsTest.runAll(); });
         test("Passwords in what Studio shows and keeps", () -> { assertions += dev.lyn.studio.MaskTest.runAll(); });
         test("A database that can't be read, isn't there yet, or whose migration fails", () -> { assertions += DatabaseStateTest.runAll(); });
+        test("What a request costs: no query it does not need, one look at the disk", () -> { assertions += RequestWorkTest.runAll(); });
         test("What an app of 0.7.3 kept: its database, queue and cache", () -> { assertions += UpgradeTest.runAll(); });
         test("Accounts: the configured id, the console while they can't be read, sign in as", () -> { assertions += AdminAccountsTest.runAll(); });
         test("Queue: a late worker changes nothing, a job that can't be written is an error", () -> { assertions += QueueTest.runAll(); });

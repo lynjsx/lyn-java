@@ -1128,7 +1128,7 @@ public final class LynApp {
     }
 
     private LynResponse serveStatic(String path) {
-        if (!Files.isDirectory(config.publicDir) || path.contains("..") || path.indexOf('\0') >= 0 || path.contains("\\")) return null;
+        if (path.contains("..") || path.indexOf('\0') >= 0 || path.contains("\\")) return null;
         // //private/a.txt must not be another name for /private/a.txt, which a middleware may guard
         if (path.contains("//")) return null;
         String rel = path.startsWith("/") ? path.substring(1) : path;
@@ -1144,6 +1144,7 @@ public final class LynApp {
         } catch (InvalidPathException e) {
             return null; // a name this file system can't have
         }
+        // The one look at the disk that every page costs: a file in public/ goes before it, also one that is new
         if (!full.startsWith(pub) || !Files.isRegularFile(full)) return null;
         try {
             // Symlinks must not lead outside public/

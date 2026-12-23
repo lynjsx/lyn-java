@@ -326,7 +326,7 @@ public final class Permissions {
 
     public static boolean hasTables() {
         if (!useDb()) return false;
-        // Asked for on every page, and each question to a SQLite file runs the sqlite3 program
+        // Asked for by every page whose browser code asks, and each question to a SQLite file runs the sqlite3 program
         long generation = LynDb.generation(), now = System.currentTimeMillis();
         TablesSeen seen = tablesSeen;
         if (seen != null && seen.generation == generation && now - seen.at < DB_CACHE_MS && now >= seen.at) return seen.found;

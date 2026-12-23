@@ -364,7 +364,7 @@ public LynNode TaskCard(String id, String title, String plan) {
 ```
 
 - Both `isAllowed("key")` and `is_allowed("key")` work in top component bodies, inline JSX expressions, and Java server methods, supporting OR lists (`"tasks.edit|tasks.manage"`) and role wildcards (`"*"`, `"tasks.*"`, `"billing:*"`).
-- Rendered pages inject `<meta name="lyn-permissions" content='[...]'>` (merged automatically on SPA navigation) so browser islands evaluate permissions reactively without extra round-trips.
+- Pages whose browser code asks for a permission carry `<meta name="lyn-permissions" content='[...]'>` (merged automatically on SPA navigation) so browser islands evaluate permissions reactively without extra round-trips.
 
 See [Admin Console (/_lyn/admin) & Granular RBAC](admin.md) for Roles, User Groups, and the `/_lyn/admin#rbac` Access Control console.
 

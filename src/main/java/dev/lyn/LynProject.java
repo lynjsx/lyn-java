@@ -1333,7 +1333,7 @@ public final class LynProject {
 
     /**
      * What the page's own scripts show the visitor; null when the app has no permissions. While the database can't be read
-     * that is nothing: a page that needs no database is still served. The server's checks don't use this list.
+     * that is nothing: the page is still served. The server's checks don't use this list.
      */
     private static List<String> permissionsForBrowser(Object user) {
         try {
@@ -1362,7 +1362,8 @@ public final class LynProject {
         if (hmr) metas.add("<meta name=\"lyn-hmr\" content=\"/_lyn/hmr\">");
         metas.add("<meta name=\"lyn-rpc\" content=\"" + escHtml(config.rpcPath) + "\">");
         if (!layouts.isEmpty()) metas.add("<meta name=\"lyn-layouts\" content=\"" + escHtml(String.join(",", layouts)) + "\">");
-        List<String> perms = permissionsForBrowser(ctx.user());
+        // Only for browser code that asks (is_allowed(), permission=""): making the list takes the database
+        List<String> perms = ctx.usedJv().contains("is_allowed") ? permissionsForBrowser(ctx.user()) : null;
         if (perms != null) metas.add("<meta name=\"lyn-permissions\" content=\"" + escHtml(LynJson.stringify(perms)) + "\">");
         metas.addAll(snap.head);
         String metaHtml = String.join("\n    ", metas);

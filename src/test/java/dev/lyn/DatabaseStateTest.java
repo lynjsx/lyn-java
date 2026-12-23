@@ -24,6 +24,7 @@ public final class DatabaseStateTest {
     }
 
     private static final String HOME = "public LynNode Home() { return (<h1>Home</h1>); }";
+    private static final String ASKS = "public LynNode Asks() { int n = state(1); return (<button onClick={() -> { n = n + 1; }}>{n > 5 && is_allowed(\"ops.run\") ? n : 0}</button>); }";
     private static final String SAID = "no answer from postgres://app:S3cr/et@1@db.internal/x", SHOWN = "no answer from postgres://" + dev.lyn.studio.Mask.TEXT + "@db.internal/x";
 
     /** Each action of Studio says why it can't answer: "nothing is migrated" and "there are no accounts" would be wrong. */
@@ -75,21 +76,24 @@ public final class DatabaseStateTest {
 
     /** A page that needs no database is served while it is down. What asks for a permission isn't allowed. */
     private static void pagesGoOn() throws Exception {
-        LynApp app = app("ui/pages/index.lynj", HOME, "ui/pages/notes.lynj", "public LynNode Notes() { return (<p>{str(dev.lyn.db.LynDb.table(\"notes\").get())}</p>); }",
+        LynApp app = app("ui/pages/index.lynj", HOME, "ui/pages/asks.lynj", ASKS, "ui/pages/notes.lynj", "public LynNode Notes() { return (<p>{str(dev.lyn.db.LynDb.table(\"notes\").get())}</p>); }",
             "ui/api/ops.lynj", "@Route(\"/api/ops\")\n@Permission(\"ops.run\")\npublic String ops() { return \"ran\"; }\n");
         FakeJdbc gone = new FakeJdbc("PostgreSQL", folder().resolve("app.sqlite"));
         LynDb.connectJdbc(gone.connection, "default");
         gone.down = SAID;
         for (Object user : new Object[] { null, map("id", 7, "name", "Ann") }) {
             dev.lyn.auth.LynAuth.setCurrentUserResolver(() -> user);
-            LynResponse[] res = new LynResponse[3];
+            LynResponse[] res = new LynResponse[4];
             stderr(() -> {
                 res[0] = get(app, "/");
                 res[1] = get(app, "/notes");
                 res[2] = get(app, "/api/ops");
+                res[3] = get(app, "/asks");
             });
             eq(200, res[0].status, "for " + user + ": " + res[0].body());
-            has(res[0].body(), "<meta name=\"lyn-permissions\" content=\"[]\">", "with nothing allowed in the browser");
+            hasNot(res[0].body(), "lyn-permissions", "its code in the browser asks for none");
+            eq(200, res[3].status, "for " + user + ": " + res[3].body());
+            has(res[3].body(), "<meta name=\"lyn-permissions\" content=\"[]\">", "with nothing allowed in the browser");
             eq(500, res[1].status, "one that reads it");
             eq(user == null ? 401 : 500, res[2].status, "and what asks for a permission: " + res[2].body());
         }

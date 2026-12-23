@@ -319,7 +319,7 @@ public LynNode TaskToolbar() {
 }
 ```
 
-On rendered HTML pages, Lyn Java injects `<meta name="lyn-permissions" content='[...]'>` with the active user's effective permission keys (and merges it automatically during SPA navigation) so browser islands evaluate `__pe.jv.is_allowed(...)` reactively without extra round-trips.
+On pages whose browser code asks for a permission, Lyn Java injects `<meta name="lyn-permissions" content='[...]'>` with the active user's effective permission keys (and merges it automatically during SPA navigation) so browser islands evaluate `__pe.jv.is_allowed(...)` reactively without extra round-trips.
 
 ### Wildcards, Roles, User Groups & Database Persistence
 
