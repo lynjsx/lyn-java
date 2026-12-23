@@ -1,5 +1,6 @@
 package dev.lyn.cli;
 
+import dev.lyn.compiler.SourceFile;
 import dev.lyn.*;
 import dev.lyn.LynProject.*;
 import dev.lyn.compiler.FileCompiler;
@@ -81,18 +82,29 @@ public final class LynCli {
     }
 
     private static int cmdNew(String[] args, PrintStream out, PrintStream err) throws IOException {
-        if (args.length == 0 || args[0].trim().isEmpty() || args[0].startsWith("-")) {
-            err.println("Usage: lynj new <app-name>");
+        String name = null, ext = SourceFile.DEFAULT, wrong = null;
+        for (int i = 0; i < args.length; i++) {
+            if (args[i].startsWith("--ext=")) ext = args[i].substring(6);
+            else if (args[i].equals("--ext") && i + 1 < args.length) ext = args[++i];
+            else if (args[i].startsWith("-")) wrong = args[i];
+            else if (name == null && !args[i].trim().isEmpty()) name = args[i];
+        }
+        if (name == null || wrong != null) {
+            if (wrong != null && !wrong.equals("--help")) err.println("Unknown option " + wrong);
+            err.println("Usage: lynj new <app-name> [--ext=ljava]");
             return 1;
         }
-        Path dir = Paths.get(args[0]).toAbsolutePath().normalize();
-        for (Map.Entry<String, String> f : newApp(appTitle(String.valueOf(dir.getFileName()))).entrySet()) {
+        SourceFile.checked(ext);
+        Path dir = Paths.get(name).toAbsolutePath().normalize();
+        for (Map.Entry<String, String> f : newApp(appTitle(String.valueOf(dir.getFileName())), ext).entrySet()) {
             Path file = dir.resolve(f.getKey());
+            // The same page with the other extension is that page
+            if (SourceFile.isSource(file)) file = SourceFile.target(file.getParent(), SourceFile.withoutExtension(file.getFileName().toString()), ext);
             Files.createDirectories(file.getParent());
             writeNew(out, file, f.getValue());
         }
         out.println("Created Lyn Java app in " + dir);
-        out.println("Run: lynj serve " + args[0] + "   (then open http://127.0.0.1:8080/)");
+        out.println("Run: lynj serve " + name + "   (then open http://127.0.0.1:8080/)");
         return 0;
     }
 
@@ -117,7 +129,7 @@ public final class LynCli {
     }
 
     /** The files of a new app: the standard layout every Lyn port shares (docs/project-structure.md). */
-    static Map<String, String> newApp(String name) {
+    static Map<String, String> newApp(String name, String ext) {
         Map<String, String> files = new LinkedHashMap<>();
         files.put("lyn.json", lines(
             "{",
@@ -127,6 +139,7 @@ public final class LynCli {
             "  },",
             "  \"pages\": \"ui/pages\",",
             "  \"components\": \"ui/components\",",
+            "  \"extension\": \"" + ext + "\",",
             "  \"public\": \"public\",",
             "  \"cache\": \".lyn-cache\",",
             "  \"navigation\": \"spa\",",
@@ -168,7 +181,7 @@ public final class LynCli {
             "        // app.admin(AdminPanel.config().ability(\"admin\"));",
             "    }",
             "}"));
-        files.put("ui/pages/layout.lynj", lines(
+        files.put("ui/pages/layout." + ext, lines(
             "public LynNode Layout(LynNode children) {",
             "    Page.head(\"<link rel=\\\"stylesheet\\\" href=\\\"/style.css\\\">\");",
             "",
@@ -183,7 +196,7 @@ public final class LynCli {
             "        </div>",
             "    );",
             "}"));
-        files.put("ui/pages/index.lynj", lines(
+        files.put("ui/pages/index." + ext, lines(
             "/** A server function: the button below calls it over /_lyn/rpc. */",
             "public String greet(String name) {",
             "    return \"Hello from Java, \" + trim(name) + \"!\";",
@@ -197,7 +210,7 @@ public final class LynCli {
             "    return (",
             "        <section>",
             "            <h1>Welcome to " + LynProject.escHtml(name).replace("{", "&#123;").replace("}", "&#125;") + "</h1>",
-            "            <p>Edit <code>ui/pages/index.lynj</code> and save to see hot reloading.</p>",
+            "            <p>Edit <code>ui/pages/index." + ext + "</code> and save to see hot reloading.</p>",
             "            <p>",
             "                <input value={name} placeholder=\"Your name\" aria-label=\"Your name\" onInput={e -> { name = e.target.value; }} />",
             "                {\" \"}<button onClick={() -> { answer = greet(name); }}>Greet</button>",
@@ -207,7 +220,7 @@ public final class LynCli {
             "        </section>",
             "    );",
             "}"));
-        files.put("ui/pages/not_found.lynj", lines(
+        files.put("ui/pages/not_found." + ext, lines(
             "public LynNode NotFound(String path) {",
             "    Page.status(404);",
             "    Page.title(\"Not found\");",
@@ -219,7 +232,7 @@ public final class LynCli {
             "        </section>",
             "    );",
             "}"));
-        files.put("ui/components/Counter.lynj", lines(
+        files.put("ui/components/Counter." + ext, lines(
             "/** Runs in the browser: clicking changes its state without a request to the server. */",
             "public LynNode Counter(String label) {",
             "    int count = state(0);",
@@ -297,7 +310,7 @@ public final class LynCli {
                     shown.append(" {").append(p).append("}");
                 }
                 if (cfg.pagesDir() == null) { err.println("lyn.json says \"pages\": false: pages come from @Route here"); return 1; }
-                file = cfg.pagesDir().resolve(route + ".lynj");
+                file = SourceFile.target(cfg.pagesDir(), route, cfg.extension);
                 content = String.join("\n",
                     "public LynNode " + comp + "(" + sig + ") {",
                     "    Page.title(\"" + comp + "\");",
@@ -307,7 +320,7 @@ public final class LynCli {
             }
             case "component": {
                 if (!name.matches("[A-Z][A-Za-z0-9]*")) { err.println("make:component takes a name such as UserCard"); return 1; }
-                file = cfg.componentsDir().resolve(name + ".lynj");
+                file = SourceFile.target(cfg.componentsDir(), name, cfg.extension);
                 content = String.join("\n",
                     "public LynNode " + name + "(String title, LynNode children) {",
                     "    return (<div class=\"" + kebab(name) + "\"><h2>{title}</h2>{children}</div>);",
@@ -317,7 +330,7 @@ public final class LynCli {
             case "endpoint": {
                 if (!name.matches("[a-z][a-z0-9_\\-]*")) { err.println("make:endpoint takes a name such as reports"); return 1; }
                 String fn = camel(name);
-                file = ui.resolve("api").resolve(name + ".lynj");
+                file = SourceFile.target(ui.resolve("api"), name, cfg.extension);
                 content = String.join("\n",
                     "@Route(\"/api/" + name + "\")",
                     "public Map<String, Object> " + fn + "List() {",
@@ -791,7 +804,7 @@ public final class LynCli {
             }
         } else {
             if (res.ok()) {
-                out.println("OK: " + res.files() + " .lynj files compiled cleanly (" + proj.components().size()
+                out.println("OK: " + res.files() + " source files compiled cleanly (" + proj.components().size()
                     + " components, " + proj.pageRoutes().size() + " pages, " + proj.endpoints().size() + " endpoints)");
             } else {
                 for (Map<String, Object> d : res.diagnostics()) {
@@ -877,7 +890,7 @@ public final class LynCli {
         Path dir = args.length > 0 ? Paths.get(args[0]) : Paths.get(".");
         LynProject proj = LynProject.fromDir(dir);
         int n = proj.writeCache();
-        out.println("Cached " + n + " compiled .lynj files to " + proj.config().cacheDir);
+        out.println("Cached " + n + " compiled source files to " + proj.config().cacheDir);
         return 0;
     }
 
@@ -1100,7 +1113,7 @@ public final class LynCli {
             return 1;
         }
         Path file = Paths.get(pos.get(0));
-        String name = flags.containsKey("name") ? flags.get("name") : file.getFileName().toString().replaceFirst("\\.lynj$", "");
+        String name = flags.containsKey("name") ? flags.get("name") : SourceFile.withoutExtension(file.getFileName().toString());
         Path outFile = flags.containsKey("out") ? Paths.get(flags.get("out")) : Paths.get("dist", "ui", name + ".lyn-ui.json");
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("name", name);
@@ -1137,7 +1150,7 @@ public final class LynCli {
             "lyn-java (lynj) " + LynConfig.VERSION + " — Zero-dependency full-stack JSX-in-Java 8+ framework",
             "",
             "Usage:",
-            "  lynj new <name>                       Scaffold a new .lynj project",
+            "  lynj new <name> [--ext=ljava]         Scaffold a new project (--ext: its source files' extension)",
             "  lynj serve [dir] [--port 8080] [--host 127.0.0.1] [--prod] [--service] [--no-worker] [--split=svc=url,...]",
             "  lynj check [dir] [--format text|json|github]",
             "  lynj list [dir] [--json]              List pages, endpoints & server RPCs",

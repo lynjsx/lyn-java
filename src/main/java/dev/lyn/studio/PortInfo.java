@@ -40,13 +40,14 @@ public final class PortInfo {
         return out;
     }
 
-    public static Map<String, Object> framework() {
+    /** {@code fileExt} is the extension that the project's generators write (lyn.json's "extension"). */
+    public static Map<String, Object> framework(LynConfig config) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("name", "Lyn Java");
         out.put("id", "lyn-java");
         out.put("lang", "java");
         out.put("version", LynConfig.VERSION);
-        out.put("fileExt", ".lynj");
+        out.put("fileExt", "." + config.extension);
         out.put("runtime", "Java");
         out.put("runtimeVersion", System.getProperty("java.version"));
         out.put("componentsRepo", RemoteRegistry.DEFAULT_REPO);

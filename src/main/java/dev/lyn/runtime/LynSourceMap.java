@@ -1,5 +1,6 @@
 package dev.lyn.runtime;
 
+import dev.lyn.compiler.SourceFile;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -92,14 +93,14 @@ public final class LynSourceMap {
         for (Throwable s : t.getSuppressed()) apply(s, seen);
     }
 
-    /** The innermost .lynj location in {@code t}'s causal chain, e.g. "ui/api/fns.lynj:5 in boom()", or null. */
+    /** The innermost location in a source file (.lynj, .ljava) in {@code t}'s causal chain, e.g. "ui/api/fns.lynj:5 in boom()", or null. */
     public static String location(Throwable t) {
         String found = null;
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
         for (Throwable c = t; c != null && seen.add(c); c = c.getCause()) {
             for (StackTraceElement f : c.getStackTrace()) {
                 StackTraceElement m = map(f);
-                if (m.getFileName() != null && m.getFileName().endsWith(".lynj")) {
+                if (m.getFileName() != null && SourceFile.isSource(m.getFileName())) {
                     found = m.getFileName() + ":" + m.getLineNumber() + " in " + displayMethod(m.getMethodName()) + "()";
                     break;
                 }

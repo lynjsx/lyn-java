@@ -1,5 +1,6 @@
 package dev.lyn;
 
+import dev.lyn.compiler.SourceFile;
 import dev.lyn.LynErrors.HttpError;
 import dev.lyn.LynProject.*;
 import dev.lyn.admin.AdminPanel;
@@ -350,7 +351,7 @@ public final class LynStudio {
         out.put("lastCompile", profiler.lastCompile());
         out.put("refreshMs", Profiler.round(refreshMs));
         out.put("env", env());
-        out.put("framework", PortInfo.framework());
+        out.put("framework", PortInfo.framework(project.config()));
         out.put("features", PortInfo.studioFeatures(project.config().isProduction()));
         out.put("text", PortInfo.studioText());
         return out;
@@ -781,7 +782,7 @@ public final class LynStudio {
     private static final String NAMESPACE = "dev.lyn.compiled";
 
     /** The name may come from somebody's registry.json: only one that a component can have is looked up. */
-    private boolean installed(String name) { return name.matches("[A-Za-z0-9_-]+") && Files.isRegularFile(componentsDir().resolve(name + ".lynj")); }
+    private boolean installed(String name) { return name.matches("[A-Za-z0-9_-]+") && Files.isRegularFile(SourceFile.target(componentsDir(), name, SourceFile.DEFAULT)); }
 
     private Map<String, Object> uiCatalog() {
         List<Map<String, Object>> catalog = new ArrayList<>();
@@ -893,11 +894,11 @@ public final class LynStudio {
         return written(made);
     }
 
-    /** A project file as a bundle. Only the project's own .lynj files: the path comes from the page. */
+    /** A project file as a bundle. Only the project's own source files: the path comes from the page. */
     private LynResponse uiExport(LynRequest req) {
         Map<String, Object> body = body(req);
         String wanted = text(body, "file");
-        if (wanted.isEmpty() || wanted.contains("..")) return error("Valid project .lynj file is required", 400);
+        if (wanted.isEmpty() || wanted.contains("..")) return error("Valid project .lynj or .ljava file is required", 400);
         Path file = null;
         try {
             Path root = project.config().root.toRealPath();
@@ -905,7 +906,7 @@ public final class LynStudio {
                 if (project.displayPath(p).equals(wanted.replaceFirst("^/+", "")) && p.toRealPath().startsWith(root)) file = p;
             }
         } catch (IOException gone) { /* unknown */ }
-        if (file == null) return error("Only .lynj files inside the project's sources can be exported", 404);
+        if (file == null) return error("Only .lynj and .ljava files inside the project's sources can be exported", 404);
         Map<String, Object> meta = new LinkedHashMap<>();
         for (String key : new String[] { "name", "version", "author", "description" }) {
             if (!text(body, key).isEmpty()) meta.put(key, text(body, key));

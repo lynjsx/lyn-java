@@ -1,5 +1,6 @@
 package dev.lyn;
 
+import dev.lyn.compiler.SourceFile;
 import dev.lyn.AdminRegistry.AdminMeta;
 import dev.lyn.LynErrors.CompileError;
 import dev.lyn.LynErrors.HttpError;
@@ -466,7 +467,7 @@ public final class LynProject {
 
     private String hmrCodeFingerprint() {
         Set<Path> files = new TreeSet<>();
-        for (Path dir : config.sourceDirs()) collectByExt(dir, files, ".lynj", ".java");
+        for (Path dir : config.sourceDirs()) collectByExt(dir, files, ".lynj", ".ljava", ".java");
         for (Path p : helperFiles()) files.add(p);
         Path lynJson = config.root.resolve("lyn.json").toAbsolutePath().normalize();
         if (Files.isRegularFile(lynJson)) files.add(lynJson);
@@ -653,13 +654,13 @@ public final class LynProject {
         }
     }
 
-    /** The .lynj files of a project, sorted, wherever its lyn.json says they are. */
+    /** The .lynj and .ljava files of a project, sorted, wherever its lyn.json says they are. */
     public static List<Path> lynjFiles(LynConfig config) {
         Set<Path> out = new TreeSet<>();
         for (Path dir : config.sourceDirs()) {
             if (!Files.isDirectory(dir)) continue;
             try (Stream<Path> s = Files.walk(dir)) {
-                s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".lynj"))
+                s.filter(p -> SourceFile.isSource(p) && Files.isRegularFile(p))
                  .forEach(p -> out.add(p.toAbsolutePath().normalize()));
             } catch (IOException e) {
                 // a folder that can't be read has no files
@@ -668,7 +669,7 @@ public final class LynProject {
         return new ArrayList<>(out);
     }
 
-    /** The project's .lynj files, sorted: what Studio lists. */
+    /** The project's .lynj and .ljava files, sorted: what Studio lists. */
     public List<Path> files() { return discoverFiles(); }
 
     private volatile double lastBuildMs;
@@ -724,6 +725,8 @@ public final class LynProject {
             List<File> javaFiles = new ArrayList<>();
             Map<String, String> sources = new LinkedHashMap<>(); // in memory, by class name
             int seq = 0;
+
+            checkOneFileEach(paths);
 
             // Every file analyzed first: browser code may call a server function another file defines
             Map<Path, dev.lyn.compiler.Analyzer.Analysis> analyses = new LinkedHashMap<>();
@@ -954,7 +957,7 @@ public final class LynProject {
     }
 
     static String unknownComponentMessage(String name, Set<String> defined) {
-        String msg = "Unknown component <" + name + ">: no .lynj file in this project defines it.";
+        String msg = "Unknown component <" + name + ">: no .lynj or .ljava file in this project defines it.";
         for (String d : defined) {
             if (d.equalsIgnoreCase(name)) return msg + " Did you mean <" + d + ">? Component names are case-sensitive.";
         }
@@ -1090,12 +1093,12 @@ public final class LynProject {
                 CompDef cd = cds.get(i);
                 CompDef other = comps.put(cd.name, cd);
                 if (other != null && !guardsOf(other.auth, other.permissions, other.rateLimit).equals(guardsOf(cd.auth, cd.permissions, cd.rateLimit))) {
-                    errors.add(new CompileError("Two components are called " + cd.name + " and have different guards. Component names are shared by all files, so only one of them is used: rename one", cf.file(), cd.line, 1));
+                    errors.add(new CompileError("Two components are called " + cd.name + " and have different guards (the other one is at " + places.get("<" + cd.name + ">") + "). Component names are shared by all files, so only one of them is used: rename one", cf.file(), cd.line, 1));
                 } else if (other != null) {
                     errors.add(sameName("<" + cd.name + ">", "component", "", places, cf.file(), cd.line));
                 }
                 places.putIfAbsent("<" + cd.name + ">", displayPath(p) + ":" + cd.line);
-                boolean routed = cd.route != null || (pagesDir != null && p.startsWith(pagesDir) && i == cds.size() - 1 && (!anyRoute || p.endsWith("layout.lynj")));
+                boolean routed = cd.route != null || (pagesDir != null && p.startsWith(pagesDir) && i == cds.size() - 1 && (!anyRoute || SourceFile.withoutExtension(p.getFileName().toString()).equals("layout")));
                 if (!cd.middleware.isEmpty() && !routed) {
                     errors.add(new CompileError("@Middleware has no effect on " + cd.name + ", which is neither a page nor a layout: put it on the page", cf.file(), cd.line, 1));
                 }
@@ -1125,6 +1128,20 @@ public final class LynProject {
         if (!errors.isEmpty()) throw errors.size() == 1 ? errors.get(0) : new LynErrors.CompileErrors(errors);
     }
 
+    /**
+     * index.lynj beside index.ljava would be two pages at one address (or two layouts, or two 404 pages) whatever their
+     * components are called, and Card.lynj beside Card.ljava is a rename that left the old file behind.
+     */
+    private void checkOneFileEach(List<Path> paths) {
+        List<CompileError> errors = new ArrayList<>();
+        Map<Path, Path> first = new HashMap<>();
+        for (Path p : paths) {
+            Path other = first.putIfAbsent(p.resolveSibling(SourceFile.withoutExtension(p.getFileName().toString())), p);
+            if (other != null) errors.add(new CompileError(displayPath(other) + " and " + displayPath(p) + " differ only in their extension, and both are read: keep one of them", p.toAbsolutePath().normalize().toString(), 1, 1));
+        }
+        if (!errors.isEmpty()) throw errors.size() == 1 ? errors.get(0) : new LynErrors.CompileErrors(errors);
+    }
+
     /** Of two with one name, the one loaded last would replace the other, with its guards (a @Permission on one, none on the other). */
     private static CompileError sameName(String what, String kind, String hint, Map<String, String> places, String file, int line) {
         return new CompileError(what + " is also defined at " + places.get(what) + ". A " + kind + " is known by its name in the whole app, so one would replace the other (and its guards). Give one of them another name" + hint, file, line, 1);
@@ -1148,7 +1165,7 @@ public final class LynProject {
         for (Path p : paths) {
             if (!p.startsWith(pagesDir)) continue;
             String fileName = p.getFileName().toString();
-            String base = fileName.substring(0, fileName.length() - 5);
+            String base = SourceFile.withoutExtension(fileName);
             CompiledFile cf = compiled.get(p);
             if (cf == null || cf.analysis().components().isEmpty()) continue;
             CompDef lastComp = cf.analysis().components().get(cf.analysis().components().size() - 1);
@@ -1170,7 +1187,7 @@ public final class LynProject {
     /** The URL a page file under ui/pages answers at: index is its folder, [id] a parameter, [...rest] the rest. */
     static String fileRouteUrl(Path pagesDir, Path p) {
         String rel = pagesDir.relativize(p).toString().replace('\\', '/');
-        String url = "/" + rel.substring(0, rel.length() - 5);
+        String url = "/" + SourceFile.withoutExtension(rel);
         if (url.endsWith("/index")) url = url.substring(0, url.length() - 6);
         if (url.isEmpty()) url = "/";
         url = url.replaceAll("\\[\\.\\.\\.([A-Za-z_]\\w*)\\]", "*$1");
@@ -1184,7 +1201,7 @@ public final class LynProject {
         });
     }
 
-    /** The layouts around a page file, outermost first: the last component of each layout.lynj from ui/pages down. */
+    /** The layouts around a page file, outermost first: the last component of each layout file from ui/pages down. */
     List<String> layoutsForFile(Path file, java.util.function.Function<Path, List<CompDef>> componentsOf) {
         Path pagesDir = config.pagesDir();
         Path dir = file.getParent().normalize();
@@ -1202,8 +1219,10 @@ public final class LynProject {
             }
         }
         for (Path d : checkDirs) {
-            List<CompDef> cs = componentsOf.apply(d.resolve("layout.lynj").normalize());
-            if (cs != null && !cs.isEmpty()) out.add(cs.get(cs.size() - 1).name);
+            for (String ext : SourceFile.EXTENSIONS) {
+                List<CompDef> cs = componentsOf.apply(d.resolve("layout." + ext).normalize());
+                if (cs != null && !cs.isEmpty()) out.add(cs.get(cs.size() - 1).name);
+            }
         }
         return out;
     }

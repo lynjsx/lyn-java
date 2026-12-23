@@ -76,7 +76,7 @@ final class ComponentGraph {
             }
             if (cds.isEmpty() || pagesDir == null || !p.startsWith(pagesDir)) continue;
             String base = p.getFileName().toString();
-            base = base.substring(0, base.length() - 5);
+            base = dev.lyn.compiler.SourceFile.withoutExtension(base);
             CompDef last = cds.get(cds.size() - 1);
             if (base.equals("layout")) {
                 layouts.add(last.name);

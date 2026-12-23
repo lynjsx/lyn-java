@@ -1,5 +1,6 @@
 package dev.lyn.ui;
 
+import dev.lyn.compiler.SourceFile;
 import dev.lyn.LynConfig;
 import dev.lyn.LynProject;
 import dev.lyn.db.LynDb;
@@ -103,7 +104,7 @@ public final class CrudScaffold {
 
         Path dir = cfg.pagesDir() != null ? cfg.pagesDir() : cfg.uiDir.toAbsolutePath().normalize();
         String page = table.toLowerCase(Locale.ROOT);
-        Path file = dir.resolve(page + ".lynj");
+        Path file = SourceFile.target(dir, page, cfg.extension);
         String component = plural + "Page";
         Path writing = file, migration = null;
         boolean isNew = false;

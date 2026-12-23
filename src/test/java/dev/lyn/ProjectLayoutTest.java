@@ -145,7 +145,7 @@ public final class ProjectLayoutTest {
             "ui/pages/index.lynj", "ui/pages/layout.lynj", "ui/pages/not_found.lynj"), filesOf(dir), "exactly the standard layout");
 
         Map<String, Object> json = LynJson.parseObject(Java8.readString(dir.resolve("lyn.json")));
-        eq("{\"name\":\"My Shop\",\"sources\":{\"ui\":\"\"},\"pages\":\"ui/pages\",\"components\":\"ui/components\",\"public\":\"public\",\"cache\":\".lyn-cache\","
+        eq("{\"name\":\"My Shop\",\"sources\":{\"ui\":\"\"},\"pages\":\"ui/pages\",\"components\":\"ui/components\",\"extension\":\"lynj\",\"public\":\"public\",\"cache\":\".lyn-cache\","
             + "\"navigation\":\"spa\",\"bootstrap\":\"app/AppSetup.java\",\"database\":\"database/app.sqlite\",\"migrations\":\"database/migrations\",\"port\":8080}",
             LynJson.stringify(json), "exactly the standard keys, in their order");
 
@@ -194,7 +194,7 @@ public final class ProjectLayoutTest {
             eq(n[1], LynEnv.get("APP_NAME"), "APP_NAME of " + n[0]);
             LynEnv.clear();
             Ran check = done(cli("check", dir), "the pages of " + n[0]);
-            ok(check.out.contains("4 .lynj files compiled cleanly"), n[0] + ": " + check);
+            ok(check.out.contains("4 source files compiled cleanly"), n[0] + ": " + check);
             LynAppTester t = LynAppTester.fromDir(dir);
             String shown = n[1].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;").replace("{", "&#123;").replace("}", "&#125;");
             t.get("/").assertOk().assertSee("Welcome to " + shown.replaceAll("\\s+", " "));

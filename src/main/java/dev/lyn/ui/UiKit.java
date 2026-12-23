@@ -1,5 +1,6 @@
 package dev.lyn.ui;
 
+import dev.lyn.compiler.SourceFile;
 import dev.lyn.LynProject;
 import dev.lyn.compiler.Analyzer.CompDef;
 import dev.lyn.compiler.FileCompiler;
@@ -104,7 +105,7 @@ public final class UiKit {
         return uiDir.resolve("components");
     }
 
-    /** Copies a built-in component into destDir as {@code <Name>.lynj} and returns its path. */
+    /** Copies a built-in component into destDir and returns its path. */
     public static Path add(String component, Path destDir, boolean overwrite) { return add(component, destDir, overwrite, null); }
 
     /** The same after checking that {@code project} builds with it (null: no check). */
@@ -118,7 +119,7 @@ public final class UiKit {
     }
 
     /**
-     * Packages a .lynj file as a shareable bundle after checking that it compiles and defines a component. Writes it
+     * Packages a component's file as a shareable bundle after checking that it compiles and defines a component. Writes it
      * to outFile unless that is null. meta may set name, version, description, author, license and tags.
      */
     public static Map<String, Object> export(Path lynjFile, Path outFile, Map<String, Object> meta) {
@@ -129,7 +130,7 @@ public final class UiKit {
         if (components.isEmpty()) {
             throw new IllegalArgumentException("No components found in " + lynjFile + " (a component is a Capitalized method returning JSX)");
         }
-        String base = lynjFile.getFileName().toString().replaceFirst("\\.lynj$", "");
+        String base = SourceFile.withoutExtension(lynjFile.getFileName().toString());
         String name = sanitizeName(m.get("name") != null ? String.valueOf(m.get("name")) : base);
 
         Map<String, Object> bundle = new LinkedHashMap<>();
@@ -201,14 +202,14 @@ public final class UiKit {
         return writeComponent(name, (String) src, destDir, overwrite, project);
     }
 
-    /** Writes a component's .lynj source to destDir as {@code <Name>.lynj} after checking that it compiles. */
+    /** Writes a component's source to destDir after checking that it compiles. */
     static Path installSource(String name, String source, Path destDir, boolean overwrite, LynProject project) {
         String safe = sanitizeName(name);
-        if (componentNames(source, safe + ".lynj").isEmpty()) throw new IllegalArgumentException(safe + ".lynj defines no component");
+        if (componentNames(source, safe + ".lynj").isEmpty()) throw new IllegalArgumentException(safe + " defines no component");
         return writeComponent(safe, source, destDir, overwrite, project);
     }
 
-    /** Component names a .lynj source defines; throws the compiler's error when it does not compile. */
+    /** Component names a source defines; throws the compiler's error when it does not compile. */
     public static List<String> componentNames(String source, String fileName) {
         CompiledFile cf = FileCompiler.compileSource(source, fileName, "UiKitCheck");
         List<String> names = new ArrayList<>();
@@ -218,7 +219,7 @@ public final class UiKit {
 
     private static Path writeComponent(String name, String source, Path destDir, boolean overwrite, LynProject project) {
         String safe = sanitizeName(name);
-        Path path = destDir.resolve(safe + ".lynj");
+        Path path = SourceFile.target(destDir, safe, project == null ? SourceFile.DEFAULT : project.config().extension);
         try {
             if (!overwrite && Files.exists(path, LinkOption.NOFOLLOW_LINKS)) throw new FileAlreadyExistsException(path.toString());
             write(path, source, overwrite, project);

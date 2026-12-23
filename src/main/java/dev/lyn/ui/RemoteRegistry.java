@@ -1,5 +1,6 @@
 package dev.lyn.ui;
 
+import dev.lyn.compiler.SourceFile;
 import dev.lyn.LynConfig;
 import dev.lyn.LynProject;
 import dev.lyn.json.LynJson;
@@ -295,7 +296,7 @@ public final class RemoteRegistry {
     /** The same after checking that {@code project} builds with it (null: only the component by itself). */
     public static Installed installPinned(String file, Path destDir, String repo, String branch, String commit, boolean overwrite, LynProject project) {
         String path = path(file);
-        if (path == null || !isComponent(path)) throw new IllegalArgumentException("Only .lynj or .lyn-ui.json component files can be installed: '" + file + "'");
+        if (path == null || !isComponent(path)) throw new IllegalArgumentException("Only .lynj, .ljava or .lyn-ui.json component files can be installed: '" + file + "'");
         if (commit != null && !COMMIT.matcher(commit).matches()) throw new IllegalArgumentException("Not a commit: '" + commit + "'");
         branch = checkBranch(branch);
         Preview p = preview(path, repo, commit != null ? commit : branch);
@@ -368,7 +369,7 @@ public final class RemoteRegistry {
         return f.isEmpty() || f.contains("..") || f.contains("\\") ? null : f;
     }
 
-    private static boolean isComponent(String file) { return path(file) != null && (file.endsWith(".lynj") || file.endsWith(BUNDLE)); }
+    private static boolean isComponent(String file) { return path(file) != null && (SourceFile.isSource(file) || file.endsWith(BUNDLE)); }
 
     private static String asset(Object v) {
         String f = path(v);
@@ -384,7 +385,7 @@ public final class RemoteRegistry {
 
     private static String baseName(String file) {
         String n = file.substring(file.lastIndexOf('/') + 1);
-        return n.endsWith(BUNDLE) ? n.substring(0, n.length() - BUNDLE.length()) : n.replaceFirst("\\.lynj$", "");
+        return n.endsWith(BUNDLE) ? n.substring(0, n.length() - BUNDLE.length()) : SourceFile.withoutExtension(n);
     }
 
     private static String words(String s) {

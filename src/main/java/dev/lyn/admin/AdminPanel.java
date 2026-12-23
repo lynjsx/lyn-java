@@ -1070,7 +1070,7 @@ public final class AdminPanel {
         try { loginAvailable = hasAuthBackend(); } catch (AccountsUnreachable e) { loginAvailable = false; }
         out.put("loginAvailable", loginAvailable);
         out.put("user", activeUser);
-        out.put("framework", PortInfo.framework());
+        out.put("framework", PortInfo.framework(project.config()));
         out.put("features", PortInfo.ADMIN_FEATURES);
         out.put("text", PortInfo.adminText());
         out.put("rbacSummary", Java8.linkedMap(
