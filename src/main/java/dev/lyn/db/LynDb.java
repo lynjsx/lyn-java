@@ -989,6 +989,7 @@ public final class LynDb {
                         e.addSuppressed(re);
                     }
                     endLevel(outermost); // its afterCommit() work is dropped
+                    GENERATION.incrementAndGet(); // what was read or made in it isn't there
                     if (e instanceof SQLException) throw new RuntimeException("JDBC commit error: " + e.getMessage(), e);
                     if (e instanceof Error) throw (Error) e;
                     throw (RuntimeException) e;
@@ -1067,6 +1068,7 @@ public final class LynDb {
                         e.addSuppressed(re); // closing the process rolls back what is still open
                     }
                     endLevel(outermost);
+                    GENERATION.incrementAndGet();
                     throw e;
                 }
                 committed = endLevel(outermost);

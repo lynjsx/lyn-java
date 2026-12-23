@@ -13,7 +13,7 @@ import static dev.lyn.TestKit.*;
 public final class HeadersTest {
     private HeadersTest() {}
 
-    public static int runAll() throws Exception { return run(HeadersTest::values, HeadersTest::redirects); }
+    public static int runAll() throws Exception { return run(HeadersTest::values, HeadersTest::redirects, HeadersTest::whatOthersSend); }
 
     private static LynResponse with(String name, String value) {
         LynResponse res = LynResponse.text("", 200);
@@ -83,6 +83,26 @@ public final class HeadersTest {
             ok(hand.contains("X-name: /%C4%8D%C4%8ASet-Cookie: a=b"), "another header: " + hand);
             for (String line : hand) ok(!line.toLowerCase(Locale.ROOT).startsWith("set-cookie"), "nothing comes after it: " + hand);
         } finally {
+            server.stop();
+        }
+    }
+
+    /** Names of a million characters, and what a node answers that is no node. */
+    private static void whatOthersSend() throws Exception {
+        long start = System.nanoTime();
+        eq("x.png", new UploadedFile("f", Java8.repeat(".", 1_000_000) + "x.png", "image/png", new byte[0]).safeFilename(), "dots in front");
+        ok(System.nanoTime() - start < 5_000_000_000L, "at once");
+        eq("upload.bin", new UploadedFile("f", "...", "image/png", new byte[0]).safeFilename(), "only dots");
+        String cut = new UploadedFile("f", Java8.repeat("x", 195) + "\ud83d\ude00.png", "image/png", new byte[0]).safeFilename();
+        eq(Java8.repeat("x", 195) + ".png", cut, "no half of a character");
+
+        DevServer server = new DevServer(app("ui/api/x.lynj", "@Route(value = \"/_lyn/rpc2\", methods = {\"POST\"})\npublic LynResponse x() { return LynResponse.text(\"<h1>a proxy</h1>\", 200); }"), "127.0.0.1", 0, true).start();
+        try {
+            dev.lyn.service.LynService.register("billing", "http://127.0.0.1:" + server.actualPort(), "mesh-secret-0123456789abcdef0123456789", "/_lyn/rpc2");
+            Throwable e = thrown(() -> dev.lyn.service.LynService.call("billing", "total", Collections.emptyList()));
+            eq("Service 'billing' answered HTTP 200 without JSON", e.getMessage(), "says whose fault it is");
+        } finally {
+            dev.lyn.service.LynService.reset();
             server.stop();
         }
     }

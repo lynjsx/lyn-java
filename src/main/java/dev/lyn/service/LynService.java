@@ -159,7 +159,7 @@ public final class LynService {
         payload.put("fn", fnName);
         payload.put("args", args != null ? args : Collections.emptyList());
         Java8.HttpResult res = send(serviceName, payload);
-        Map<String, Object> parsed = LynJson.parseObject(res.bodyString());
+        Map<String, Object> parsed = answer(serviceName, res);
         if (failed(res, parsed)) {
             throw new RuntimeException(parsed.get("error") != null ? String.valueOf(parsed.get("error")) : "Service RPC failed (HTTP " + res.status + ")");
         }
@@ -179,12 +179,7 @@ public final class LynService {
         payload.put("forwarded", true); // the node skips rate limits and middleware: they ran here, for the visitor
         if (user instanceof Map<?, ?>) payload.put("user", user);
         Java8.HttpResult res = send(serviceName, payload);
-        Map<String, Object> parsed;
-        try {
-            parsed = LynJson.parseObject(res.bodyString());
-        } catch (RuntimeException notJson) {
-            throw new IllegalStateException("Service '" + serviceName + "' answered HTTP " + res.status + " without JSON", notJson);
-        }
+        Map<String, Object> parsed = answer(serviceName, res);
         if (!failed(res, parsed)) return parsed.get("result");
         // HttpURLConnection gives no body with a 401
         String msg = parsed.get("error") != null ? String.valueOf(parsed.get("error")) : res.status == 401 ? "Authentication required" : "HTTP " + res.status;
@@ -195,6 +190,15 @@ public final class LynService {
         if (parsed.get("errors") instanceof Map<?, ?>) throw new dev.lyn.LynErrors.ValidationError(msg, (Map<String, Object>) parsed.get("errors"));
         if (res.status >= 400 && res.status < 500) throw new dev.lyn.LynErrors.HttpError(msg, res.status);
         throw new IllegalStateException("Service '" + serviceName + "' failed on " + fnName + "(): " + msg);
+    }
+
+    /** What a node answered. Something that isn't JSON is the mesh's fault, never the visitor's. */
+    private static Map<String, Object> answer(String serviceName, Java8.HttpResult res) {
+        try {
+            return LynJson.parseObject(res.bodyString());
+        } catch (RuntimeException notJson) {
+            throw new IllegalStateException("Service '" + serviceName + "' answered HTTP " + res.status + " without JSON", notJson);
+        }
     }
 
     /** On a node's 401 for a call it can't verify: this mesh's problem, never the visitor's. */

@@ -18,7 +18,8 @@ public final class DatabaseStateTest {
 
     public static int runAll() throws Exception {
         return run(DatabaseStateTest::unreadable, DatabaseStateTest::unreadableByCommand, DatabaseStateTest::notThereYet, DatabaseStateTest::kinds,
-            DatabaseStateTest::failingMigrations, DatabaseStateTest::tableFromBefore, DatabaseStateTest::rolesAreLocked, DatabaseStateTest::dotCommands);
+            DatabaseStateTest::failingMigrations, DatabaseStateTest::tableFromBefore, DatabaseStateTest::rolesAreLocked, DatabaseStateTest::dotCommands,
+            DatabaseStateTest::tablesOfAnUndoneTransaction);
     }
 
     private static final String HOME = "public LynNode Home() { return (<h1>Home</h1>); }";
@@ -215,5 +216,19 @@ public final class DatabaseStateTest {
         } finally {
             safe.set(null, before);
         }
+    }
+
+    /** Tables that Lyn made in a transaction of the app aren't there after its rollback: the next change makes them. */
+    private static void tablesOfAnUndoneTransaction() throws Exception {
+        LynDb.connect(folder().resolve("app.sqlite").toString());
+        Throwable undone = thrown(() -> LynDb.connection().transaction(() -> {
+            Permissions.ensureTables();
+            ok(Permissions.hasTables(), "in the transaction");
+            throw new IllegalStateException("undo");
+        }));
+        eq("undo", undone.getMessage(), "the app's own error");
+        ok(!Permissions.hasTables(), "nothing of it is left, and that is known at once");
+        Permissions.createRole("Editor", "editor", "Edits", Java8.<String>listOf());
+        ok(Permissions.hasTables(), "the next change makes them");
     }
 }

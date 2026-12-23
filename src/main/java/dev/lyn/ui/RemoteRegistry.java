@@ -318,8 +318,9 @@ public final class RemoteRegistry {
         if (p.kind.equals("bundle")) written = UiKit.installText(p.raw, destDir, overwrite, project);
         else written = UiKit.installSource(baseName(path), p.source, destDir, overwrite, project);
         try {
-            String hash = sha256(Files.readAllBytes(written));
-            components.put(lockKey(lockFile, written), Java8.linkedMap("repo", p.repo, "branch", branch, "commit", p.commit, "file", path, "url", p.url,
+            String hash = sha256(Files.readAllBytes(written)), key = lockKey(lockFile, written);
+            for (String e : SourceFile.EXTENSIONS) components.remove(SourceFile.withoutExtension(key) + "." + e); // (the file may have been renamed since)
+            components.put(key, Java8.linkedMap("repo", p.repo, "branch", branch, "commit", p.commit, "file", path, "url", p.url,
                 "sourceSha256", p.sha256, "sha256", hash, "installedAt", Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()));
             Java8.writeString(lockFile, UiKit.pretty(Java8.linkedMap("lockfileVersion", 1, "components", new TreeMap<>(components)), "") + "\n");
             return new Installed(written, lockFile, p, branch, hash);

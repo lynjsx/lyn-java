@@ -199,6 +199,13 @@ public final class SourceExtensionTest {
                 has(Java8.readString(dir.getParent().getParent().resolve("lyn-ui.lock.json")), "ui/components/Chip." + ext, "in the lock file");
                 has(thrown(() -> RemoteRegistry.installPinned(file, dir, "someone/components", "main", null, false, app.project())).getMessage(), "already exists", "a second time");
             }
+            // The record of a component follows a rename of its file
+            LynApp app = app("lyn.json", "{}", "ui/pages/index.lynj", page("Home", "<p>x</p>"));
+            Path root = app.project().config().root, dir = app.project().config().componentsDir();
+            RemoteRegistry.installPinned("components/Chip.lynj", dir, "someone/components", "main", null, false, null);
+            Files.move(dir.resolve("Chip.lynj"), dir.resolve("Chip.ljava"));
+            RemoteRegistry.installPinned("components/Chip.lynj", dir, "someone/components", "main", null, true, null);
+            eq("[ui/components/Chip.ljava]", in(LynJson.parseObject(Java8.readString(root.resolve("lyn-ui.lock.json"))), "components").keySet().toString(), "one record, of the file that is there");
             for (String wrong : new String[] { "components/Chip.java", "components/../Chip.ljava", "Chip.ljava.java", "x/.ljava" }) {
                 has(thrown(() -> RemoteRegistry.installPinned(wrong, folder(), "someone/components", "main", null, false, null)).getMessage(), "component files can be installed", wrong);
             }
