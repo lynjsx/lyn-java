@@ -24,7 +24,39 @@ public final class LynCache {
         }
         long increment(String key, long by, Integer ttlSeconds);
         void forget(String key);
+
+        /** Forgets {@code key} only while it holds {@code value}: a lock that expired may be somebody else's by now. Atomic in the built-in stores. */
+        default void forget(String key, Object value) { if (value.equals(get(key))) forget(key); }
+
+        /**
+         * Deletes the app's entries. The framework's own stay ({@link LynCache#isFrameworkKey}): emptying a cache must not
+         * free the lock of a task that runs, start the numbers of live events again or let a signed-out session back in.
+         */
         void flush();
+
+        /**
+         * Numbers {@code entry} and stores it as {@code prefix + number} for {@code ttlSeconds}. The number is the next one
+         * of {@code counter}, and at least {@code atLeast}; whoever reads it there finds the entry, which holds as "prev"
+         * the number before it. One step in the built-in stores.
+         */
+        default long append(String counter, String prefix, long atLeast, Map<String, Object> entry, int ttlSeconds) {
+            String lock = counter + ":lock", mark = UUID.randomUUID().toString();
+            long until = System.nanoTime() + 2_000_000_000L;
+            while (!add(lock, mark, 10)) {
+                if (System.nanoTime() > until) throw new IllegalStateException("the lock " + lock + " isn't given back");
+                try {
+                    Thread.sleep(2);
+                } catch (InterruptedException stop) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("interrupted while waiting for the lock " + lock, stop);
+                }
+            }
+            try {
+                return appendTo(this, counter, prefix, atLeast, entry, ttlSeconds);
+            } finally {
+                forget(lock, mark);
+            }
+        }
 
         /**
          * Whether other processes see this store's entries. If so, rate limits, admin sign-in limits and service
@@ -59,6 +91,26 @@ public final class LynCache {
     private static volatile Store STORE = new MemoryStore();
 
     private LynCache() {}
+
+    private static final List<String> FRAMEWORK = Collections.unmodifiableList(Arrays.asList("lyn:live:", "lyn:schedule:", "lyn:rate:", "lyn:nonce:", "lyn:revoked:", "lyn:revoked-sub:"));
+
+    /** Whether the framework keeps something of its own under this key (locks, limits, sign-outs, live events): {@link #flush} leaves it. */
+    public static boolean isFrameworkKey(String key) {
+        for (String prefix : FRAMEWORK) if (key.startsWith(prefix)) return true;
+        return false;
+    }
+
+    /** The steps of {@link Store#append}, for whoever holds the store's lock. */
+    private static long appendTo(Store store, String counter, String prefix, long atLeast, Map<String, Object> entry, int ttlSeconds) {
+        Object had = store.get(counter);
+        long prev = had instanceof Number ? ((Number) had).longValue() : 0L, n = Math.max(prev + 1, atLeast);
+        Map<String, Object> all = new LinkedHashMap<>();
+        all.put("prev", prev);
+        all.putAll(entry);
+        store.put(prefix + n, all, ttlSeconds); // before the counter: nobody hears of a number that isn't there
+        store.put(counter, n, null);
+        return n;
+    }
 
     public static Store store() { return STORE; }
     public static void use(Store custom) { STORE = custom; }
@@ -112,8 +164,14 @@ public final class LynCache {
             return true;
         }
 
+        @Override
+        public synchronized long append(String counter, String prefix, long atLeast, Map<String, Object> entry, int ttlSeconds) {
+            return appendTo(this, counter, prefix, atLeast, entry, ttlSeconds);
+        }
+
         @Override public void forget(String key) { map.remove(key); }
-        @Override public void flush() { map.clear(); }
+        @Override public synchronized void forget(String key, Object value) { if (value.equals(get(key))) map.remove(key); }
+        @Override public void flush() { map.keySet().removeIf(key -> !isFrameworkKey(key)); }
 
         @Override
         public List<Listed> entries(int limit) {
@@ -212,7 +270,7 @@ public final class LynCache {
             return deleted;
         }
 
-        /** Entries written by lyn-java 0.6 or older don't hold their key, and aren't listed. */
+        /** Entries written by lyn-java 0.7.2 or older don't hold their key, and aren't listed. */
         @Override
         public List<Listed> entries(int limit) {
             long now = System.currentTimeMillis();
@@ -261,17 +319,40 @@ public final class LynCache {
         }
 
         @Override
+        public long append(String counter, String prefix, long atLeast, Map<String, Object> entry, int ttlSeconds) {
+            return Java8.withDirectoryLock(dir, () -> appendTo(this, counter, prefix, atLeast, entry, ttlSeconds));
+        }
+
+        @Override
         public void forget(String key) {
             try { Files.deleteIfExists(fileFor(key)); } catch (IOException ignored) {}
         }
 
         @Override
+        public void forget(String key, Object value) {
+            Java8.withDirectoryLock(dir, () -> {
+                if (value.equals(get(key))) forget(key);
+                return null;
+            });
+        }
+
+        @Override
         public void flush() {
             try (Stream<Path> stream = Files.list(dir)) {
-                stream.filter(p -> p.toString().endsWith(".cache")).forEach(p -> {
+                stream.filter(p -> p.toString().endsWith(".cache") && !isFrameworkEntry(p)).forEach(p -> {
                     try { Files.deleteIfExists(p); } catch (IOException ignored) {}
                 });
             } catch (IOException ignored) {}
+        }
+
+        /** (Entries of lyn-java 0.7.2 or older don't hold their key: they go.) */
+        private static boolean isFrameworkEntry(Path file) {
+            try {
+                Object key = LynJson.parseObject(Java8.readString(file)).get("key");
+                return key instanceof String && isFrameworkKey((String) key);
+            } catch (IOException | RuntimeException unreadable) {
+                return false;
+            }
         }
     }
 
@@ -325,11 +406,31 @@ public final class LynCache {
 
         @Override public void forget(String key) { command("DEL", prefix + key); }
 
-        /** Deletes the keys that start with this store's prefix; nothing when the prefix is empty (the server may hold more). */
+        // Redis runs a script in one step: nobody sees or does anything in between
+        private static final String FORGET = "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0";
+        private static final String APPEND = "local prev = tonumber(redis.call('GET', KEYS[1]) or '0') or 0\n"
+            + "local n = math.max(prev + 1, tonumber(ARGV[1]))\n"
+            + "local id = string.format('%.0f', n)\n"
+            + "redis.call('SETEX', ARGV[2] .. id, ARGV[3], '{\"prev\":' .. string.format('%.0f', prev) .. ',' .. ARGV[4])\n"
+            + "redis.call('SET', KEYS[1], id)\n"
+            + "return id";
+
+        @Override public void forget(String key, Object value) { command("EVAL", FORGET, "1", prefix + key, LynJson.stringify(value)); }
+
+        @Override
+        public long append(String counter, String prefix, long atLeast, Map<String, Object> entry, int ttlSeconds) {
+            return Long.parseLong(String.valueOf(command("EVAL", APPEND, "1", this.prefix + counter, String.valueOf(atLeast), this.prefix + prefix,
+                String.valueOf(ttlSeconds), LynJson.stringify(entry).substring(1))));
+        }
+
+        /**
+         * Deletes the keys that start with this store's prefix, but for the framework's own; nothing when the prefix is
+         * empty (the server may hold more).
+         */
         @Override
         public void flush() {
             if (prefix.isEmpty()) return;
-            for (String key : keys(Integer.MAX_VALUE)) command("DEL", key);
+            for (String key : keys(Integer.MAX_VALUE)) if (!isFrameworkKey(key.substring(prefix.length()))) command("DEL", key);
         }
 
         @Override

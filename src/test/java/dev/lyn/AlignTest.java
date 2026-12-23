@@ -26,7 +26,6 @@ import java.util.*;
 public final class AlignTest {
     private static int assertions = 0;
     /** The ports this suite may listen on (4720-4739). */
-    static final int SERVE_PORT = 4721;
 
     public static void main(String[] args) throws Exception {
         int n = runAll();
@@ -1236,29 +1235,30 @@ public final class AlignTest {
         String plan = cli("split:plan", dir.toString());
         ok(plan.startsWith("0:billing:") && plan.contains("charge()\n") && plan.contains("audit()  (LynService.call only)") && !plan.contains("local()"), "split:plan: " + plan);
         ok(cli("split:plan", dir.toString(), "--json").contains("\"billing\":["), "split:plan --json");
-        ok(cli("serve", dir.toString(), "--port", "4726", "--split=nope").contains("no function has @Service(\"nope\")"), "An unknown service is an error");
+        ok(cli("serve", dir.toString(), "--port", "0", "--split=nope").contains("no function has @Service(\"nope\")"), "An unknown service is an error");
 
+        int port = TestKit.freePort(), other = TestKit.freePort();
         ByteArrayOutputStream log = new ByteArrayOutputStream();
         PrintStream ps = new PrintStream(log, true, "UTF-8");
         Thread t = new Thread(() -> {
-            try { LynCli.run(new String[] { "serve", dir.toString(), "--port", "4726", "--no-worker", "--split", "--split-port=4727" }, ps, ps); } catch (Exception e) { e.printStackTrace(ps); }
+            try { LynCli.run(new String[] { "serve", dir.toString(), "--port", String.valueOf(port), "--no-worker", "--split", "--split-port=" + other }, ps, ps); } catch (Exception e) { e.printStackTrace(ps); }
         });
         t.start();
         try {
-            waitForHttp("http://127.0.0.1:4726/_lyn/health", 90_000, log);
+            waitForHttp("http://127.0.0.1:" + port + "/_lyn/health", 90_000, log);
             Map<String, String> h = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1");
-            String charged = Java8.httpRequest("POST", "http://127.0.0.1:4726/_lyn/rpc", h, "{\"fn\":\"charge\",\"args\":[5]}".getBytes(StandardCharsets.UTF_8), 10_000).bodyString();
+            String charged = Java8.httpRequest("POST", "http://127.0.0.1:" + port + "/_lyn/rpc", h, "{\"fn\":\"charge\",\"args\":[5]}".getBytes(StandardCharsets.UTF_8), 10_000).bodyString();
             ok(charged.contains("charged 5 on billing"), "The browser's RPC ran in the billing process: " + charged);
-            String here = Java8.httpRequest("POST", "http://127.0.0.1:4726/_lyn/rpc", h, "{\"fn\":\"local\",\"args\":[]}".getBytes(StandardCharsets.UTF_8), 10_000).bodyString();
+            String here = Java8.httpRequest("POST", "http://127.0.0.1:" + port + "/_lyn/rpc", h, "{\"fn\":\"local\",\"args\":[]}".getBytes(StandardCharsets.UTF_8), 10_000).bodyString();
             ok(here.contains("local on null"), "Other functions stay: " + here);
-            eq(401, Java8.httpRequest("POST", "http://127.0.0.1:4727/_lyn/rpc", h, "{\"fn\":\"charge\",\"args\":[5]}".getBytes(StandardCharsets.UTF_8), 10_000).status, "The node refuses unsigned calls");
+            eq(401, Java8.httpRequest("POST", "http://127.0.0.1:" + other + "/_lyn/rpc", h, "{\"fn\":\"charge\",\"args\":[5]}".getBytes(StandardCharsets.UTF_8), 10_000).status, "The node refuses unsigned calls");
         } finally {
             t.interrupt();
             t.join(20_000);
         }
         boolean up = true;
         for (long until = System.currentTimeMillis() + 15_000; up && System.currentTimeMillis() < until; ) {
-            try { Java8.httpRequest("GET", "http://127.0.0.1:4727/_lyn/health", new HashMap<String, String>(), null, 1000); Thread.sleep(100); } catch (IOException gone) { up = false; }
+            try { Java8.httpRequest("GET", "http://127.0.0.1:" + other + "/_lyn/health", new HashMap<String, String>(), null, 1000); Thread.sleep(100); } catch (IOException gone) { up = false; }
         }
         ok(!up, "The service process stops with serve");
     }
@@ -1287,7 +1287,7 @@ public final class AlignTest {
             b.notify("notes", "second");
             List<Map<String, Object>> both = Collections.emptyList();
             for (long until = System.currentTimeMillis() + 5000; both.size() < 2 && System.currentTimeMillis() < until; Thread.sleep(20)) both = a.since(0, Java8.listOf("notes"));
-            eq(Java8.listOf(1L, 2L), Java8.listOf(((Number) both.get(0).get("id")).longValue(), ((Number) both.get(1).get("id")).longValue()), "One numbering for every node");
+            eq("[" + (b.cursor()) + ", second]", Java8.listOf(both.get(1).get("id"), both.get(1).get("payload")).toString(), "One numbering for every node");
             eq(a.etagFor(Java8.listOf("notes")), b.etagFor(Java8.listOf("notes")), "and one ETag");
         } finally {
             a.shareThrough(null);
@@ -1353,11 +1353,12 @@ public final class AlignTest {
     }
 
     private static void serveRunsAQueueWorker() throws Exception {
+        int port = TestKit.freePort();
         Path queueDir = Files.createTempDirectory("lynj-align-q-");
         Path dir = queueApp(queueDir);
         ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
         PrintStream out = new PrintStream(outBuf, true, "UTF-8");
-        Thread serve = new Thread(() -> LynCli.run(new String[] { "serve", dir.toString(), "--port", String.valueOf(SERVE_PORT) }, out, out));
+        Thread serve = new Thread(() -> LynCli.run(new String[] { "serve", dir.toString(), "--port", String.valueOf(port) }, out, out));
         serve.setDaemon(true);
         serve.start();
         try {
@@ -1366,7 +1367,7 @@ public final class AlignTest {
             ok(outBuf.toString("UTF-8").contains("worker running"), "serve says it runs a worker: " + outBuf.toString("UTF-8"));
 
             // A visitor's click dispatches the job over HTTP; serve's worker completes it
-            HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + SERVE_PORT + "/_lyn/rpc").openConnection();
+            HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/_lyn/rpc").openConnection();
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");

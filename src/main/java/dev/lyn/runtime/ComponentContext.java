@@ -52,11 +52,13 @@ public final class ComponentContext {
     private final ContextStore contextStore;
     private final LiveHub liveHub;
     private final Object user;
+    private final long liveCursor;
 
     public ComponentContext(ContextStore contextStore, LiveHub liveHub, Object user) {
         this.contextStore = contextStore != null ? contextStore : new ContextStore();
         this.liveHub = liveHub != null ? liveHub : LiveHub.global();
         this.user = user;
+        this.liveCursor = this.liveHub.cursor();
     }
 
     public ComponentContext() { this(null, null, null); }
@@ -64,6 +66,8 @@ public final class ComponentContext {
     public String nextIslandId() { return "i" + (++idSeq); }
     public ContextStore contextStore() { return contextStore; }
     public LiveHub liveHub() { return liveHub; }
+    /** The number of the newest live event when the page began, before any of its values was read: what changes from then on reaches it. */
+    public long liveCursor() { return liveCursor; }
     public Object user() { return user; }
 
     public void registerIsland(String id, String comp, Map<String, Object> state,

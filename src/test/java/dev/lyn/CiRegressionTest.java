@@ -79,16 +79,16 @@ public final class CiRegressionTest {
 
         // No transaction: published at once
         orders.create(Java8.<String, Object>mapOf("title", "a"));
-        eq(1L, hub.cursor(), "outside a transaction a write publishes at once");
+        eq(1L, (long) hub.inMemory().size(), "outside a transaction a write publishes at once");
 
         // Committed: nothing while open, once after COMMIT
         conn.transaction(() -> {
             orders.create(Java8.<String, Object>mapOf("title", "b"));
             ok(conn.inTransaction(), "inTransaction() inside transaction()");
-            eq(1L, hub.cursor(), "inside a transaction a write publishes nothing");
+            eq(1L, (long) hub.inMemory().size(), "inside a transaction a write publishes nothing");
         });
         eq(1, db.commits.get(), "transaction() commits");
-        eq(2L, hub.cursor(), "after COMMIT the write publishes once");
+        eq(2L, (long) hub.inMemory().size(), "after COMMIT the write publishes once");
         ok(!conn.inTransaction() && db.autoCommit.get(), "auto-commit is back on after COMMIT");
 
         // Rolled back: nothing, ever, and the exception reaches the caller
@@ -102,7 +102,7 @@ public final class CiRegressionTest {
             eq("boom", expected.getMessage(), "the work's own exception");
         }
         eq(1, db.rollbacks.get(), "transaction() rolls back on an exception");
-        eq(2L, hub.cursor(), "after ROLLBACK nothing is published");
+        eq(2L, (long) hub.inMemory().size(), "after ROLLBACK nothing is published");
         ok(!conn.inTransaction() && db.autoCommit.get(), "auto-commit is back on after ROLLBACK");
 
         // Nested: a SAVEPOINT; a rolled-back inner level drops its own notification, the outer one still commits
@@ -117,28 +117,28 @@ public final class CiRegressionTest {
             } catch (IllegalArgumentException ignored) {
                 // the outer transaction carries on
             }
-            eq(2L, hub.cursor(), "nothing is published while the outer transaction is open");
+            eq(2L, (long) hub.inMemory().size(), "nothing is published while the outer transaction is open");
             return "done";
         });
         eq("done", result, "transaction() returns the work's result");
         eq(2, db.savepoints.get(), "nested transaction() calls use SAVEPOINTs");
         eq(1, db.savepointRollbacks.get(), "a failing nested call rolls back to its SAVEPOINT");
-        eq(4L, hub.cursor(), "after the outer COMMIT: the outer and the released inner write, not the rolled-back one");
+        eq(4L, (long) hub.inMemory().size(), "after the outer COMMIT: the outer and the released inner write, not the rolled-back one");
 
         // Begun on the JDBC connection itself: the driver's flag is consulted too
         db.autoCommit.set(false);
         ok(conn.inTransaction(), "a transaction begun with setAutoCommit(false) is seen");
         orders.create(Java8.<String, Object>mapOf("title", "g"));
-        eq(4L, hub.cursor(), "inside a transaction begun on the connection a write publishes nothing");
+        eq(4L, (long) hub.inMemory().size(), "inside a transaction begun on the connection a write publishes nothing");
         conn.transaction(() -> orders.create(Java8.<String, Object>mapOf("title", "h")));
         eq(3, db.savepoints.get(), "transaction() inside it uses a SAVEPOINT");
         ok(!db.autoCommit.get(), "and leaves the connection's own transaction open");
-        eq(4L, hub.cursor(), "nor does it publish while that transaction is open");
+        eq(4L, (long) hub.inMemory().size(), "nor does it publish while that transaction is open");
         db.autoCommit.set(true); // the app commits its own transaction
         conn.flushDeferred();
-        eq(6L, hub.cursor(), "once it is over, both writes publish");
+        eq(6L, (long) hub.inMemory().size(), "once it is over, both writes publish");
         conn.flushDeferred();
-        eq(6L, hub.cursor(), "and only once");
+        eq(6L, (long) hub.inMemory().size(), "and only once");
 
         // The sqlite3 CLI driver holds a transaction in one sqlite3 process (AlignTest covers COMMIT/ROLLBACK)
         LynDb.Conn cli = new LynDb.Conn(":memory:", false, null);

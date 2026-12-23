@@ -243,7 +243,7 @@ public abstract class LynBase {
 
     protected static Map<String, Object> _liveSpec(String channel, String rpc, List<Object> args) {
         ComponentContext ctx = ComponentContext.current();
-        long cur = ctx != null ? ctx.liveHub().cursor() : LiveHub.global().cursor();
+        long cur = ctx != null ? ctx.liveCursor() : LiveHub.global().cursor();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("channels", Java8.listOf(channel));
         m.put("rpc", rpc);
