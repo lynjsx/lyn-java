@@ -346,7 +346,7 @@ public final class Activity {
 
     private void remember(String task, Map<String, Object> run, Collection<String> tasks) throws IOException {
         Lock lock = lockSoon(dir.resolve("schedule.lock"));
-        if (lock == null) return; // the task isn't held up for this
+        if (lock == null) return;
         try {
             Marks marks = new Marks();
             Map<String, Map<String, Object>> all = newest(newest(lastRuns(), marks.dead), Collections.singletonMap(task, run));
@@ -448,11 +448,12 @@ public final class Activity {
         }
     }
 
-    /** As {@link #lock}, tried for at most 100 ms. */
+    /** As {@link #lock}, tried for half a second: enough on a busy computer, and the task isn't held up for longer. */
     private static Lock lockSoon(Path file) throws IOException {
-        for (int left = 20; ; left--) {
+        long start = System.nanoTime();
+        while (true) {
             Lock lock = lock(file);
-            if (lock != null || left == 0) return lock;
+            if (lock != null || System.nanoTime() - start >= 500_000_000L) return lock;
             try {
                 Thread.sleep(5);
             } catch (InterruptedException stop) {

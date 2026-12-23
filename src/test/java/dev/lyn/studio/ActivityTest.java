@@ -509,6 +509,24 @@ public final class ActivityTest {
         store.runStarted(keys.get(0)).ended(Activity.LastRun.ended(at, 1, null), keys);
         eq(1, store.runs().size(), "a file that can't be read is replaced");
 
+        // Another process has the list for a moment, or for longer than a task is held up for
+        Activity.Run brief = store.runStarted(keys.get(1));
+        Activity.Lock list = Activity.lock(cache.resolve("studio/schedule.lock"));
+        Thread other = new Thread(() -> {
+            try { Thread.sleep(200); } catch (InterruptedException stop) { /* given back at once */ }
+            list.close();
+        });
+        other.start();
+        brief.ended(Activity.LastRun.ended(at, 1, null), keys);
+        other.join();
+        ok(store.runs().containsKey(keys.get(1)), "a run that ended meanwhile is noted all the same");
+        Activity.Lock longer = Activity.lock(cache.resolve("studio/schedule.lock"));
+        long start = System.nanoTime();
+        store.runStarted(keys.get(2)).ended(Activity.LastRun.ended(at, 1, null), keys);
+        ok(System.nanoTime() - start < 5_000_000_000L, "the task isn't held up");
+        longer.close();
+        ok(!store.runs().containsKey(keys.get(2)), "and goes without");
+
         // Many tasks that end at once
         List<String> many = new ArrayList<>();
         for (int i = 0; i < 12; i++) many.add(String.format("%040x", i));
