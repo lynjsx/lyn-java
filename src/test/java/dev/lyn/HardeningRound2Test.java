@@ -620,6 +620,11 @@ public final class HardeningRound2Test {
             ok(LynAuth.decodeSession(one) == null && LynAuth.decodeSession(all) == null, "Taken back, with a file that can't be read: " + damage);
             ok(LynAuth.decodeSession(other) != null, "Of whom nothing was taken back: " + damage);
         }
+        // An entry that has expired refuses nobody, also where its file can't be deleted
+        new LynCache.FileStore(dir).put("lyn:revoked-sub:9", Long.MAX_VALUE, -1);
+        boolean locked = dir.toFile().setWritable(false);
+        ok(LynAuth.decodeSession(other) != null, "An expired entry");
+        if (locked) dir.toFile().setWritable(true);
         LynAuth.revokeUserTokens(8, 600);
         ok(LynAuth.decodeSession(LynAuth.encodeSession(Java8.linkedMap("id", 8), 600)) != null, "Taken back anew, the file is whole again");
         LynAuth.useRevocationStore(new LynAuth.RevocationStore() {

@@ -210,6 +210,7 @@ public final class LynCache {
         @Override
         public Object get(String key) {
             Object value = read(key);
+            if (value == EXPIRED) return null;
             if (value != null || !(key.startsWith("lyn:revoked:") || key.startsWith("lyn:revoked-sub:"))) return value;
             Path p = fileFor(key);
             try {
@@ -223,14 +224,16 @@ public final class LynCache {
             return Long.MAX_VALUE; // later than any token was made
         }
 
+        private static final Object EXPIRED = new Object();
+
         private Object read(String key) {
             Path p = fileFor(key);
             if (!Files.isRegularFile(p)) return null;
             try {
                 Map<String, Object> m = LynJson.parseObject(Java8.readString(p));
                 if (m.get("exp") instanceof Number && System.currentTimeMillis() > ((Number) m.get("exp")).longValue()) {
-                    Files.deleteIfExists(p);
-                    return null;
+                    try { Files.deleteIfExists(p); } catch (IOException e) { /* it may stay, where this user may not delete it */ }
+                    return EXPIRED;
                 }
                 return m.get("val");
             } catch (Exception e) {
