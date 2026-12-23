@@ -88,7 +88,7 @@ public final class LiveHub {
 
     // ---- Several processes: events through a shared cache store ----
 
-    /** (Other names than in lyn-java 0.7.2, whose events don't say which one came before them.) */
+    /** (Other names than in lyn-java 0.7.3 and before, whose events don't say which one came before them.) */
     private static final String LAST = "lyn:live:last", EVENT = "lyn:live:event:";
     private static final int KEEP_SECONDS = 300;
     private static final long POLL_MS = 200;

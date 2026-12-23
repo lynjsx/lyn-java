@@ -162,7 +162,8 @@ public final class CommonHardeningTest {
         ok(!session.equals(LynAuth.encodeSession(Java8.linkedMap("id", 7), 600)), "Every sign-in gets a new token (rotation)");
         ok(LynAuth.revokeToken(session), "revokeToken accepts a valid token");
         eq(null, LynAuth.decodeSession(session), "A revoked session stops verifying (logout is server-side)");
-        ok(!LynAuth.revokeToken(session.substring(0, session.length() - 2) + "00"), "A forged token can't be used to fill the revocation store");
+        // (another last character than the real one: a fixed one is right once in a while)
+        ok(!LynAuth.revokeToken(session.substring(0, session.length() - 1) + (session.endsWith("0") ? "1" : "0")), "A forged token can't be used to fill the revocation store");
     }
 
     /** H-05 headers, H-06 JSON body limit, H-09 request targets on the JDK server. */

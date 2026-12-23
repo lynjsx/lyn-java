@@ -170,7 +170,7 @@ folder that already has files, `lynj new` adds the missing ones and says which i
 ## Upgrading an existing project
 
 A project keeps its folders and its lyn.json. These things are different from the versions without this layout
-(0.7.2 and older); each line says what to do if it concerns you.
+(0.7.3 and older); each line says what to do if it concerns you.
 
 **Starting the app**
 

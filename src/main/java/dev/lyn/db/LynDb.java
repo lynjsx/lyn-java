@@ -1716,7 +1716,7 @@ public final class LynDb {
             String type = conn.dialect() == Dialect.MYSQL || conn.dialect() == Dialect.OTHER ? "VARCHAR(190)" : "TEXT";
             conn.execute("CREATE TABLE IF NOT EXISTS " + table() + " (" + conn.quoteIdent("name") + " " + type + " PRIMARY KEY, "
                 + conn.quoteIdent("applied_at") + " " + type + " NOT NULL, " + conn.quoteIdent("batch") + " INTEGER);");
-            // Tables made by v0.7.2 and before have no batch: what they list stays as it is, each a batch of its own
+            // Tables made by v0.7.3 and before have no batch: what they list stays as it is, each a batch of its own
             if (!hasBatches()) conn.execute("ALTER TABLE " + table() + " ADD COLUMN " + conn.quoteIdent("batch") + " INTEGER;");
         }
 

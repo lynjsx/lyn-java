@@ -10,7 +10,7 @@ import java.nio.file.*;
 import java.util.*;
 
 public final class LynConfig {
-    public static final String VERSION = "0.7.2";
+    public static final String VERSION = "0.7.3";
 
     public Path root;
     /** The first source folder: lyn.json's "sources" (default ui/). */
@@ -189,7 +189,7 @@ public final class LynConfig {
 
     /**
      * The folders whose .java files compile with the project: app/ (the server code), the migrations folder, and src/,
-     * where projects made with lyn-java 0.7.2 or older have both. An app/ that is a Gradle or Maven module of its own isn't Lyn's.
+     * where projects made with lyn-java 0.7.3 or older have both. An app/ that is a Gradle or Maven module of its own isn't Lyn's.
      */
     public List<Path> javaDirs() {
         List<Path> out = new ArrayList<>();

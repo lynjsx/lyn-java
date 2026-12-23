@@ -270,7 +270,7 @@ public final class LynCache {
             return deleted;
         }
 
-        /** Entries written by lyn-java 0.7.2 or older don't hold their key, and aren't listed. */
+        /** Entries written by lyn-java 0.7.3 or older don't hold their key, and aren't listed. */
         @Override
         public List<Listed> entries(int limit) {
             long now = System.currentTimeMillis();
@@ -345,7 +345,7 @@ public final class LynCache {
             } catch (IOException ignored) {}
         }
 
-        /** (Entries of lyn-java 0.7.2 or older don't hold their key: they go.) */
+        /** (Entries of lyn-java 0.7.3 or older don't hold their key: they go.) */
         private static boolean isFrameworkEntry(Path file) {
             try {
                 Object key = LynJson.parseObject(Java8.readString(file)).get("key");
