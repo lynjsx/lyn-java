@@ -36,6 +36,7 @@ public final class AlignTest {
         assertions = 0;
         runIsolated(AlignTest::rpcServesOnlyWhatBrowserCodeCalls);
         runIsolated(AlignTest::oneNamePerServerFunctionAndComponent);
+        runIsolated(AlignTest::commentsInMarkup);
         runIsolated(AlignTest::packageInEveryFile);
         runIsolated(AlignTest::browserHelpersBringWhatTheyUse);
         runIsolated(AlignTest::sqliteCliBindsValues);
@@ -143,6 +144,16 @@ public final class AlignTest {
     private static LynErrors.CompileError compileError(String source) {
         try { dev.lyn.compiler.FileCompiler.compileSource(source, "a.lynj", "A"); } catch (LynErrors.CompileError e) { return e; }
         throw new AssertionError("AlignTest: compiled, but should not: " + source);
+    }
+
+    /** {/* a note *&#47;} is left out: it was code that javac refused. */
+    private static void commentsInMarkup() throws Exception {
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", "public LynNode Home() {\n    int n = state(1);\n    return (\n        <div>\n            {/* it's a note */}{/* say \"one */}{/* } */}\n"
+            + "            {\n                // a line that isn't code\n            }\n            <b title=\"{/* text */}\">{n /* the number's value */}</b>\n"
+            + "            <button onClick={() -> { n = n + 1; }}>+</button>\n        </div>\n    );\n}\n"));
+        String html = new String(app.handle(new LynRequest("GET", "/", "", new HashMap<>(), new byte[0], "127.0.0.1")).bodyBytes, StandardCharsets.UTF_8);
+        ok(html.contains("title=\"{/* text */}\"") && html.contains("1<!--"), "the page renders: " + html);
+        ok(!html.contains("a note") && !html.contains("say ") && !html.contains("isn't code"), "without the comments");
     }
 
     /** The browser and other files know a server function or component by its name: an open one must not replace a guarded one. */
