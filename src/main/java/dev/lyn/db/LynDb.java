@@ -456,6 +456,22 @@ public final class LynDb {
             }
         }
 
+        /** Runs an INSERT, UPDATE or DELETE and says how many rows it changed (on MySQL: how many it found). */
+        int change(String sql, List<Object> params) {
+            if (jdbc == null) return ((Number) queryOne(sql + "; SELECT changes() AS n;", params).get("n")).intValue();
+            return recorded(this, sql, params, () -> {
+                lockJdbc();
+                try (PreparedStatement ps = jdbc.prepareStatement(sql)) {
+                    bindJdbc(ps, params);
+                    return ps.executeUpdate();
+                } catch (SQLException e) {
+                    throw new RuntimeException("JDBC execute error: " + e.getMessage(), e);
+                } finally {
+                    jdbcLock.unlock();
+                }
+            });
+        }
+
         public boolean execute(String sql, List<Object> params) { return recorded(this, sql, params, () -> run(sql, params)); }
 
         private boolean run(String sql, List<Object> params) {
@@ -897,7 +913,7 @@ public final class LynDb {
             lockJdbc();
             try (PreparedStatement ps = jdbc.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
                 bindJdbc(ps, params);
-                ps.executeUpdate();
+                if (ps.executeUpdate() == 0) return null; // a trigger left the row out: the id would be another row's
                 try (ResultSet keys = ps.getGeneratedKeys()) {
                     if (keys.next()) {
                         // PostgreSQL answers the whole row: its id column may not be the first
@@ -1479,6 +1495,7 @@ public final class LynDb {
             if (!joins.isEmpty() || !groups.isEmpty()) throw new IllegalStateException(what + " works on one table: drop join()/groupBy(), or select the ids first and use whereIn()");
         }
 
+        /** The new row's id; null when the database made none, or a trigger left the row out. */
         public Long insert(Map<String, Object> attrs) {
             List<String> keys = new ArrayList<>(attrs.keySet());
             List<String> qCols = keys.stream().map(conn::quoteIdent).collect(Collectors.toList());
@@ -1486,7 +1503,7 @@ public final class LynDb {
             String qs = String.join(", ", Collections.nCopies(keys.size(), "?"));
             String sql = "INSERT INTO " + conn.quoteIdent(table) + " (" + String.join(", ", qCols) + ") VALUES (" + qs + ");";
             if (!conn.isJdbc()) {
-                Map<String, Object> row = conn.queryOne(sql + " SELECT last_insert_rowid() AS id;", vals);
+                Map<String, Object> row = conn.queryOne(sql + " SELECT last_insert_rowid() AS id WHERE changes() > 0;", vals);
                 return (row != null && row.get("id") instanceof Number) ? ((Number) row.get("id")).longValue() : null;
             }
             return conn.insertJdbc(sql, vals);
@@ -1494,18 +1511,34 @@ public final class LynDb {
 
         public boolean update(Map<String, Object> attrs) {
             plainOnly("update()");
+            List<Object> vals = new ArrayList<>();
+            return conn.execute(updateSql(attrs, vals), vals);
+        }
+
+        /** {@link #update} that says how many rows it changed: 0 when none matched, or a trigger kept them as they were. */
+        public int updateCount(Map<String, Object> attrs) {
+            plainOnly("updateCount()");
+            List<Object> vals = new ArrayList<>();
+            return conn.change(updateSql(attrs, vals), vals);
+        }
+
+        private String updateSql(Map<String, Object> attrs, List<Object> vals) {
             List<String> keys = new ArrayList<>(attrs.keySet());
             List<String> sets = keys.stream().map(k -> conn.quoteIdent(k) + " = ?").collect(Collectors.toList());
-            List<Object> vals = new ArrayList<>(keys.stream().map(attrs::get).collect(Collectors.toList()));
+            for (String k : keys) vals.add(attrs.get(k));
             vals.addAll(params);
-            StringBuilder sb = new StringBuilder("UPDATE ").append(conn.quoteIdent(table))
-                .append(" SET ").append(String.join(", ", sets)).append(whereSql());
-            return conn.execute(sb.toString(), vals);
+            return "UPDATE " + conn.quoteIdent(table) + " SET " + String.join(", ", sets) + whereSql();
         }
 
         public boolean delete() {
             plainOnly("delete()");
             return conn.execute("DELETE FROM " + conn.quoteIdent(table) + whereSql(), params);
+        }
+
+        /** {@link #delete} that says how many rows it deleted: 0 when none matched, or a trigger kept them. */
+        public int deleteCount() {
+            plainOnly("deleteCount()");
+            return conn.change("DELETE FROM " + conn.quoteIdent(table) + whereSql(), params);
         }
     }
 

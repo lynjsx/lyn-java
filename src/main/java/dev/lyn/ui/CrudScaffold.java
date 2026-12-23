@@ -279,7 +279,7 @@ public final class CrudScaffold {
     private static String render(String singular, String plural, String table, String component, List<Field> fields,
                                  Map<String, Boolean> keptOff, boolean virtual, boolean auth, String route) {
         StringBuilder sortable = new StringBuilder("\"id\""), columns = new StringBuilder(), rules = new StringBuilder();
-        StringBuilder search = new StringBuilder(), bools = new StringBuilder();
+        StringBuilder search = new StringBuilder(), bools = new StringBuilder(), numbers = new StringBuilder();
         for (Field f : fields) {
             sortable.append(", \"").append(f.name).append('"');
             if (columns.length() > 0) columns.append(",\n        ");
@@ -291,6 +291,11 @@ public final class CrudScaffold {
                     .append("\", listOf(\"1\", \"true\").contains(str(clean.get(\"").append(f.name).append("\"))));\n");
             }
             boolean text = f.type.equals("string") || f.type.equals("text") || f.type.equals("email");
+            // As a number, not the text of the input: PostgreSQL takes no text for a number column
+            if (!text && !f.type.startsWith("bool")) {
+                numbers.append("    if (truthy(clean.get(\"").append(f.name).append("\"))) clean.put(\"").append(f.name)
+                    .append("\", ServerRegistry.coerce(clean.get(\"").append(f.name).append("\"), java.math.BigDecimal.class, \"").append(f.name).append("\"));\n");
+            }
             if (!text && !f.required) bools.append("    if (str(clean.get(\"").append(f.name).append("\")).isEmpty()) clean.put(\"").append(f.name).append("\", null);\n");
             // A LIKE on a number is an error on PostgreSQL
             if (text) search.append(search.length() == 0 ? "q.where(" : ".orWhere(").append('"').append(f.name).append("\", \"LIKE\", like)");
@@ -314,7 +319,7 @@ public final class CrudScaffold {
             .replace("@TOP_STATE@", virtual ? "    int top = state(0);\n" : "")
             .replace("@AUTH@", auth ? "@Auth\n" : "")
             .replace("@ROUTE@", route != null ? "@Route(\"/" + route + "\")\n" : "")
-            .replace("@BOOLS@", bools).replace("@LEFT_OUT@", note).replace("@SEARCH@", search.length() == 0 ? "" : FILTER.replace("@BY@", search))
+            .replace("@BOOLS@", numbers.append(bools)).replace("@LEFT_OUT@", note).replace("@SEARCH@", search.length() == 0 ? "" : FILTER.replace("@BY@", search))
             .replace("@OWN@", ".select(" + sortable + ")").replace("@SORTABLE@", sortable).replace("@COLUMNS@", columns).replace("@RULES@", rules)
             .replace("@PER_PAGE@", String.valueOf(perPage)).replace("@MAX_PER_PAGE@", String.valueOf(VIRTUAL_ROWS))
             .replace("@ROW@", String.valueOf(ROW_HEIGHT)).replace("@WINDOW@", String.valueOf(WINDOW))
@@ -339,7 +344,10 @@ public final class CrudScaffold {
         "    );",
         "}",
         "",
-        "/** One page of @TABLE@: the rows that contain the search text, sorted by a column of the table. */",
+        "/**",
+        " * One page of @TABLE@: the rows that contain the search text, sorted by a column of the table. LynJson.exact: numbers",
+        " * that a browser would round are texts there, an id too, and come back as they were.",
+        " */",
         "@AUTH@public Map<String, Object> list@PLURAL@(String search = \"\", String sortBy = \"id\", String sortDir = \"desc\", int page = 1, int perPage = @PER_PAGE@) {",
         "    String by = listOf(@SORTABLE@).contains(sortBy) ? sortBy : \"id\";",
         "    String dir = eq(lower(sortDir), \"asc\") ? \"ASC\" : \"DESC\";",
@@ -349,7 +357,7 @@ public final class CrudScaffold {
         "@SEARCH@    int total = found.count();",
         "    int lastPage = Math.max(1, ceilDiv(total, size));",
         "    int at = Math.max(1, Math.min(lastPage, page));",
-        "    return mapOf(\"items\", rows.orderBy(by, dir).limit(size).offset((at - 1) * size).get(),",
+        "    return mapOf(\"items\", dev.lyn.json.LynJson.exact(rows.orderBy(by, dir).limit(size).offset((at - 1) * size).get()),",
         "        \"total\", total, \"page\", at, \"perPage\", size, \"lastPage\", lastPage);",
         "}",
         "",
@@ -357,18 +365,23 @@ public final class CrudScaffold {
         "@AUTH@@RateLimit(max = 60, per = 60)",
         "public Map<String, Object> save@SINGULAR@(Map<String, Object> input) {",
         "    Map<String, Object> clean = validate(input, @LOWER@Rules());",
-        "@BOOLS@@LEFT_OUT@    int id = toInt(get(input, \"id\"));",
-        "    if (id > 0) {",
-        "        LynDb.table(\"@TABLE@\").where(\"id\", id).update(clean);",
-        "        return LynDb.table(\"@TABLE@\")@OWN@.where(\"id\", id).first();",
+        "@BOOLS@@LEFT_OUT@    if (get(input, \"id\") == null) {",
+        "        Long created = LynDb.table(\"@TABLE@\").insert(clean);",
+        "        if (created == null) throw new LynErrors.HttpError(\"The database didn't take this row\", 422);",
+        "        return dev.lyn.json.LynJson.exact(LynDb.table(\"@TABLE@\")@OWN@.where(\"id\", created).first());",
         "    }",
-        "    Long created = LynDb.table(\"@TABLE@\").insert(clean);",
-        "    return LynDb.table(\"@TABLE@\")@OWN@.where(\"id\", created).first();",
+        "    Object id = ServerRegistry.coerce(get(input, \"id\"), long.class, \"id\");",
+        "    int changed = LynDb.table(\"@TABLE@\").where(\"id\", id).updateCount(clean);",
+        "    Map<String, Object> row = LynDb.table(\"@TABLE@\")@OWN@.where(\"id\", id).first();",
+        "    if (row == null) throw new LynErrors.HttpError(\"This row is gone\", 404);",
+        "    if (changed == 0) throw new LynErrors.HttpError(\"The database didn't take this change\", 422);",
+        "    return dev.lyn.json.LynJson.exact(row);",
         "}",
         "",
         "@AUTH@@RateLimit(max = 30, per = 60)",
-        "public boolean delete@SINGULAR@(int id) {",
-        "    return LynDb.table(\"@TABLE@\").where(\"id\", id).delete();",
+        "public boolean delete@SINGULAR@(long id) {",
+        "    if (LynDb.table(\"@TABLE@\").where(\"id\", id).deleteCount() == 0) throw new LynErrors.HttpError(\"This row is gone, or the database keeps it\", 404);",
+        "    return true;",
         "}",
         "",
         "@ROUTE@@AUTH@public LynNode @PAGE@() {",
@@ -386,7 +399,7 @@ public final class CrudScaffold {
         "    String sortBy = state(\"id\");",
         "    String sortDir = state(\"desc\");",
         "    boolean showForm = state(false);",
-        "    int editingId = state(0);",
+        "    String editingId = state(\"\");",
         "    Map<String, Object> draft = state(new LinkedHashMap<String, Object>());",
         "    String error = state(\"\");",
         "@TOP_STATE@",
@@ -404,7 +417,7 @@ public final class CrudScaffold {
         "                            style=\"padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;min-width:200px\"",
         "                        />",
         "                        <button",
-        "                            onClick={() -> { editingId = 0; draft = mapOf(); error = \"\"; showForm = true; }}",
+        "                            onClick={() -> { editingId = \"\"; draft = mapOf(); error = \"\"; showForm = true; }}",
         "                            style=\"padding:7px 13px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer\"",
         "                        >+ New @SINGULAR@</button>",
         "                    </div>",
@@ -413,8 +426,8 @@ public final class CrudScaffold {
         "                {showForm ? (",
         "                    <div style=\"padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f0fdf4\">",
         "                        <div style=\"display:flex;justify-content:space-between;align-items:center;margin-bottom:10px\">",
-        "                            <strong>{editingId > 0 ? \"Edit @SINGULAR@ #\" + editingId : \"New @SINGULAR@\"}</strong>",
-        "                            <button aria-label=\"Close\" onClick={() -> { showForm = false; }} style=\"background:none;border:none;cursor:pointer;color:#64748b\">✕</button>",
+        "                            <strong>{truthy(editingId) ? \"Edit @SINGULAR@ #\" + editingId : \"New @SINGULAR@\"}</strong>",
+        "                            <button aria-label=\"Close\" onClick={() -> { showForm = false; error = \"\"; }} style=\"background:none;border:none;cursor:pointer;color:#64748b\">✕</button>",
         "                        </div>",
         "                        {truthy(error) ? <p role=\"alert\" style=\"color:#dc2626;margin:0 0 8px;font-size:13px\">{error}</p> : null}",
         "                        <div style=\"display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:12px\">",
@@ -434,7 +447,7 @@ public final class CrudScaffold {
         "                            <button",
         "                                onClick={() -> {",
         "                                    try {",
-        "                                        save@SINGULAR@(editingId > 0 ? withKey(draft, \"id\", editingId) : draft);",
+        "                                        save@SINGULAR@(truthy(editingId) ? withKey(draft, \"id\", editingId) : draft);",
         "                                        @RELOAD@",
         "                                        showForm = false;",
         "                                        error = \"\";",
@@ -444,15 +457,16 @@ public final class CrudScaffold {
         "                                }}",
         "                                style=\"padding:7px 14px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer\"",
         "                            >Save</button>",
-        "                            <button onClick={() -> { showForm = false; }} style=\"padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer\">Cancel</button>",
+        "                            <button onClick={() -> { showForm = false; error = \"\"; }} style=\"padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer\">Cancel</button>",
         "                        </div>",
         "                    </div>",
         "                ) : null}",
+        "                {!showForm && truthy(error) ? <p role=\"alert\" style=\"color:#dc2626;margin:10px 16px;font-size:13px\">{error}</p> : null}",
         "", "");
 
     private static final String EDIT_AND_DELETE = String.join("\n",
-        "                                        <button onClick={() -> { editingId = toInt(get(row, \"id\")); draft = row; error = \"\"; showForm = true; }} style=\"padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer;margin-right:6px\">Edit</button>",
-        "                                        <button onClick={() -> { delete@SINGULAR@(toInt(get(row, \"id\"))); @RELOAD@ }} style=\"padding:4px 9px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer\">Delete</button>",
+        "                                        <button onClick={() -> { editingId = str(get(row, \"id\")); draft = row; error = \"\"; showForm = true; }} style=\"padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer;margin-right:6px\">Edit</button>",
+        "                                        <button onClick={() -> { error = \"\"; try { delete@SINGULAR@(str(get(row, \"id\"))); } catch (Exception err) { error = err.getMessage(); } @RELOAD@ }} style=\"padding:4px 9px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer\">Delete</button>",
         "");
 
     private static final String TABLE_BODY = String.join("\n",

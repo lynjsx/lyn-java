@@ -769,6 +769,8 @@ lynj ui:crud Book --auth         # the page and its functions need a signed-in u
 - **The table is there already:** without `--fields` the form gets an input per column. Columns that hold secrets by their names (`password_hash`, `api_key`, `remember_token`, `salt` ...) or decide who may do what (`role`, `is_admin`, `permissions` ...) are left out: a comment in the page names them, and says which ones a new row needs. The page's functions ask the database only for the columns the page shows. To show such a column all the same, name the columns with `--fields`. The table needs a number column called `id`.
 - **It isn't:** a migration for it is written too, to `database/migrations/` (lyn.json's `migrations`). Read it, then run `lynj migrate`; until then `/books` shows an error, because there is no table to read. In Studio, run it under **Database**.
 
+Numbers that a browser would round (whole ones past 9007199254740991, for example) are texts in the page: an id like that is still the row's own, and a form saves them as they were. When the database keeps a row or leaves one out, or the row is gone, the page says so.
+
 Without `--auth` anyone who can open the app can change the rows.
 
 From Java, the same operations are `dev.lyn.ui.UiKit.add(...)`, `export(...)` and `install(...)`.

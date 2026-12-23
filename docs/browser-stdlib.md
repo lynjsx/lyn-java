@@ -152,6 +152,7 @@ browser), and JSON has string keys only. A `Map<Integer, ...>` built on the serv
 - Java's int arithmetic: `7 / 2` of two ints is `3` on the server and `3.5` in the browser, and an `int` past
   `2147483647` wraps around on the server only. Use `toInt(a / b)` (or `ceilDiv`) where an int result matters.
 - A `long` past 2^53 (9007199254740992) loses its last digits in the browser: send ids that large as strings.
+  `dev.lyn.json.LynJson.exact(rows)` does it for the rows of a query, and a `long` parameter takes such a text.
 - `+` with a string is JavaScript's: `"x" + list` is `"x1,2"` in the browser; `str(list)` writes `[1, 2]` on both sides.
 - `NaN`, `Infinity` and `-Infinity` have no JSON form: in state, server function results, live updates and context the
   server sends them as `null`, so a `NaN` the server computed is `null` (and `str(x)` is `"null"`) in the browser. A

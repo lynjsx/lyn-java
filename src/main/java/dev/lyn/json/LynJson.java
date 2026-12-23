@@ -45,6 +45,38 @@ public final class LynJson {
         return sb.toString();
     }
 
+    private static final java.math.BigDecimal MAX_SAFE = new java.math.BigDecimal(9007199254740991L);
+
+    /**
+     * A row with the numbers that JavaScript would round (whole ones past 9007199254740991, either way, and decimals with
+     * more digits than a double keeps) as texts: large ids, for example. A {@code long} parameter of a server function
+     * takes such a text.
+     */
+    public static Map<String, Object> exact(Map<String, Object> row) {
+        if (row == null) return null;
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : row.entrySet()) out.put(e.getKey(), isRounded(e.getValue()) ? exactText(e.getValue()) : e.getValue());
+        return out;
+    }
+
+    /** The rows as {@link #exact(Map)} gives each. */
+    public static List<Map<String, Object>> exact(List<Map<String, Object>> rows) {
+        List<Map<String, Object>> out = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) out.add(exact(row));
+        return out;
+    }
+
+    private static boolean isRounded(Object v) {
+        if (v instanceof Long) return (Long) v > 9007199254740991L || (Long) v < -9007199254740991L; // (Math.abs(Long.MIN_VALUE) is negative)
+        if (v instanceof java.math.BigInteger) return new java.math.BigDecimal((java.math.BigInteger) v).abs().compareTo(MAX_SAFE) > 0;
+        if (!(v instanceof java.math.BigDecimal)) return false;
+        java.math.BigDecimal n = (java.math.BigDecimal) v;
+        double d = n.doubleValue();
+        return n.abs().compareTo(MAX_SAFE) > 0 || Double.isInfinite(d) || java.math.BigDecimal.valueOf(d).compareTo(n) != 0;
+    }
+
+    private static String exactText(Object v) { return v instanceof java.math.BigDecimal ? ((java.math.BigDecimal) v).toPlainString() : String.valueOf(v); }
+
     private static void writeValue(Object val, StringBuilder sb) {
         if (val == null) {
             sb.append("null");

@@ -647,7 +647,7 @@ public final class ProjectLayoutTest {
             t.rpc("saveUser", Java8.linkedMap("id", 1, "name", "Ada", "email", "ada@example.com", "team", "")).assertStatus(422); // NOT NULL with a default
             t.app().project().close();
         }
-        TestKit.write(dir, "ui/pages/users.lynj", Java8.readString(file).replace("    int id = toInt(", "    clean.put(\"password_hash\", \"HIDDEN-8\");\n    int id = toInt("));
+        TestKit.write(dir, "ui/pages/users.lynj", Java8.readString(file).replace("    if (get(input, \"id\") == null) {", "    clean.put(\"password_hash\", \"HIDDEN-8\");\n    if (get(input, \"id\") == null) {"));
         LynAppTester t = LynAppTester.fromDir(dir);
         String added = t.rpc("saveUser", Java8.linkedMap("name", "Grace", "email", "g@example.com", "team", "navy")).assertOk().body();
         TestKit.has(added, "Grace", "a new row, with what the comment asks for");
@@ -675,6 +675,61 @@ public final class ProjectLayoutTest {
         t.app().project().close();
     }
 
+    /** Ids and values that a browser would round, and rows that the database keeps or leaves out. */
+    private static void generatedPagesKeepNumbers(Path dir) throws Exception {
+        LynDb.Conn db = LynDb.connection();
+        db.execute("CREATE TABLE coins (id INTEGER PRIMARY KEY, name TEXT NOT NULL, worth INTEGER, price REAL);");
+        db.execute("INSERT INTO coins VALUES (5, 'five', 1, 0.1), (9007199254740992, 'even', 9007199254740993, 2.5), (9007199254740993, 'odd', -9223372036854775808, NULL);");
+        db.execute("CREATE TRIGGER coins_kept BEFORE DELETE ON coins WHEN old.name = 'kept' BEGIN SELECT RAISE(IGNORE); END;");
+        db.execute("CREATE TRIGGER coins_same BEFORE UPDATE ON coins WHEN new.name = 'no' BEGIN SELECT RAISE(IGNORE); END;");
+        db.execute("CREATE TRIGGER coins_out BEFORE INSERT ON coins WHEN new.name = 'no' BEGIN SELECT RAISE(IGNORE); END;");
+        done(cli("ui:crud", "Coin", dir), "ui:crud coins");
+        LynAppTester t = LynAppTester.fromDir(dir);
+        String page = t.get("/coins").assertOk().body(), rows = t.rpc("listCoins").assertOk().body();
+        for (String sent : new String[] { page, rows }) {
+            TestKit.has(sent, "\"id\":5,", "a small id is a number");
+            TestKit.has(sent, "\"id\":\"9007199254740992\"", "a large one a text");
+            TestKit.has(sent, "\"id\":\"9007199254740993\"", "and exact");
+            TestKit.has(sent, "\"worth\":\"9007199254740993\"", "a value too");
+            TestKit.has(sent, "\"worth\":\"-9223372036854775808\"", "the smallest long too");
+        }
+        // The form saves the row as it was shown, and only that one
+        Map<String, Object> shown = null;
+        for (Map<String, Object> r : (List<Map<String, Object>>) ((Map<String, Object>) ((Map<String, Object>) t.rpc("listCoins").json()).get("result")).get("items")) if ("9007199254740992".equals(r.get("id"))) shown = new LinkedHashMap<>(r);
+        t.rpc("saveCoin", shown).assertOk().assertJsonPath("result.id", "9007199254740992");
+        eq("[{id=5, name=five, worth=1, price=0.1}, {id=9007199254740992, name=even, worth=9007199254740993, price=2.5}, {id=9007199254740993, name=odd, worth=-9223372036854775808, price=null}]",
+            String.valueOf(LynDb.table("coins").orderBy("id", "ASC").get()), "unchanged");
+        shown.put("name", "changed");
+        t.rpc("saveCoin", shown).assertOk().assertJsonPath("result.name", "changed");
+        eq("[five, changed, odd]", String.valueOf(LynDb.table("coins").orderBy("id", "ASC").pluck("name")), "the row, not its neighbour");
+        t.rpc("deleteCoin", "9007199254740992").assertOk().assertJsonPath("result", true);
+        eq("[5, 9007199254740993]", String.valueOf(LynDb.table("coins").orderBy("id", "ASC").pluck("id")), "deleted the one");
+        // Said only when it happened
+        t.rpc("deleteCoin", "9007199254740992").assertStatus(404).assertSee("This row is gone, or the database keeps it");
+        t.rpc("saveCoin", shown).assertStatus(404).assertSee("This row is gone");
+        t.rpc("saveCoin", Java8.linkedMap("name", "no")).assertStatus(422).assertSee("The database didn't take this row");
+        t.rpc("saveCoin", Java8.linkedMap("id", 5, "name", "no")).assertStatus(422).assertSee("The database didn't take this change");
+        t.rpc("saveCoin", Java8.linkedMap("id", 5, "name", "kept", "price", "1.50")).assertOk().assertJsonPath("result.price", 1.5);
+        t.rpc("deleteCoin", 5).assertStatus(404);
+        t.rpc("deleteCoin", "5 OR 1=1").assertStatus(400);
+        t.rpc("saveCoin", Java8.linkedMap("name", "new", "worth", "")).assertOk().assertJsonPath("result.id", "9007199254740994");
+        eq("[kept, odd, new]", String.valueOf(LynDb.table("coins").orderBy("id", "ASC").pluck("name")), "in the table");
+        t.app().project().close();
+
+        // A transaction keeps one sqlite3 program: the id of the row before must not be taken for the new one's
+        db.transaction(() -> {
+            eq(null, LynDb.table("coins").insert(Java8.linkedMap("name", "no")), "no row, no id");
+            eq(0, LynDb.table("coins").where("id", 1).updateCount(Java8.linkedMap("name", "x")), "none changed");
+            eq(1, LynDb.table("coins").where("name", "new").deleteCount(), "one deleted");
+            return null;
+        });
+        FakeJdbc postgres = new FakeJdbc("PostgreSQL", Paths.get(dir.toString(), "database", "app.sqlite"));
+        LynDb.Conn over = LynDb.connectJdbc(postgres.connection, "over");
+        eq(0, over.table("coins").where("id", 5).deleteCount(), "over JDBC");
+        eq(1, over.table("coins").where("id", 5).updateCount(Java8.linkedMap("name", "x")), "over JDBC");
+        eq(null, over.table("coins").insert(Java8.linkedMap("name", "no")), "over JDBC");
+    }
+
     private static void crudAndOnlineComponents() throws Exception {
         Path dir = project("lyn.json", "{\"database\":\"database/app.sqlite\"}");
         failed(cli("ui:crud"), "Usage: lynj ui:crud", "ui:crud without a model");
@@ -699,6 +754,7 @@ public final class ProjectLayoutTest {
         ok(page.body().contains("Ünï ☕") && !page.body().contains("☕ </script>"), "a value can't end the page's script");
         t.app().project().close();
         generatedPagesKeepSecrets(dir);
+        generatedPagesKeepNumbers(dir);
 
         final String card = "public LynNode Card(String title) { return (<b>{title}</b>); }";
         final String commit = "0123456789abcdef0123456789abcdef01234567";

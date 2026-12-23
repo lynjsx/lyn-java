@@ -132,6 +132,7 @@ LynDb.table("users").upsert(rows, listOf("email"), listOf("name"));    // update
 // Update & Delete
 LynDb.table("tasks").where("id", id).update(mapOf("col", "done"));
 LynDb.table("tasks").where("id", id).delete();
+int deleted = LynDb.table("tasks").where("id", id).deleteCount();   // also updateCount(...): 0 when no row was changed
 ```
 
 Query a secondary named connection with `LynDb.table("events", "pg")`. Lyn Studio's **Database** tab then lets you choose the connection.
