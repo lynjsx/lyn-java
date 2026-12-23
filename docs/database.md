@@ -135,6 +135,8 @@ LynDb.table("tasks").where("id", id).delete();
 int deleted = LynDb.table("tasks").where("id", id).deleteCount();   // also updateCount(...): 0 when no row was changed
 ```
 
+`update` and `delete` (also `updateCount` and `deleteCount`) change every row that the conditions match. After `limit`, `offset`, `join`, `groupBy` or `having` they throw and change nothing: read the ids first, then `whereIn("id", ids)`.
+
 Query a secondary named connection with `LynDb.table("events", "pg")`. Lyn Studio's **Database** tab then lets you choose the connection.
 
 ## Model with Automatic LiveHub Broadcasts
