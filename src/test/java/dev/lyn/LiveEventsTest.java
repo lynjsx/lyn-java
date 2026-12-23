@@ -95,7 +95,7 @@ public final class LiveEventsTest {
     private static void whileThePageIsMade() throws Exception {
         LynApp app = app("ui/pages/index.lynj", String.join("\n",
             "public List<String> orders() {",
-            "    List<String> now = new ArrayList<>(List.of(\"first\"));",
+            "    List<String> now = new ArrayList<>(java.util.Collections.singletonList(\"first\"));",
             "    dev.lyn.runtime.LiveHub.global().notify(\"orders\", null);",
             "    return now;",
             "}",
@@ -105,7 +105,7 @@ public final class LiveEventsTest {
             "}"), "ui/components/Orders.lynj", String.join("\n",
             "public List<String> mine() {",
             "    dev.lyn.runtime.LiveHub.global().notify(\"orders\", null);",
-            "    return new ArrayList<>(List.of(\"first\"));",
+            "    return new ArrayList<>(java.util.Collections.singletonList(\"first\"));",
             "}",
             "public LynNode Orders(List<String> start) {",
             "    List<String> list = live(\"orders\", mine());",
@@ -295,10 +295,13 @@ public final class LiveEventsTest {
             long seen = a.cursor();
             FakeRedis up = new FakeRedis(port);
             try {
-                b.publish("orders", "together");
+                // From a node whose clock is an hour behind, whose first number is lower than those of this process
+                store.append("lyn:live:last", "lyn:live:event:", System.currentTimeMillis() - 3_600_000, map("channel", "orders", "payload", "behind", "ts", 1), 300);
                 until(() -> a.cursor() > seen, "once it is up they hear each other");
-                eq(Java8.listOf("together"), payloads(a, seen), "with a higher number");
-                eq(Java8.listOf("alone", "together"), payloads(a, 0), "and what this process had isn't thrown away");
+                b.publish("orders", "together");
+                until(() -> payloads(a, seen).size() == 2, "and the next one");
+                eq(Java8.listOf("behind", "together"), payloads(a, seen), "with higher numbers");
+                eq(Java8.listOf("alone", "behind", "together"), payloads(a, 0), "and what this process had isn't thrown away");
             } finally {
                 up.close();
             }
@@ -308,7 +311,7 @@ public final class LiveEventsTest {
             try {
                 Thread.sleep(250);
                 eq(outage, a.cursor(), "the number stays");
-                eq(5, a.since(0, ORDERS).size(), "the events of the outage are still there when it is back, empty");
+                eq(6, a.since(0, ORDERS).size(), "the events of the outage are still there when it is back, empty");
                 b.publish("orders", "back");
                 until(() -> a.cursor() > outage, "and the next one is higher");
                 eq(Java8.listOf("back"), payloads(a, outage), "heard once");

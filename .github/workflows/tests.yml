@@ -34,6 +34,7 @@ jobs:
     env:
       LANG: C.UTF-8
       LYN_TEST_REDIS: 127.0.0.1:6379
+      LYN_TEST_KEEP_GOING: 1 # every group runs, so one run names all that fail
     steps:
       # Actions are pinned to a commit: a tag can be moved to other code. Dependabot proposes updates.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

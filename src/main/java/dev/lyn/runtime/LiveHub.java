@@ -116,7 +116,9 @@ public final class LiveHub {
             puller = null;
             shared = store;
             if (store != null) {
-                pulled = System.currentTimeMillis();
+                // What is there already was before this process. When that can't be asked, all that is found later counts as
+                // new: hearing of a change twice does no harm, and another node's clock may be behind this one's
+                pulled = 0;
                 try {
                     pulled = lastOf(store);
                 } catch (RuntimeException e) {
