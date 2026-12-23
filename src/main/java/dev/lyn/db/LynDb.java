@@ -790,6 +790,7 @@ public final class LynDb {
         private final String table;
         private List<String> cols = Java8.listOf("*");
         private final List<String> joins = new ArrayList<>();
+        private String always; // what holds for every row whatever where() and orWhere() say: a model's soft deletes
         private final List<String> wheres = new ArrayList<>();
         private final List<Object> params = new ArrayList<>();
         private final List<String> groups = new ArrayList<>();
@@ -871,7 +872,12 @@ public final class LynDb {
             return g.wheres.isEmpty() ? this : cond("AND", "(" + String.join(" ", g.wheres) + ")", g.params);
         }
 
-        private String whereSql() { return wheres.isEmpty() ? "" : " WHERE " + String.join(" ", wheres); }
+        private String whereSql() {
+            String own = String.join(" ", wheres);
+            if (always == null) return wheres.isEmpty() ? "" : " WHERE " + own;
+            // (in brackets, or an orWhere() would be beside what always holds)
+            return " WHERE " + always + (wheres.isEmpty() ? "" : wheres.size() == 1 ? " AND " + own : " AND (" + own + ")");
+        }
 
         // ---- Grouping, order, paging ----
 
@@ -1116,10 +1122,11 @@ public final class LynDb {
         public Model hasOne(String name, Model other, String foreignKey) { return relate(name, new Relation(other, "id", foreignKey, false)); }
         private Model relate(String name, Relation r) { relations.put(name, r); return this; }
 
-        /** Rows of the table (without soft-deleted ones). Its get() answers plain rows: {@link #load} hides and relates. */
+        /** Rows of the table (without soft-deleted ones, whatever orWhere() says). Its get() answers plain rows: {@link #load} hides and relates. */
         public Query query() {
             Query q = LynDb.table(tableName);
-            return softDeletes ? q.whereNull("deleted_at") : q;
+            if (softDeletes) q.always = q.conn.quoteColumn("deleted_at") + " IS NULL";
+            return q;
         }
         /** With soft-deleted rows. */
         public Query withTrashed() { return LynDb.table(tableName); }

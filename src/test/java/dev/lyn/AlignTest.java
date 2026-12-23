@@ -53,6 +53,7 @@ public final class AlignTest {
         runIsolated(AlignTest::perRouteMiddleware);
         runIsolated(AlignTest::makeGenerators);
         runIsolated(AlignTest::queryBuilderJoinsGroupsAndUpserts);
+        runIsolated(AlignTest::softDeletedRowsStayAway);
         runIsolated(AlignTest::sqlPerDialect);
         runIsolated(AlignTest::schemaAndMigrateCommands);
         runIsolated(AlignTest::modelRelationsHiddenAndSoftDeletes);
@@ -1007,6 +1008,25 @@ public final class AlignTest {
 
         throwsWith("can't follow join()", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("users.name", "Bob").delete(), "delete() refuses a join instead of dropping it");
         eq(5, LynDb.table("notes").count(), "Nothing was deleted");
+    }
+
+    /** orWhere() widens what was asked for, not which rows there are. */
+    static void softDeletedRowsStayAway() throws Exception {
+        LynDb.Conn db = LynDb.connect(Files.createTempDirectory("lynj-align-soft-").resolve("app.db").toString());
+        db.execute("CREATE TABLE cups (id INTEGER PRIMARY KEY, a INT, b INT, deleted_at TEXT)");
+        for (Object[] c : new Object[][] { { 1, 0, null }, { 0, 2, null }, { 0, 2, "2026-01-01" }, { 1, 0, "2026-01-01" }, { 9, 9, null } }) {
+            LynDb.table("cups").insert(row("a", c[0], "b", c[1], "deleted_at", c[2]));
+        }
+        LynDb.Model cups = new LynDb.Model("cups", null).softDeletes();
+        java.util.function.Supplier<LynDb.Query> either = () -> cups.query().where("a", 1).orWhere("b", 2);
+        eq("[1, 2]", String.valueOf(either.get().orderBy("id", "ASC").pluck("id")), "an OR brings no deleted row back");
+        eq("[2]", String.valueOf(cups.query().orWhere("b", 2).pluck("id")), "also when it comes first");
+        eq(2, either.get().count(), "nor counts one");
+        eq(3, cups.query().count(), "query() alone");
+        either.get().update(row("a", 7));
+        eq("[0, 1, 7, 7, 9]", String.valueOf(LynDb.table("cups").orderBy("a", "ASC").pluck("a")), "an update leaves the deleted rows alone");
+        cups.query().where("a", 7).orWhere("b", 2).delete();
+        eq("[3, 4, 5]", String.valueOf(LynDb.table("cups").orderBy("id", "ASC").pluck("id")), "and so does a delete");
     }
 
     /** A JDBC connection that records its SQL and says which product it is. */

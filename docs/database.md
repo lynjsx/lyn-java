@@ -167,6 +167,8 @@ notes.withTrashed().get();
 
 `hidden` columns are in no row that `all`, `find`, `create`, `updateById` or `load` returns, related rows included. `query().get()` returns them: pass its rows through `load`.
 
+`query()` leaves out soft-deleted rows whatever `where` and `orWhere` say after it, also when it updates or deletes.
+
 ### Transactions
 
 On a JDBC connection, `transaction(...)` commits when the work returns and rolls back when it throws (the exception is rethrown). Nested calls use SAVEPOINTs. A model's live event goes out only after COMMIT, and not at all after a ROLLBACK, so subscribers never re-read a row that isn't visible yet:
