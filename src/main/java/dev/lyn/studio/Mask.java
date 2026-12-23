@@ -50,12 +50,38 @@ public final class Mask {
         return PASSWORD.matcher(text).replaceAll("$1$2" + TEXT);
     }
 
+    /** What a shell sets to a path, not to a secret, whatever the name looks like. */
+    private static final Set<String> PATHS = new HashSet<>(Arrays.asList("PWD", "OLDPWD", "SSH_AUTH_SOCK"));
+
+    /** Whether a setting is a path of the shell's, or a file or folder that is there: the app's own is in the message of each error in its files. */
+    private static boolean isPath(String name, String value) {
+        if (PATHS.contains(name)) return true;
+        try {
+            java.nio.file.Path path = java.nio.file.Paths.get(value);
+            return path.isAbsolute() && java.nio.file.Files.exists(path);
+        } catch (java.nio.file.InvalidPathException none) {
+            return false;
+        }
+    }
+
+    private static volatile List<String> values = Collections.emptyList();
+    private static volatile long valuesOf = -1;
+
     /** The values of .env's secret settings, as they are and as they stand in an address, the longest first. */
     private static List<String> secretValues() {
+        long now = LynEnv.version();
+        if (valuesOf != now) {
+            values = readValues();
+            valuesOf = now;
+        }
+        return values;
+    }
+
+    private static List<String> readValues() {
         Set<String> values = new TreeSet<>(Comparator.comparingInt(String::length).reversed().thenComparing(Comparator.naturalOrder()));
         for (String name : LynEnv.allLoaded().keySet()) {
             String value = isSecretName(name) ? LynEnv.loadedFromFile(name) : null;
-            if (value == null || value.length() < 4) continue; // (a shorter one is in every text)
+            if (value == null || value.length() < 4 || isPath(name, value)) continue; // (a shorter one is in every text)
             values.add(value);
             try {
                 String encoded = URLEncoder.encode(value, "UTF-8");
@@ -85,14 +111,23 @@ public final class Mask {
         if (at < 1) return word;
         int scheme = word.lastIndexOf("://", at - 3) < 0 ? -1 : word.indexOf("://");
         if (scheme >= 0) return word.substring(0, scheme + 3) + TEXT + word.substring(at);
-        // Without a scheme too, app:secret@localhost: from the first colon with something behind it, not the one of {"to":"ann@example.com"}
+        // Without a scheme too, app:secret@localhost: from the first colon with something behind it. Not one after a closing
+        // quote, as in {"id":7,"to":"ann@x.example"}; ann@x.example has no password and stays
         for (int colon = word.indexOf(':'); colon >= 0 && colon < at - 1; colon = word.indexOf(':', colon + 1)) {
-            if (colon > 0 && word.charAt(colon - 1) == '"' && word.charAt(colon + 1) == '"') continue;
+            if (quoteEnds(word, colon)) continue;
             int user = colon;
             while (user > 0 && "\"'`(<[{=,;".indexOf(word.charAt(user - 1)) < 0) user--;
             return word.substring(0, user) + TEXT + word.substring(at);
         }
         return word;
+    }
+
+    /** Whether a quote that closes stands before {@code at}: one at the start, or after a sign ({@code dsn=':secret@host'}), opens. */
+    private static boolean quoteEnds(String word, int at) {
+        int i = at - 1;
+        if (i < 0 || word.charAt(i) != '"' && word.charAt(i) != '\'') return false;
+        while (i >= 0 && "\"'\\".indexOf(word.charAt(i)) >= 0) i--; // (also \", in JSON that is a text of other JSON)
+        return i >= 0 && "(<[{=,;:`".indexOf(word.charAt(i)) < 0;
     }
 
     /** The start of a text of any size: at most {@code bytes} bytes of UTF-8. The rest is never looked at. */

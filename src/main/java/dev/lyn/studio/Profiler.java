@@ -87,7 +87,7 @@ public final class Profiler {
         for (LynDb.QueryRecord q : d.queries) {
             sqlMs += q.durationMs;
             if (queries.size() < MAX_QUERIES) {
-                queries.add(Java8.linkedMap("connection", q.connection, "sql", q.sql == null ? null : Mask.cut(forget(q.sql, secrets), LONGEST_SQL), "bindings", redactBindings(q, secrets), "rows", q.rows, "durationMs", round(q.durationMs), "time", q.time));
+                queries.add(Java8.linkedMap("connection", q.connection, "sql", sql(q.sql, secrets), "bindings", redactBindings(q, secrets), "rows", q.rows, "durationMs", round(q.durationMs), "time", q.time));
             }
         }
         Runtime vm = Runtime.getRuntime();
@@ -103,12 +103,12 @@ public final class Profiler {
         e.put("status", res.status);
         e.put("durationMs", round(durationMs));
         e.put("memoryMb", round((vm.totalMemory() - vm.freeMemory()) / 1048576.0));
-        e.put("route", forgetIn(sanitize(d.route, 0), secrets));
-        e.put("params", Java8.linkedMap("query", forgetIn(sanitize(rawQuery(req), 0), secrets),
-            "route", forgetIn(sanitize(routeParams == null ? new LinkedHashMap<String, Object>() : routeParams, 0), secrets),
+        e.put("route", safe(d.route, secrets));
+        e.put("params", Java8.linkedMap("query", safe(rawQuery(req), secrets),
+            "route", safe(routeParams == null ? new LinkedHashMap<String, Object>() : routeParams, secrets),
             "body", forgetIn(body, secrets), "rpc", forgetIn(rpc, secrets)));
         e.put("headers", redactHeaders(req.headers, secrets));
-        e.put("context", Java8.linkedMap("user", userSummary(d.user), "isImpersonating", d.impersonating, "values", forgetIn(sanitize(d.context, 0), secrets)));
+        e.put("context", Java8.linkedMap("user", userSummary(d.user), "isImpersonating", d.impersonating, "values", safe(d.context, secrets)));
         e.put("response", Java8.linkedMap("status", res.status, "size", res.bodyBytes.length, "headers", redactHeaders(res.headers, secrets), "preview", preview(res, secrets)));
         e.put("queryCount", d.queries.size());
         e.put("totalSqlMs", round(sqlMs));
@@ -118,6 +118,15 @@ public final class Profiler {
             entries.addFirst(e);
             while (entries.size() > MAX_ENTRIES) entries.removeLast();
         }
+    }
+
+    static String sql(String sql, Set<String> secrets) {
+        if (sql == null) return null;
+        // Some more than is kept is looked at: a secret that the cut goes through is taken out before it
+        boolean more = sql.length() > 3 * LONGEST_SQL;
+        String s = forget(more ? sql.substring(0, 3 * LONGEST_SQL) : sql, secrets);
+        int length = s.codePointCount(0, s.length());
+        return !more && length <= LONGEST_SQL ? s : s.substring(0, s.offsetByCodePoints(0, Math.min(length, LONGEST_SQL))) + "… (cut at 100,000 characters)";
     }
 
     /** The recorded requests, newest first. */
@@ -166,7 +175,7 @@ public final class Profiler {
                 Map<String, Object> form = new LinkedHashMap<String, Object>(req.form());
                 collectSecrets(form, null, secrets, 0);
                 for (Map.Entry<String, dev.lyn.http.UploadedFile> f : req.files().entrySet()) form.put(f.getKey(), "(file)");
-                return sanitize(form, 0);
+                return sanitize(form, 0, secrets);
             }
             String raw = req.rawBody();
             if (Java8.isBlank(raw)) return null;
@@ -175,13 +184,13 @@ public final class Profiler {
                 Object parsed = req.json();
                 if (parsed instanceof Map<?, ?> || parsed instanceof List<?>) {
                     collectSecrets(parsed, null, secrets, 0);
-                    return sanitize(parsed, 0);
+                    return sanitize(parsed, 0, secrets);
                 }
             }
             if (ct.contains("application/x-www-form-urlencoded")) {
                 Map<String, String> form = req.form();
                 collectSecrets(form, null, secrets, 0);
-                return sanitize(form, 0);
+                return sanitize(form, 0, secrets);
             }
             return redactText(raw, secrets, MAX_BODY_CHARS);
         } catch (RuntimeException notWhatItSays) {
@@ -222,6 +231,7 @@ public final class Profiler {
 
     /** Takes out the values hidden elsewhere in this request, however they are escaped (not ones so short that they are in every text). */
     static String forget(String text, Set<String> secrets) {
+        text = Mask.secrets(text); // passwords in addresses, and what .env keeps secret
         if (text == null || secrets.isEmpty()) return text;
         Set<String> forms = new TreeSet<>((a, b) -> a.length() != b.length() ? b.length() - a.length() : a.compareTo(b)); // the longest first
         for (String secret : secrets) {
@@ -237,9 +247,10 @@ public final class Profiler {
         try { return java.net.URLEncoder.encode(s, "UTF-8"); } catch (java.io.UnsupportedEncodingException never) { return s; }
     }
 
+    private static Object safe(Object value, Set<String> secrets) { return forgetIn(sanitize(value, 0, secrets), secrets); }
+
     /** {@link #forget} in every text of a sanitized value. */
     private static Object forgetIn(Object value, Set<String> secrets) {
-        if (secrets.isEmpty()) return value;
         if (value instanceof String) return forget((String) value, secrets);
         if (value instanceof Map<?, ?>) {
             Map<String, Object> out = new LinkedHashMap<>();
@@ -271,7 +282,7 @@ public final class Profiler {
         if (ct.contains("json") && res.bodyBytes.length <= MAX_PARSED_RESPONSE) {
             try {
                 Object parsed = LynJson.parse(res.body());
-                if (parsed instanceof Map<?, ?> || parsed instanceof List<?>) return forgetIn(sanitize(parsed, 0), secrets);
+                if (parsed instanceof Map<?, ?> || parsed instanceof List<?>) return safe(parsed, secrets);
             } catch (RuntimeException notJson) { /* shown as text */ }
         }
         if (!ct.contains("json") && !ct.startsWith("text/") && !ct.contains("xml") && !ct.contains("javascript")) return "(" + res.bodyBytes.length + " bytes)";
@@ -317,7 +328,7 @@ public final class Profiler {
             boolean hide = (v instanceof Number && secrets.contains(numberText(v)))
                 || (v instanceof String && (secrets.contains(v) || PASSWORD_HASH.matcher((String) v).matches()));
             for (String column : columns.get(i)) hide |= v != null && isSensitiveKey(column) || text && column.equals(SqlPlaceholders.UNKNOWN);
-            out.add(hide ? MASK : v instanceof CharSequence || !text ? forgetIn(sanitize(v, 0), secrets) : cut(String.valueOf(v), 200));
+            out.add(hide ? MASK : v instanceof CharSequence || !text ? safe(v, secrets) : redactText(String.valueOf(v), secrets, 200));
         }
         return out;
     }
@@ -338,16 +349,22 @@ public final class Profiler {
         Map<String, Object> out = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : headers.entrySet()) {
             String name = e.getKey().toLowerCase(Locale.ROOT);
-            out.put(e.getKey(), REDACT_HEADERS.contains(name) || isSensitiveKey(name) ? MASK
+            out.put(e.getKey(), REDACT_HEADERS.contains(name) || isSensitiveKey(name) || Mask.isSecretName(name) ? MASK
                 : e.getValue() == null ? null : redactText(e.getValue(), secrets, 1024)); // Referer and Location have URLs
         }
         return out;
     }
 
     /** A copy that is safe to keep and to show: sensitive keys hidden, long and deep values cut. */
-    public static Object sanitize(Object value, int depth) {
+    public static Object sanitize(Object value, int depth) { return sanitize(value, depth, Collections.<String>emptySet()); }
+
+    private static Object sanitize(Object value, int depth, Set<String> secrets) {
         if (value == null || value instanceof Number || value instanceof Boolean) return value;
-        if (value instanceof CharSequence || value instanceof Character) return cut(value.toString(), 1024);
+        if (value instanceof CharSequence || value instanceof Character) {
+            // Masked before it is cut: the end of an address would be missing, and its password there in part
+            String text = value.toString();
+            return cut(forget(text.length() > MAX_PARSED_RESPONSE ? text.substring(0, MAX_PARSED_RESPONSE) : text, secrets), 1024);
+        }
         if (depth > 6) return "…";
         if (value instanceof Map<?, ?>) {
             Map<?, ?> m = (Map<?, ?>) value;
@@ -358,7 +375,7 @@ public final class Profiler {
                     break;
                 }
                 String k = String.valueOf(e.getKey());
-                out.put(k, isSensitiveKey(k) ? MASK : sanitize(e.getValue(), depth + 1));
+                out.put(k, isSensitiveKey(k) ? MASK : sanitize(e.getValue(), depth + 1, secrets));
             }
             return out;
         }
@@ -369,7 +386,7 @@ public final class Profiler {
                     out.add("… (" + (((Collection<?>) value).size() - 100) + " more)");
                     break;
                 }
-                out.add(sanitize(v, depth + 1));
+                out.add(sanitize(v, depth + 1, secrets));
             }
             return out;
         }
