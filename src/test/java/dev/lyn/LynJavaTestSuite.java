@@ -93,6 +93,10 @@ public final class LynJavaTestSuite {
         test("A database that can't be read, isn't there yet, or whose migration fails", () -> { assertions += DatabaseStateTest.runAll(); });
         test("Accounts: the configured id, the console while they can't be read, sign in as", () -> { assertions += AdminAccountsTest.runAll(); });
         test("Queue: a late worker changes nothing, a job that can't be written is an error", () -> { assertions += QueueTest.runAll(); });
+        test("Fields: the option a select's value marks, a textarea's value, and what was typed before the scripts ran stays", () -> { assertions += FormFieldsTest.runAll(); });
+        test("Extensions: .lynj and .ljava side by side, and lyn.json's \"extension\" for what is generated", () -> { assertions += SourceExtensionTest.runAll(); });
+        test("Errors name the line of the source file: every statement of the examples, in markup, components, loops, behind links", () -> { assertions += LineNumbersTest.runAll(); });
+        test("Headers on a real connection: addresses in ASCII, no character cut to another one", () -> { assertions += HeadersTest.runAll(); });
         test("Studio: who it answers, in which order, and what it hides", () -> { assertions += StudioChecksTest.runAll(); });
         test("Common hardening baseline (H-01..H-35): Studio cross-site, token purposes & revocation, COOP/HSTS, JSON limit, request targets, redirects, trusted proxies, page @RateLimit, admin sessions, mesh V3, validation, srcset, private files, outbound", () -> {
             assertions += CommonHardeningTest.runAll();

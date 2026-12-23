@@ -65,16 +65,32 @@ public final class LynResponse {
 
     private static final java.util.regex.Pattern HEADER_TOKEN = java.util.regex.Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
 
-    /** Strips CR, LF and NUL so a header value can never split the response (CRLF injection). */
-    public static String sanitizeHeaderValue(String v) {
-        if (v == null) return "";
+    /**
+     * Without CR, LF and NUL, so a header value can never split the response. A character beyond Latin-1 becomes its
+     * percent-encoded UTF-8: a server writes one byte for each character, and U+010A would be a line break.
+     */
+    public static String sanitizeHeaderValue(String v) { return v == null ? "" : encoded(v, 0, 0xff, true); }
+
+    /** The value of a header as it is sent. An address goes out in ASCII: {@code /č} as {@code /%C4%8D}. */
+    private static String headerValue(String name, String v) {
+        // (Nothing is dropped from an address: "/", a line break and "/other.example" would become another site's)
+        return name.equalsIgnoreCase("Location") && v != null ? encoded(v.trim(), 0x20, 0x7e, false) : sanitizeHeaderValue(v);
+    }
+
+    /** Percent-encodes the characters up to {@code above} and those beyond {@code to}, but for CR, LF and NUL that are dropped. */
+    private static String encoded(String v, int above, int to, boolean drop) {
         StringBuilder sb = null;
-        for (int i = 0; i < v.length(); i++) {
-            char c = v.charAt(i);
-            if (c == '\r' || c == '\n' || c == '\0') {
-                if (sb == null) { sb = new StringBuilder(v.length()); sb.append(v, 0, i); }
-            } else if (sb != null) {
-                sb.append(c);
+        for (int i = 0, c; i < v.length(); i += Character.charCount(c)) {
+            c = v.codePointAt(i);
+            boolean gone = drop && (c == '\r' || c == '\n' || c == '\0');
+            boolean kept = !gone && (drop || c > above) && c <= to;
+            if (sb == null && !kept) sb = new StringBuilder(v.length() + 16).append(v, 0, i);
+            if (sb == null || gone) continue;
+            if (kept) {
+                sb.append((char) c);
+            } else {
+                String one = c >= 0xd800 && c <= 0xdfff ? "\ufffd" : new String(Character.toChars(c)); // (half a pair is no character)
+                for (byte b : one.getBytes(StandardCharsets.UTF_8)) sb.append(String.format("%%%02X", b));
             }
         }
         return sb == null ? v : sb.toString();
@@ -84,12 +100,12 @@ public final class LynResponse {
         return name != null && HEADER_TOKEN.matcher(name).matches();
     }
 
-    /** Drops invalid header names and strips CR/LF/NUL from every value, in place. */
+    /** Drops invalid header names and makes every value one that can be sent, in place. */
     public LynResponse sanitizeHeaders() {
         Map<String, String> clean = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : headers.entrySet()) {
             if (!isValidHeaderName(e.getKey())) continue;
-            clean.put(e.getKey(), sanitizeHeaderValue(e.getValue()));
+            clean.put(e.getKey(), headerValue(e.getKey(), e.getValue()));
         }
         headers.clear();
         headers.putAll(clean);
