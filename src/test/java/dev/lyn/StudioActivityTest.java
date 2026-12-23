@@ -137,7 +137,7 @@ public final class StudioActivityTest {
             ok(!LynJson.stringify(who).contains("password"), "without a password");
             app.handle(new LynRequest("GET", "/", "", Java8.stringMap("Host", "localhost:8080"), null, "127.0.0.1"));
             Map<String, Object> seen = (Map<String, Object>) ((Map<String, Object>) list(get(app, "profiler"), "entries").get(0).get("context")).get("user");
-            eq(c[2], String.valueOf(seen.get("id")), "and in the profiler, " + c[1]);
+            eq(c[2], String.valueOf(seen == null ? null : seen.get("id")), "and in the profiler, " + c[1]);
             eq("u-8", String.valueOf(((Map<String, Object>) LynJson.parseObject(send(app, "impersonation/start", body("id", "u-8")).body()).get("currentUser")).get("id")), "it is the id that signs in");
         }
         LynAuth.reset();
@@ -211,7 +211,7 @@ public final class StudioActivityTest {
         }
         long t0 = System.nanoTime();
         eq(null, LynSchedule.nextRun("0 0 31 2 *", at("2026-01-05T03:00Z")), "31 February never comes");
-        eq(null, LynSchedule.nextRun("0 0 29 2 *", at("2096-03-01T00:00Z")), "2100 has no 29 February: none within four years");
+        eq(at("2104-02-29T00:00Z").toInstant(), LynSchedule.nextRun("0 0 29 2 *", at("2096-03-01T00:00Z")).toInstant(), "2100 has no 29 February: the next one is eight years away");
         ok((System.nanoTime() - t0) / 1e6 < 2000, "and finding that out takes no time");
     }
 

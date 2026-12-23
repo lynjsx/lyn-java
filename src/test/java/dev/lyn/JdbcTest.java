@@ -183,7 +183,7 @@ public final class JdbcTest {
         LynAppTester t = app(fake);
         ok(String.valueOf(t.get("/_lyn/studio/api/db/tables").assertStatus(500).jsonMap().get("error")).contains("getTables"), "a database that doesn't answer: its tab says so");
         Map<String, Object> overview = t.get("/_lyn/studio/api/overview").assertOk().jsonMap();
-        ok(Boolean.FALSE.equals(overview.get("dbConnected")) && overview.get("dbDriver") == null && ((Number) overview.get("tablesCount")).intValue() == 0, "the rest of Studio works");
+        ok(Boolean.FALSE.equals(overview.get("dbConnected")) && "mysql".equals(overview.get("dbDriver")) && ((Number) overview.get("tablesCount")).intValue() == 0, "the rest of Studio works");
         eq(Collections.emptyList(), t.get("/_lyn/studio/api/ui/catalog").assertOk().jsonMap().get("tables"), "the components too");
 
         fake.unsupported.clear();

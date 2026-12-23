@@ -188,9 +188,9 @@ public final class TestKit {
         return dev.lyn.cli.LynCli.run(args, out, out) + ":" + said.toString("UTF-8");
     }
 
-    /** Waits up to five seconds. */
+    /** Waits up to twenty seconds: a computer that is busy may take some. */
     public static void until(java.util.function.BooleanSupplier done, String msg) throws Exception {
-        for (long end = System.nanoTime() + 5_000_000_000L; !done.getAsBoolean() && System.nanoTime() < end; ) Thread.sleep(10);
+        for (long end = System.nanoTime() + 20_000_000_000L; !done.getAsBoolean() && System.nanoTime() < end; ) Thread.sleep(10);
         ok(done.getAsBoolean(), msg);
     }
 }

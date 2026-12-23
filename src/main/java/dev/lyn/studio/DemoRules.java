@@ -53,7 +53,7 @@ final class DemoRules {
         "dev.lyn.util.Java8#listOf,setOf,mapOf,linkedMap,stringMap,repeat,isBlank",
         "dev.lyn.runtime.LynBase#<init>,mapOf,stringMap,listOf,rawHtml,renderComponent,sanitizeUrl,sanitizeSrcset,truthy,str,num,eq,ne,get,size,len,isEmpty,upper,lower,trim,"
             + "contains,join,map,filter,find,any,count,concat,startsWith,endsWith,split,sort,sortBy,reverse,keys,values,min,max,sum,toInt,ceilDiv,range,slice,withKey,fieldErrors,"
-            + "without,zIndex,zIndexNext,zIndexRelease,liveNotify,navigate,isAllowed,is_allowed,validate,_isBooleanAttr,_textareaValue,_esc,_attrEsc,_renderChild,_rawChild,"
+            + "without,zIndex,zIndexNext,zIndexRelease,liveNotify,navigate,isAllowed,is_allowed,validate,_isBooleanAttr,_textareaValue,_selectOptions,_esc,_attrEsc,_renderChild,_rawChild,"
             + "_renderAttr,_prop,_mapOf,_contextGet,_liveSpec",
     };
     /** By class or {@code package.*}: the members that may be used, or null for all of them. */

@@ -1756,7 +1756,7 @@ public final class LynJavaTestSuite {
         eq(9, cf.sourceLine(divLine), "Function body line maps through a preceding multi-line JSX block");
         int retLine = -1;
         for (int i = 0; i < gen.length; i++) if (gen[i].contains("class=\\\"card\\\"")) retLine = i + 1;
-        eq(2, cf.sourceLine(retLine), "Component return maps to its statement line");
+        eq(3, cf.sourceLine(retLine), "Markup maps to its own line");
         eq(0, cf.sourceLine(1), "Generated package line is framework code");
 
         Path tmp = Files.createTempDirectory("lynj-map-");

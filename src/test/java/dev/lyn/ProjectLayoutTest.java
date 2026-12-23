@@ -658,7 +658,7 @@ public final class ProjectLayoutTest {
         eq(card, Java8.readString(dir.resolve("ui/components/Card.lynj")), "in the components folder");
         failed(cli("ui:add", "acme/ui:components/Card.lynj", dir), "already exists", "a second time");
         failed(cli("ui:add", "acme/ui:components/Nope.lynj", dir), "HTTP 404", "a file that isn't there");
-        failed(cli("ui:add", "acme/ui:../../etc/passwd", dir), "Only .lynj or .lyn-ui.json", "a path out of the repository");
+        failed(cli("ui:add", "acme/ui:../../etc/passwd", dir), "Only .lynj, .ljava or .lyn-ui.json", "a path out of the repository");
         failed(cli("ui:add", "not a repo:x.lynj", dir), "Unknown UI component", "not a repository");
         RemoteRegistry.setFetcher(null);
         reset();

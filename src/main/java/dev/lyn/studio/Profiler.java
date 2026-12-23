@@ -162,8 +162,9 @@ public final class Profiler {
         for (String k : new String[] { "id", "name", "fullName", "email", "role", "status" }) {
             if (u.containsKey(k)) out.put(k, sanitize(u.get(k), 0));
         }
-        Object id = u.get(LynAuth.idColumn());
-        if (id != null) out.put("id", sanitize(id, 0)); // whatever the app calls that column
+        Object id = LynAuth.idOf(u); // whatever the app calls that column
+        if (id != null) out.put("id", sanitize(id, 0));
+        else out.remove("id"); // (another account's, in a table that has both columns)
         return out.isEmpty() ? null : out;
     }
 

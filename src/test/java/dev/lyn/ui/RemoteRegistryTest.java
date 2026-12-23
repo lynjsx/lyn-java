@@ -269,7 +269,7 @@ public final class RemoteRegistryTest {
 
         ok(error(() -> RemoteRegistry.installPinned("x/Broken.lynj", to, "acme/ui", "main", null, false)).length() > 0 && !Files.exists(to.resolve("Broken.lynj")), "one that doesn't compile isn't written");
         ok(error(() -> RemoteRegistry.installPinned("x/None.lynj", to, "acme/ui", "main", null, false)).endsWith("defines no component"), "nor a file without a component");
-        ok(error(() -> RemoteRegistry.installPinned("README.md", to, "acme/ui", "main", null, false)).startsWith("Only .lynj or .lyn-ui.json"), "nor a document");
+        ok(error(() -> RemoteRegistry.installPinned("README.md", to, "acme/ui", "main", null, false)).startsWith("Only .lynj, .ljava or .lyn-ui.json"), "nor a document");
         ok(error(() -> RemoteRegistry.installPinned("x/Card.lynj", to, "acme/ui", "main", "main", true)).startsWith("Not a commit"), "nor at what isn't a commit");
 
         // One the project wouldn't build with: neither the file nor an entry in the lock file

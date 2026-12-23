@@ -36,6 +36,10 @@ public final class LiveEventsTest {
         for (int i = 0; i < 5; i++) before.notify("orders", i);
         long seen = before.cursor();
         ok(seen >= System.currentTimeMillis() - 5000, "numbers are at least the clock's milliseconds");
+        Thread.sleep(50);
+        long now = System.currentTimeMillis();
+        ok(new LiveHub().cursor() >= now && before.notify("orders", "later").id() >= now, "also those of a process that runs for long: another one's aren't ahead");
+        seen = before.cursor();
         Thread.sleep(20);
         LiveHub after = new LiveHub();
         ok(after.cursor() > seen, "a new process's numbers are higher: " + after.cursor() + " after " + seen);

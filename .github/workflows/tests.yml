@@ -65,6 +65,11 @@ jobs:
       # On one JDK with JaCoCo: the same tests, and a minimum of tested lines (test/coverage.mjs)
       - name: Tests
         run: ${{ matrix.java == '17' && 'bin/coverage' || 'bin/test' }}
+      - name: Nothing is left in the temporary folder or in the checkout
+        run: |
+          find /tmp -maxdepth 1 -name 'lyn*' | tee left.txt
+          git status --short --ignored | grep -v -e ' build/$' -e ' node_modules/$' -e ' left.txt$' | tee -a left.txt
+          test ! -s left.txt
 
   # macOS's own sandbox, which demos of online components run in there, and Studio's files on a disk where the case of a name doesn't count
   macos:
