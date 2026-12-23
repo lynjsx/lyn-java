@@ -1677,7 +1677,7 @@ final class Flow {
             }
             String code = names(a.value(), h, mine, fn);
             changed |= !code.equals(a.value());
-            out.add(code.equals(a.value()) ? a : new Attr(a.name(), a.kind(), code));
+            out.add(code.equals(a.value()) ? a : new Attr(a.name(), a.kind(), code, a.line()));
         }
         return changed ? out : attrs;
     }

@@ -173,6 +173,13 @@ public final class HostCheck {
             int end = rtrim(srcLines[l - 1]).length();
             return new Problem(l, end, end + 1, true, message(d, cf.className()));
         }
+        if (error && isSyntaxError(d.getCode()) && g > 1 && map[g - 1] > 0 && !cf.isRewritten(g - 1)
+            && genLines[g - 1].substring(0, (int) Math.min(genLines[g - 1].length(), Math.max(0, d.getColumnNumber() - 1))).trim().isEmpty()) {
+            // An expression left open in markup, which javac sees where Lyn's code goes on: report it where the page's code ends
+            int at = map[g - 1], end = offsetOfLine(gen, g - 1) + genLines[g - 2].length();
+            int[] hit = at > srcLines.length ? null : alignInBlock(gen, offsetOfLine(gen, g - 1), end, srcLines, at, at, at);
+            if (hit != null) return new Problem(hit[0], hit[1] + 1, hit[1] + 2, true, message(d, cf.className()));
+        }
         // The token javac points at, in the generated code
         String token = "";
         long sp = d.getStartPosition(), ep = d.getEndPosition(), pp = d.getPosition();
@@ -217,6 +224,11 @@ public final class HostCheck {
             }
         }
         String sl = line - 1 < srcLines.length ? srcLines[line - 1] : "";
+        if (!block && pp >= 0) {
+            // Code as the page has it, which can start in the middle of a line of markup
+            int[] hit = alignInBlock(gen, offsetOfLine(gen, g), (int) Math.min(pp, gen.length()), srcLines, src, src, src);
+            if (hit != null && !idTok.isEmpty() && sl.startsWith(idTok, hit[1])) return new Problem(line, hit[1] + 1, hit[1] + 1 + idTok.length(), error, message(d, cf.className()));
+        }
         String gl = g - 1 < genLines.length ? genLines[g - 1] : "";
         int genCol = (int) Math.max(1, d.getColumnNumber());
         int expect = Math.max(0, genCol - 1 - indent(gl) + indent(sl));

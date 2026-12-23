@@ -45,12 +45,23 @@ public final class JsxParser {
         return new ParseResult(javaSrc, nodes);
     }
 
+    private int[] lineStarts; // of the second line and those after it
+
     private int lineAt(int pos) {
-        int line = 1;
-        for (int i = 0; i < pos && i < len; i++) {
-            if (src.charAt(i) == '\n') line++;
+        if (lineStarts == null) {
+            int n = 0;
+            for (int i = 0; i < len; i++) if (src.charAt(i) == '\n') n++;
+            lineStarts = new int[n];
+            for (int i = len - 1; i >= 0; i--) if (src.charAt(i) == '\n') lineStarts[--n] = i + 1;
         }
-        return line;
+        int at = java.util.Arrays.binarySearch(lineStarts, pos);
+        return at >= 0 ? at + 2 : -at;
+    }
+
+    /** The line of the first character of the code from pos on. */
+    private int codeLine(int pos) {
+        while (pos < len && Character.isWhitespace(src.charAt(pos))) pos++;
+        return lineAt(pos);
     }
 
     private String scanJava(int start, int end, boolean stopAtBrace) {
@@ -233,7 +244,7 @@ public final class JsxParser {
                     int exprEnd = findMatchingBrace(i, end);
                     if (exprEnd < 0) throw new CompileError("Unclosed '{' in attribute " + aName, file, lineAt(i), 1);
                     String inner = scanJava(i + 1, exprEnd, false).trim();
-                    attrs.add(new Attr(aName, "expr", inner));
+                    attrs.add(new Attr(aName, "expr", inner, codeLine(i + 1)));
                     i = exprEnd + 1;
                 } else {
                     throw new CompileError("Expected quoted string or {expr} for attribute " + aName, file, lineAt(i), 1);
@@ -309,7 +320,7 @@ public final class JsxParser {
                 if (exprEnd < 0) throw new CompileError("Unclosed '{' in JSX expression", file, exprLine, 1);
                 String inner = scanJava(i + 1, exprEnd, false).trim();
                 if (!inner.isEmpty()) {
-                    children.add(new Expr(inner, exprLine));
+                    children.add(new Expr(inner, codeLine(i + 1)));
                 }
                 i = exprEnd + 1;
                 continue;

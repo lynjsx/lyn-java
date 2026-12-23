@@ -212,8 +212,8 @@ public final class CompilerCoverageTest {
         ok(java.contains("Object obj = BigDecimal.ONE;"), "infer Object");
         ok(java.contains("_contextGet(\"theme\", \"light\", "), "JavaEmitter _contextGet");
         ok(java.contains("data-pe-comp=\\\"InterFrag\\\""), "untagged Fragment root gets wrapper div");
-        ok(java.contains("isAllowed(str(permKey))"), "permission={expr} emitted");
-        ok(java.contains("str(rawStr)"), "html={expr} emitted");
+        ok(java.replaceAll("\\s+", "").contains("isAllowed(str(permKey))"), "permission={expr} emitted");
+        ok(java.replaceAll("\\s+", "").contains("str(rawStr)"), "html={expr} emitted");
 
         String js = cf.jsComponents().get("InterFrag");
         ok(js.contains("context: { \"theme\": \"theme\" }"), "JsEmitter emits context");
