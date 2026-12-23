@@ -19,7 +19,7 @@ public final class LiveEventsTest {
     public static int runAll() throws Exception {
         return run(LiveEventsTest::anotherProcess, LiveEventsTest::theAnswerIsOfOneMoment, LiveEventsTest::whileThePageIsMade, LiveEventsTest::stats,
             LiveEventsTest::throughFiles, LiveEventsTest::throughAStoreOfTheApp, LiveEventsTest::throughRedis, LiveEventsTest::throughARealRedis,
-            LiveEventsTest::redisIsDown, LiveEventsTest::emptyingFilesAndMemory, LiveEventsTest::locksWithAMark, LiveEventsTest::prefixes);
+            LiveEventsTest::redisIsDown, LiveEventsTest::redisTakesAnEventAndIsGone, LiveEventsTest::emptyingFilesAndMemory, LiveEventsTest::locksWithAMark, LiveEventsTest::prefixes);
     }
 
     private static final List<String> ORDERS = Collections.singletonList("orders");
@@ -216,7 +216,7 @@ public final class LiveEventsTest {
         ok(Thread.interrupted(), "which stays so");
         store.of.forget("lyn:live:last:lock");
 
-        // The event is stored, and reading it back fails: it isn't lost, and doesn't come twice
+        // The event is stored, and reading it back fails: this process's visitors have it at once, and it doesn't come twice
         LiveHub hub = new LiveHub().shareThrough(store);
         try {
             long at = hub.cursor();
@@ -230,9 +230,8 @@ public final class LiveEventsTest {
             };
             hub.shareThrough(stored);
             hub.publish("orders", "kept");
-            eq(0, hub.since(at, ORDERS).size(), "it can't be read yet");
+            eq(Java8.listOf("kept"), payloads(hub, at), "at once");
             store.readsFail = false;
-            until(() -> !hub.since(at, ORDERS).isEmpty(), "then it is");
             Thread.sleep(250);
             eq(Java8.listOf("kept"), payloads(hub, at), "once");
         } finally {
@@ -274,6 +273,24 @@ public final class LiveEventsTest {
             eq("1", store.command("GET", "other"), "another application's key stays");
             eq(null, store.get("n"), "its own go");
             store.command("FLUSHALL");
+        }
+    }
+
+    /** The server takes an event, and is gone (or can't be read) before this process has read it back. */
+    private static void redisTakesAnEventAndIsGone() throws Exception {
+        LiveHub hub = new LiveHub();
+        try (FakeRedis server = new FakeRedis()) {
+            hub.shareThrough(new LynCache.RedisStore("127.0.0.1", server.port, null, "shop:"));
+            server.failing.add("GET");
+            stderr(() -> hub.notify("orders", "taken"));
+            server.values.clear();
+            server.failing.clear();
+            eq(Java8.listOf("taken"), payloads(hub, 0), "its own visitors hear it");
+            long seen = hub.cursor();
+            hub.notify("orders", "next");
+            eq(Java8.listOf("next"), payloads(hub, seen), "and the next one has a higher number");
+        } finally {
+            hub.shareThrough(null);
         }
     }
 

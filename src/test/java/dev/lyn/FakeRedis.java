@@ -30,6 +30,7 @@ public final class FakeRedis implements Closeable {
         Thread t = new Thread(() -> {
             while (!mine.isClosed()) {
                 try (Socket s = mine.accept()) {
+                    if (mine.isClosed()) break; // (on Linux a connection can still come through while close() is at work)
                     s.setSoTimeout(3000);
                     BufferedInputStream in = new BufferedInputStream(s.getInputStream());
                     for (List<String> cmd; (cmd = command(in)) != null; s.getOutputStream().flush()) s.getOutputStream().write(answer(cmd).getBytes(StandardCharsets.UTF_8));

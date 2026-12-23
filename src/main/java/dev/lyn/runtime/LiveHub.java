@@ -98,6 +98,8 @@ public final class LiveHub {
     private final Object pullLock = new Object();
     /** The number of the last event read from the store. */
     private long pulled;
+    /** Numbers of this process's events after that one which its visitors have already, as the store couldn't be read. */
+    private final Set<Long> given = new HashSet<>();
     private long warnedAt;
 
     /**
@@ -119,6 +121,7 @@ public final class LiveHub {
                 // What is there already was before this process. When that can't be asked, all that is found later counts as
                 // new: hearing of a change twice does no harm, and another node's clock may be behind this one's
                 pulled = 0;
+                given.clear();
                 try {
                     pulled = lastOf(store);
                 } catch (RuntimeException e) {
@@ -174,8 +177,9 @@ public final class LiveHub {
             }
             synchronized (this) {
                 if (n != pulled) gone = ++cursor; // some of them are lost: pages are told so
-                for (Event ev : found) add(ev.id(), ev.channel(), ev.payload(), ev.ts());
+                for (Event ev : found) if (!given.contains(ev.id())) add(ev.id(), ev.channel(), ev.payload(), ev.ts());
             }
+            given.clear();
             pulled = last;
         }
     }
@@ -215,7 +219,18 @@ public final class LiveHub {
         m.put("payload", payload);
         m.put("ts", now);
         long n = store.append(LAST, EVENT, Math.max(now, cursor() + 1), m, KEEP_SECONDS);
-        try { pull(); } catch (RuntimeException e) { warnShared(e); } // the thread that reads the store tries again
+        try {
+            pull();
+        } catch (RuntimeException e) {
+            // The store has it, but can't be read just now, and may come back empty: this process's visitors get it at once
+            warnShared(e);
+            synchronized (pullLock) {
+                if (pulled < n && shared == store) {
+                    given.add(n);
+                    notifyLocal(channel, payload);
+                }
+            }
+        }
         return new Event(n, channel, payload, now);
     }
 
