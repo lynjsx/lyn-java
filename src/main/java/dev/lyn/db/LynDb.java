@@ -606,8 +606,8 @@ public final class LynDb {
             return queryOne("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;", Java8.<Object>listOf(tableName)) != null;
         }
 
-        /** Whether the SQLite file isn't there yet. Reading would make an empty one: only the app's first write does. */
-        private boolean noFile() { return jdbc == null && !":memory:".equals(path) && !Files.exists(Paths.get(path)); }
+        /** Whether the SQLite file isn't there yet. Reading would make an empty one: only the app's first write does. (An address, file:app.sqlite?mode=ro, is SQLite's to read.) */
+        private boolean noFile() { return jdbc == null && !":memory:".equals(path) && !path.startsWith("file:") && !Files.exists(Paths.get(path)); }
 
         /** The table's columns; none without such a table. Throws when the database can't be read. */
         public List<String> columns(String tableName) {

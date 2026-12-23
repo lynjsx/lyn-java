@@ -17,7 +17,7 @@ public final class DatabaseStateTest {
     private DatabaseStateTest() {}
 
     public static int runAll() throws Exception {
-        return run(DatabaseStateTest::unreadable, DatabaseStateTest::unreadableByCommand, DatabaseStateTest::notThereYet, DatabaseStateTest::kinds,
+        return run(DatabaseStateTest::unreadable, DatabaseStateTest::unreadableByCommand, DatabaseStateTest::pagesGoOn, DatabaseStateTest::sqliteAddress, DatabaseStateTest::notThereYet, DatabaseStateTest::kinds,
             DatabaseStateTest::failingMigrations, DatabaseStateTest::tableFromBefore, DatabaseStateTest::rolesAreLocked, DatabaseStateTest::dotCommands,
             DatabaseStateTest::tablesOfAnUndoneTransaction);
     }
@@ -70,6 +70,37 @@ public final class DatabaseStateTest {
         Files.delete(dir.resolve("data/app.sqlite"));
         has(lynj("migrate:status", dir.toString()), "0:pending  M20260101000000_notes", "one that isn't there yet has nothing");
         ok(!Files.exists(dir.resolve("data/app.sqlite")), "and isn't made by asking");
+    }
+
+    /** A page that needs no database is served while it is down. What asks for a permission isn't allowed. */
+    private static void pagesGoOn() throws Exception {
+        LynApp app = app("ui/pages/index.lynj", HOME, "ui/pages/notes.lynj", "public LynNode Notes() { return (<p>{str(dev.lyn.db.LynDb.table(\"notes\").get())}</p>); }",
+            "ui/api/ops.lynj", "@Route(\"/api/ops\")\n@Permission(\"ops.run\")\npublic String ops() { return \"ran\"; }\n");
+        FakeJdbc gone = new FakeJdbc("PostgreSQL", folder().resolve("app.sqlite"));
+        LynDb.connectJdbc(gone.connection, "default");
+        gone.down = SAID;
+        for (Object user : new Object[] { null, map("id", 7, "name", "Ann") }) {
+            dev.lyn.auth.LynAuth.setCurrentUserResolver(() -> user);
+            LynResponse[] res = new LynResponse[3];
+            stderr(() -> {
+                res[0] = get(app, "/");
+                res[1] = get(app, "/notes");
+                res[2] = get(app, "/api/ops");
+            });
+            eq(200, res[0].status, "for " + user + ": " + res[0].body());
+            has(res[0].body(), "<meta name=\"lyn-permissions\" content=\"[]\">", "with nothing allowed in the browser");
+            eq(500, res[1].status, "one that reads it");
+            eq(user == null ? 401 : 500, res[2].status, "and what asks for a permission: " + res[2].body());
+        }
+    }
+
+    /** SQLite's own form of a path, with its options. */
+    private static void sqliteAddress() throws Exception {
+        String file = "file:" + folder().resolve("app.sqlite");
+        LynDb.Conn db = LynDb.openSqlite(file);
+        db.execute("CREATE TABLE users (id INTEGER)");
+        eq("true [users] [id]", db.hasTable("users") + " " + db.tables() + " " + db.columns("users"), "found");
+        eq(true, LynDb.openSqlite(file + "?mode=ro").hasTable("users"), "with options too");
     }
 
     private static void notThereYet() throws Exception {

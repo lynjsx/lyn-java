@@ -11,6 +11,7 @@ import dev.lyn.compiler.JsEmitter.CompMeta;
 import dev.lyn.json.LynJson;
 import dev.lyn.runtime.*;
 import dev.lyn.util.Java8;
+import dev.lyn.util.LogText;
 
 import javax.tools.*;
 import java.io.*;
@@ -1328,6 +1329,28 @@ public final class LynProject {
         );
     }
 
+    private static volatile long permissionsWarnedAt;
+
+    /**
+     * What the page's own scripts show the visitor; null when the app has no permissions. While the database can't be read
+     * that is nothing: a page that needs no database is still served. The server's checks don't use this list.
+     */
+    private static List<String> permissionsForBrowser(Object user) {
+        try {
+            boolean active = Permissions.isActive();
+            if (!active && user == null) return null;
+            List<String> perms = Permissions.effectivePermissions(user);
+            return active || !perms.isEmpty() ? perms : null;
+        } catch (RuntimeException e) {
+            long now = System.currentTimeMillis();
+            if (now - permissionsWarnedAt > 60_000) {
+                permissionsWarnedAt = now;
+                System.err.println("[lyn] pages are served without permissions, which can't be read: " + LogText.line(String.valueOf(e.getMessage())));
+            }
+            return Collections.emptyList();
+        }
+    }
+
     private String injectDocument(String html, ComponentContext ctx, Page.State snap, List<String> layouts) {
         boolean isFullDoc = Pattern.compile("<html\\b", Pattern.CASE_INSENSITIVE).matcher(html).find();
         boolean spa = "spa".equals(config.navigation);
@@ -1339,12 +1362,8 @@ public final class LynProject {
         if (hmr) metas.add("<meta name=\"lyn-hmr\" content=\"/_lyn/hmr\">");
         metas.add("<meta name=\"lyn-rpc\" content=\"" + escHtml(config.rpcPath) + "\">");
         if (!layouts.isEmpty()) metas.add("<meta name=\"lyn-layouts\" content=\"" + escHtml(String.join(",", layouts)) + "\">");
-        if (Permissions.isActive() || ctx.user() != null) {
-            List<String> effPerms = Permissions.effectivePermissions(ctx.user());
-            if (Permissions.isActive() || !effPerms.isEmpty()) {
-                metas.add("<meta name=\"lyn-permissions\" content=\"" + escHtml(LynJson.stringify(effPerms)) + "\">");
-            }
-        }
+        List<String> perms = permissionsForBrowser(ctx.user());
+        if (perms != null) metas.add("<meta name=\"lyn-permissions\" content=\"" + escHtml(LynJson.stringify(perms)) + "\">");
         metas.addAll(snap.head);
         String metaHtml = String.join("\n    ", metas);
         String scripts = runtimeScriptsForCtx(ctx, null, null);

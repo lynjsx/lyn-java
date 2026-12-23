@@ -932,7 +932,6 @@ public final class JavaEmitter {
         return new String[] { null, null };
     }
 
-    /** A textarea shows its content, not a value attribute: <textarea value={x}> renders x between its tags. */
     /** What is between an element's tags. A field's value goes there too: a textarea's text, the option a select marks. */
     private static void addContent(List<String> parts, Element el, String fieldValue, List<String> inner) {
         if (fieldValue == null) parts.addAll(inner);
