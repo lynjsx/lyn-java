@@ -644,7 +644,7 @@ public final class LynAuth {
         @Override public void revokeUpTo(String subject, long cutoff, long exp) { cache.put("lyn:revoked-sub:" + subject, cutoff, ttl(exp)); }
         @Override public long revokedUpTo(String subject) {
             Object v = cache.get("lyn:revoked-sub:" + subject);
-            return v instanceof Number ? ((Number) v).longValue() : 0L;
+            return v == null ? 0L : v instanceof Number ? ((Number) v).longValue() : Long.MAX_VALUE; // (no time: nobody can say)
         }
     }
 

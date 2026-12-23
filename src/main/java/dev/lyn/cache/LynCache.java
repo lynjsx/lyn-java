@@ -203,8 +203,27 @@ public final class LynCache {
 
         private Path fileFor(String key) { return dir.resolve(FileCompiler.sha1Hex(key) + ".cache"); }
 
+        /**
+         * What is stored, or null. An entry about tokens that were taken back which is there and can't be read counts:
+         * those tokens are refused until the file can be read again, is written anew or is deleted.
+         */
         @Override
         public Object get(String key) {
+            Object value = read(key);
+            if (value != null || !(key.startsWith("lyn:revoked:") || key.startsWith("lyn:revoked-sub:"))) return value;
+            Path p = fileFor(key);
+            try {
+                Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class);
+            } catch (NoSuchFileException notThere) {
+                return null;
+            } catch (IOException e) {
+                // in a folder that this user may not enter, say
+            }
+            System.err.println("[lyn] Tokens are refused, because " + p + " says which were taken back and can't be read");
+            return Long.MAX_VALUE; // later than any token was made
+        }
+
+        private Object read(String key) {
             Path p = fileFor(key);
             if (!Files.isRegularFile(p)) return null;
             try {

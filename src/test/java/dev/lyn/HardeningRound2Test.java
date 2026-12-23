@@ -602,6 +602,26 @@ public final class HardeningRound2Test {
             LynAuth.revokeToken(fresh);
             eq(null, LynAuth.decodeSession(fresh), "Single tokens are revoked as before");
         }
+        // A file of the list that is damaged, or that this user may not read, doesn't make a token good again
+        Path dir = Files.createTempDirectory("lynj-hard2-rev-");
+        LynAuth.useRevocationStore(new LynAuth.CacheRevocationStore(new LynCache.FileStore(dir)));
+        String one = LynAuth.encodeSession(Java8.linkedMap("id", 7), 600), all = LynAuth.encodeSession(Java8.linkedMap("id", 8), 600);
+        String other = LynAuth.encodeSession(Java8.linkedMap("id", 9), 600);
+        LynAuth.revokeToken(one);
+        LynAuth.revokeUserTokens(8, 600);
+        List<Path> files = new ArrayList<>();
+        try (DirectoryStream<Path> found = Files.newDirectoryStream(dir, "*.cache")) { for (Path p : found) files.add(p); }
+        eq(2, files.size(), "One file for each");
+        for (String damage : new String[] { "", "{", "[]", "{\"exp\":null}", "{\"val\":\"x\"}", null }) {
+            for (Path p : files) {
+                if (damage != null) Files.write(p, damage.getBytes(StandardCharsets.UTF_8));
+                else ok(p.toFile().setReadable(false), "(whoever runs as root can read it all the same)");
+            }
+            ok(LynAuth.decodeSession(one) == null && LynAuth.decodeSession(all) == null, "Taken back, with a file that can't be read: " + damage);
+            ok(LynAuth.decodeSession(other) != null, "Of whom nothing was taken back: " + damage);
+        }
+        LynAuth.revokeUserTokens(8, 600);
+        ok(LynAuth.decodeSession(LynAuth.encodeSession(Java8.linkedMap("id", 8), 600)) != null, "Taken back anew, the file is whole again");
         LynAuth.useRevocationStore(new LynAuth.RevocationStore() {
             @Override public void revoke(String jti, long exp) {}
             @Override public boolean isRevoked(String jti) { return false; }
