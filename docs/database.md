@@ -132,6 +132,8 @@ LynDb.table("tasks").where("id", id).update(mapOf("col", "done"));
 LynDb.table("tasks").where("id", id).delete();
 ```
 
+`update` and `delete` change every row that the conditions match. After `limit`, `offset`, `join`, `groupBy` or `having` they throw and change nothing: read the ids first, then `whereIn("id", ids)`.
+
 Query a secondary named connection with `LynDb.table("events", "pg")`.
 
 ## Model with Automatic LiveHub Broadcasts

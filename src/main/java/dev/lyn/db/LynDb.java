@@ -934,8 +934,14 @@ public final class LynDb {
 
         public List<Map<String, Object>> get() { return conn.query(buildSelectSql(), selectParams()); }
         public Map<String, Object> first() {
-            List<Map<String, Object>> rows = limit(1).get();
-            return rows.isEmpty() ? null : rows.get(0);
+            Integer own = limitVal;
+            limitVal = 1;
+            try {
+                List<Map<String, Object>> rows = get();
+                return rows.isEmpty() ? null : rows.get(0);
+            } finally {
+                limitVal = own; // the query may be used again, for an update() for example
+            }
         }
 
         /** One column's values, in row order: {@code table("notes").where("done", true).pluck("title")}. */
@@ -1017,9 +1023,11 @@ public final class LynDb {
             return names.stream().map(conn::quoteIdent).collect(Collectors.joining(", "));
         }
 
-        /** update() and delete() would leave these out of the SQL, and change rows the query doesn't mean. */
+        /** update() and delete() would leave these out of the SQL, and change every row that the conditions match. */
         private void plainOnly(String what) {
-            if (!joins.isEmpty() || !groups.isEmpty()) throw new IllegalStateException(what + " works on one table: drop join()/groupBy(), or select the ids first and use whereIn()");
+            String part = !joins.isEmpty() ? "join()" : !groups.isEmpty() ? "groupBy()" : !havings.isEmpty() ? "having()"
+                : limitVal != null ? "limit()" : offsetVal != null ? "offset()" : null;
+            if (part != null) throw new IllegalStateException(what + " can't follow " + part + ", which it would ignore: read the ids of the rows first, then use whereIn(\"id\", ids)");
         }
 
         public Long insert(Map<String, Object> attrs) {

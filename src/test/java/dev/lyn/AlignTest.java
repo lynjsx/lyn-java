@@ -985,7 +985,27 @@ public final class AlignTest {
             throwsWith("Invalid SQL identifier", () -> LynDb.table("notes").orderBy(bad, "ASC").get(), "orderBy refuses " + bad);
         }
         throwsWith("Invalid join operator", () -> LynDb.table("notes").join("users", "users.id", "= 1 OR 1 =", "notes.id"), "join checks its operator");
-        throwsWith("one table", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("users.name", "Bob").delete(), "delete() refuses a join instead of dropping it");
+        Map<String, java.util.function.Supplier<LynDb.Query>> parts = new java.util.LinkedHashMap<>();
+        parts.put("limit()", () -> LynDb.table("notes").where("id", ">", 0).limit(1));
+        parts.put("offset()", () -> LynDb.table("notes").where("id", ">", 0).offset(1));
+        parts.put("join()", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("notes.id", ">", 0));
+        parts.put("groupBy()", () -> LynDb.table("notes").where("id", ">", 0).groupBy("user_id"));
+        parts.put("having()", () -> LynDb.table("notes").where("id", ">", 0).having("count(*)", ">", 0));
+        List<Map<String, Object>> before = LynDb.table("notes").orderBy("id", "ASC").get();
+        parts.forEach((part, query) -> {
+            throwsWith("update() can't follow " + part, () -> query.get().update(row("title", "x")), "update() refuses " + part);
+            throwsWith("delete() can't follow " + part, () -> query.get().delete(), "delete() refuses " + part);
+            eq(before, LynDb.table("notes").orderBy("id", "ASC").get(), "Nothing was changed after " + part);
+        });
+        // first() leaves no limit behind: the same query can be used for a change
+        LynDb.Query again = LynDb.table("notes").where("id", ">", 0);
+        again.first();
+        eq(5, again.get().size(), "first() leaves the query's own limit");
+        again.update(row("user_id", null));
+        eq(5, LynDb.table("notes").whereNull("user_id").count(), "a query that was read with first() can update");
+        for (Map<String, Object> n : before) LynDb.table("notes").where("id", n.get("id")).update(row("user_id", n.get("user_id")));
+
+        throwsWith("can't follow join()", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("users.name", "Bob").delete(), "delete() refuses a join instead of dropping it");
         eq(5, LynDb.table("notes").count(), "Nothing was deleted");
     }
 
