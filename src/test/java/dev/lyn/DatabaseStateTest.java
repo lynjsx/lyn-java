@@ -17,7 +17,8 @@ public final class DatabaseStateTest {
     private DatabaseStateTest() {}
 
     public static int runAll() throws Exception {
-        return run(DatabaseStateTest::unreadable, DatabaseStateTest::unreadableByCommand, DatabaseStateTest::pagesGoOn, DatabaseStateTest::sqliteAddress, DatabaseStateTest::notThereYet, DatabaseStateTest::kinds,
+        return run(DatabaseStateTest::unreadable, DatabaseStateTest::unreadableByCommand, DatabaseStateTest::pagesGoOn, DatabaseStateTest::sqliteAddress, DatabaseStateTest::stoppedEarly,
+            DatabaseStateTest::notThereYet, DatabaseStateTest::kinds,
             DatabaseStateTest::failingMigrations, DatabaseStateTest::tableFromBefore, DatabaseStateTest::rolesAreLocked, DatabaseStateTest::dotCommands,
             DatabaseStateTest::tablesOfAnUndoneTransaction);
     }
@@ -101,6 +102,38 @@ public final class DatabaseStateTest {
         db.execute("CREATE TABLE users (id INTEGER)");
         eq("true [users] [id]", db.hasTable("users") + " " + db.tables() + " " + db.columns("users"), "found");
         eq(true, LynDb.openSqlite(file + "?mode=ro").hasTable("users"), "with options too");
+        ok(!Files.exists(Paths.get("file:")), "no folder named like the address");
+    }
+
+    /** sqlite3 stops at its first error, often before it has read all it was sent: the error counts, not the broken pipe. */
+    private static void stoppedEarly() throws Exception {
+        StringBuilder rest = new StringBuilder("SELECT * FROM nowhere;\n");
+        for (int i = 0; i < 40000; i++) rest.append("SELECT 1 AS n;\n");
+        LynDb.Conn db = LynDb.openSqlite(folder().resolve("app.sqlite").toString());
+        try {
+            db.execute(rest.toString());
+            ok(false, "ran without its table");
+        } catch (RuntimeException e) {
+            has(e.getMessage(), "no such table: nowhere", "a long script");
+        }
+        // A transaction's program that ends between two statements, as sqlite3 does when it is stopped or can't go on
+        String answersOnce = "while read -r l; do case \"$l\" in SELECT*) id=${l#*\\'}; id=${id%%\\'*}; "
+            + "printf '[{\"__lyn_end\":\"%s\"}]\\nError: disk I/O error\\n' \"$id\"; exit 10;; esac; done";
+        Class<?> type = Class.forName("dev.lyn.db.LynDb$CliSession");
+        java.lang.reflect.Constructor<?> make = type.getDeclaredConstructor(List.class, int.class);
+        java.lang.reflect.Method run = type.getDeclaredMethod("run", String.class, String.class);
+        java.lang.reflect.Field process = type.getDeclaredField("process");
+        make.setAccessible(true);
+        run.setAccessible(true);
+        process.setAccessible(true);
+        Object session = make.newInstance(Java8.listOf("sh", "-c", answersOnce), 10);
+        ((Process) process.get(session)).waitFor();
+        try {
+            run.invoke(session, "SELECT 1;", "SELECT 1;");
+            ok(false, "an answer from a program that ended");
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            eq("SQLite process ended in a transaction: Error: disk I/O error", e.getCause().getMessage(), "a transaction");
+        }
     }
 
     private static void notThereYet() throws Exception {

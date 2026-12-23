@@ -72,7 +72,7 @@ public final class LynDb {
     public static Conn openSqlite(String path) {
         if (Conn.sqliteCliFound() || !sqliteDriverFound()) return new Conn(path, false, null);
         try {
-            Path parent = Paths.get(path).toAbsolutePath().getParent();
+            Path parent = path.startsWith("file:") ? null : Paths.get(path).toAbsolutePath().getParent();
             if (parent != null) Files.createDirectories(parent);
             return new Conn(":jdbc:", false, DriverManager.getConnection("jdbc:sqlite:" + path));
         } catch (IOException | SQLException e) {
@@ -236,7 +236,7 @@ public final class LynDb {
             this.path = path;
             this.wal = wal;
             this.jdbc = jdbc;
-            if (jdbc == null && !":memory:".equals(path)) {
+            if (jdbc == null && !":memory:".equals(path) && !path.startsWith("file:")) {
                 Path parent = Paths.get(path).toAbsolutePath().getParent();
                 if (parent != null) {
                     try { Files.createDirectories(parent); } catch (IOException ignored) {}
@@ -439,13 +439,15 @@ public final class LynDb {
             String script = ".timeout " + BUSY_TIMEOUT_MS + "\n" + bindScript(params, false) + sql;
             try {
                 Process p = new ProcessBuilder(cliCommand(true, asJson)).start();
+                IOException unsent = null;
                 try (OutputStream os = p.getOutputStream()) {
                     os.write((script + "\n").getBytes(StandardCharsets.UTF_8));
-                }
+                } catch (IOException ended) { unsent = ended; /* it stopped at an error: stderr says which */ }
                 String stdout = new String(Java8.readAllBytes(p.getInputStream()), StandardCharsets.UTF_8);
                 String stderr = new String(Java8.readAllBytes(p.getErrorStream()), StandardCharsets.UTF_8);
                 int code = p.waitFor();
                 if (code != 0) throw new RuntimeException("SQLite error: " + redactStderr(stderr.trim()) + " (SQL: " + template + ")");
+                if (unsent != null) throw unsent;
                 return stdout;
             } catch (RuntimeException re) {
                 throw re;
@@ -1200,8 +1202,11 @@ public final class LynDb {
             String endRow = "[{\"__lyn_end\":\"" + end + "\"}]";
             try {
                 // The lone ';' ends a statement written without one, so the marker query is a statement of its own
-                in.write(script + "\n;\nSELECT '" + end + "' AS __lyn_end;\n");
-                in.flush();
+                IOException unsent = null;
+                try {
+                    in.write(script + "\n;\nSELECT '" + end + "' AS __lyn_end;\n");
+                    in.flush();
+                } catch (IOException ended) { unsent = ended; /* the program is gone: what it printed says why */ }
                 StringBuilder rows = new StringBuilder();
                 String error = null;
                 String line;
@@ -1215,6 +1220,7 @@ public final class LynDb {
                     if (error == null && !line.startsWith("[") && !line.startsWith("{")) error = line;
                     else if (error == null) rows.append(line).append('\n');
                 }
+                if (unsent != null && error == null) throw unsent;
                 throw new RuntimeException("SQLite process ended in a transaction" + (error != null ? ": " + Conn.redactStderr(error) : ""));
             } catch (IOException e) {
                 throw new RuntimeException("SQLite execution failed: " + e.getMessage(), e);
