@@ -53,9 +53,18 @@ public abstract class LynBase {
      * tag added when x itself starts with one (a textarea has no value attribute).
      */
     protected static String _textareaValue(Object v) {
-        String s = v == null ? "" : String.valueOf(v);
+        String s = fieldText(v);
         return (s.startsWith("\n") || s.startsWith("\r") ? "\n" : "") + _esc(s);
     }
+
+    /** A form field's value as text, as the browser part of a page writes it: true is "1", false and null are "". */
+    static String fieldText(Object v) {
+        if (v instanceof Boolean) return (Boolean) v ? "1" : "";
+        return v == null ? "" : v instanceof LynNode ? ((LynNode) v).html() : String.valueOf(v);
+    }
+
+    /** The options of a select whose value is {@code v}, that one marked. */
+    protected static String _selectOptions(Object v, String options) { return SelectOptions.mark(options, v); }
 
     protected static LynNode renderComponent(String name, Map<String, Object> props) {
         return LynProject.renderActiveComponent(name, props);

@@ -699,7 +699,7 @@ public final class JavaEmitter {
             List<String> parts = new ArrayList<>();
             parts.add(LynJson.quote("<" + el.tag()));
             String htmlAttr = null;
-            String textareaValue = null;
+            String fieldValue = null;
             for (Attr a : el.attrs()) {
                 if (a.name().matches("on[A-Z].*")) continue;
                 if (a.name().equals("permission")) {
@@ -707,8 +707,8 @@ public final class JavaEmitter {
                     else if (a.kind().equals("expr")) permExpr = replaceStaticJsx(a.value());
                     continue;
                 }
-                if (isTextareaValue(el, a)) {
-                    textareaValue = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
+                if (isFieldValue(el, a)) {
+                    fieldValue = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
                     continue;
                 }
                 if (a.name().equals("html")) {
@@ -726,13 +726,10 @@ public final class JavaEmitter {
             }
             parts.add(LynJson.quote(">"));
             if (!VOID_TAGS.contains(el.tag().toLowerCase(Locale.ROOT))) {
-                if (textareaValue != null) {
-                    parts.add("_textareaValue(" + textareaValue + ")");
-                } else if (htmlAttr != null) {
-                    parts.add("str(" + htmlAttr + ")");
-                } else {
-                    for (JsxNode c : el.children()) parts.add(emitStaticJsx(c));
-                }
+                List<String> inner = new ArrayList<>();
+                if (htmlAttr != null) inner.add("str(" + htmlAttr + ")");
+                else if (fieldValue == null || !el.tag().equalsIgnoreCase("textarea")) for (JsxNode c : el.children()) inner.add(emitStaticJsx(c));
+                addContent(parts, el, fieldValue, inner);
                 parts.add(LynJson.quote("</" + el.tag() + ">"));
             }
             String rendered = "rawHtml(" + String.join(" + ", parts) + ")";
@@ -807,12 +804,12 @@ public final class JavaEmitter {
             }
 
             String htmlAttr = null;
-            String textareaValue = null;
+            String fieldValue = null;
             for (Attr a : el.attrs()) {
                 if (a.name().equals("permission")) continue;
                 if (a.name().matches("on[A-Z].*")) continue;
-                if (isTextareaValue(el, a)) {
-                    textareaValue = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
+                if (isFieldValue(el, a)) {
+                    fieldValue = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
                     continue;
                 }
                 if (a.name().equals("html")) {
@@ -830,13 +827,10 @@ public final class JavaEmitter {
             }
             parts.add(LynJson.quote(">"));
             if (!VOID_TAGS.contains(el.tag().toLowerCase(Locale.ROOT))) {
-                if (textareaValue != null) {
-                    parts.add("_textareaValue(" + textareaValue + ")");
-                } else if (htmlAttr != null) {
-                    parts.add("str(" + htmlAttr + ")");
-                } else {
-                    for (JsxNode c : el.children()) parts.add(emitInteractiveJsx(c, plan, false));
-                }
+                List<String> inner = new ArrayList<>();
+                if (htmlAttr != null) inner.add("str(" + htmlAttr + ")");
+                else if (fieldValue == null || !el.tag().equalsIgnoreCase("textarea")) for (JsxNode c : el.children()) inner.add(emitInteractiveJsx(c, plan, false));
+                addContent(parts, el, fieldValue, inner);
                 parts.add(LynJson.quote("</" + el.tag() + ">"));
             }
             String rendered = "rawHtml(" + String.join(" + ", parts) + ")";
@@ -884,8 +878,16 @@ public final class JavaEmitter {
     }
 
     /** A textarea shows its content, not a value attribute: <textarea value={x}> renders x between its tags. */
-    private static boolean isTextareaValue(Element el, Attr a) {
-        return el.tag().equalsIgnoreCase("textarea") && (a.name().equals("value") || a.name().equals("defaultValue"))
+    /** What is between an element's tags. A field's value goes there too: a textarea's text, the option a select marks. */
+    private static void addContent(List<String> parts, Element el, String fieldValue, List<String> inner) {
+        if (fieldValue == null) parts.addAll(inner);
+        else if (el.tag().equalsIgnoreCase("textarea")) parts.add("_textareaValue(" + fieldValue + ")");
+        else parts.add("_selectOptions(" + fieldValue + ", \"\" + " + (inner.isEmpty() ? "\"\"" : String.join(" + ", inner)) + ")");
+    }
+
+    /** HTML has a value only on input, button and the like. */
+    private static boolean isFieldValue(Element el, Attr a) {
+        return (el.tag().equalsIgnoreCase("textarea") || el.tag().equalsIgnoreCase("select")) && (a.name().equals("value") || a.name().equals("defaultValue"))
             && !a.kind().equals("bool");
     }
 

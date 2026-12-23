@@ -137,7 +137,7 @@ public final class LocalVisitor {
 
     /** This computer's name, or an IP address: DNS rebinding needs a name, which another site can point at 127.0.0.1. */
     public static boolean isLocalOrIpHost(String host) {
-        return isLocalHost(host) || hostName(host).matches("\\d{1,3}(\\.\\d{1,3}){3}|[0-9a-f:]*:[0-9a-f:.]*");
+        return isLocalHost(host) || parse(hostName(host)) != null;
     }
 
     /** Whether a Host header names this computer: localhost, *.localhost, 127.0.0.1 or [::1], with any port. */
