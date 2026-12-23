@@ -14,7 +14,7 @@ public final class SettingsTest {
     private SettingsTest() {}
 
     public static int runAll() throws Exception {
-        return run(SettingsTest::theAppsOwnFilesWin, SettingsTest::whereJsonIsWrong, SettingsTest::host, SettingsTest::appFolder);
+        return run(SettingsTest::theAppsOwnFilesWin, SettingsTest::productionStays, SettingsTest::whereJsonIsWrong, SettingsTest::host, SettingsTest::appFolder);
     }
 
     /** .env is read before the app's code runs, as its weakest values. */
@@ -45,6 +45,29 @@ public final class SettingsTest {
         LynEnv.load(dir.resolve(".env.more"), true);
         eq("more", LynEnv.get("MAIL_HOST"), "or a file is loaded over it");
         LynEnv.clear();
+    }
+
+    /** However .env is written, APP_ENV=production in it counts; when it can't be read, the app doesn't start in development. */
+    private static void productionStays() throws Exception {
+        for (String line : new String[] { "APP_ENV=production", "APP_ENV=\"production\"", "APP_ENV=\"production\" # live", "APP_ENV='production'# live", "APP_ENV=production\t# live",
+            "\ufeffAPP_ENV=production\r", "LYN_ENV=\nAPP_ENV=production", "NAME=Jos\u00e9\nAPP_ENV=production" }) {
+            Path dir = project();
+            Files.write(dir.resolve(".env"), (line + "\n").getBytes(line.startsWith("\ufeff") ? "UTF-8" : "ISO-8859-1"));
+            LynEnv.clear();
+            eq(false, LynConfig.load(dir).dev, line);
+        }
+        String[][] values = { { "\"a # b\"", "a # b" }, { "\"a\" # \"b\"", "a" }, { "'it''s'", "it''s" }, { "\"say \\\"hi\\\"\" # x", "say \"hi\"" }, { "'a' # it's", "a" },
+            { "\"C:\\dir\\\"", "C:\\dir\\" }, { "a#b", "a#b" }, { "a  # b", "a" }, { "\"\"  # none", "" }, { "\"open # b", "\"open" } };
+        for (String[] v : values) {
+            Path dir = project(".env", "V=" + v[0] + "\n");
+            eq(v[1], LynEnv.load(dir.resolve(".env"), true).get("V"), v[0]);
+        }
+        LynEnv.clear();
+        Path dir = project(".env", "APP_ENV=production\n");
+        Path env = dir.resolve(".env");
+        if (!env.toFile().setReadable(false) || Files.isReadable(env)) return; // (root reads everything)
+        for (Work read : new Work[] { () -> LynConfig.load(dir), () -> LynEnv.load(env) }) has(thrown(read).getMessage(), env + " can't be read: ", "not as if it said nothing");
+        ok(env.toFile().setReadable(true), "again");
     }
 
     private static void whereJsonIsWrong() throws Exception {
@@ -87,10 +110,14 @@ public final class SettingsTest {
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
             java.io.PrintStream ps = new java.io.PrintStream(out, true, "UTF-8");
             Thread t = new Thread(() -> LynCli.run(new String[] { "serve", dir.toString(), "--port=" + at, "--host=127.0.0.1", "--no-worker" }, ps, ps));
+            t.setDaemon(true); // (when the check fails, the run must still end)
             t.start();
-            until(() -> out.toString().contains(warning), "serve says it: " + warning);
-            t.interrupt();
-            t.join(20_000);
+            try {
+                until(() -> out.toString().contains(warning), "serve says it: " + warning);
+            } finally {
+                t.interrupt();
+                t.join(20_000);
+            }
         }
     }
 

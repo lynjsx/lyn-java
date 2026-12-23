@@ -95,7 +95,8 @@ lyn-java also has settings of its own (`dev`, `studio`, `csrf`, `login_path`, `m
 The project's `.env` is read before `lyn.json`, wherever the app starts. A value the process environment
 already has wins over the file's. These values are the weakest: when the app loads a file itself, that file's values
 replace them, so `LynEnv.load(Paths.get(".env.local"))` followed by `LynEnv.load(Paths.get(".env"))` keeps those of `.env.local`. `APP_KEY` signs sessions and tokens (`LYN_APP_SECRET`, when set, is used
-instead); `APP_ENV=production` turns development mode and Studio off.
+instead); `APP_ENV=production` turns development mode and Studio off. A comment may follow a value, after a space
+(`APP_ENV="production" # live`). A `.env` that is there and can't be read stops the app.
 
 ### The database in lyn-java
 
@@ -179,7 +180,8 @@ A project keeps its folders and its lyn.json. These things are different from th
   should stay on this computer. `--host` wins over it.
 - `.env` is read by itself before the app's code, `APP_ENV` included: a file with `APP_ENV=production` turns
   development mode off. Files that your code loads still win (see [.env](#env)).
-- In a double-quoted value of `.env`, `\\` is one backslash.
+- In a double-quoted value of `.env`, `\\` is one backslash. A comment behind a value in quotes isn't part of it.
+- A `.env` that the app's user may not read stops the app, where it was passed over. Give that user the right to read it.
 - A lyn.json that isn't JSON stops the app, where it used to start with the defaults. Comments and trailing commas are
   the usual reason; the message has the line and column.
 - A folder `app/` beside `ui/` is compiled with the project. If yours holds something else, give it another name; one

@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Zero-dependency .env loader and typed environment helpers. */
 public final class LynEnv {
@@ -32,11 +34,17 @@ public final class LynEnv {
 
     public static Map<String, String> load(Path path, boolean overwrite) { return read(path, overwrite, false); }
 
+    /** A value in quotes with a comment behind it. */
+    private static final Pattern QUOTED_AND_COMMENT = Pattern.compile("(\"(?:[^\"\\\\]|\\\\.)*+\"|'[^']*+')\\s*#.*");
+    private static final Pattern COMMENT = Pattern.compile("\\s++#");
+
+    /** Without a file there is nothing to read; one that is there and can't be read is an error. */
     private static Map<String, String> read(Path path, boolean overwrite, boolean defaults) {
         Map<String, String> loaded = new LinkedHashMap<>();
         if (path == null || !Files.isRegularFile(path)) return loaded;
         try {
-            for (String raw : Files.readAllLines(path, StandardCharsets.UTF_8)) {
+            // (a file in another encoding too: one letter in it must not take APP_ENV=production away)
+            for (String raw : new String(Files.readAllBytes(path), StandardCharsets.UTF_8).split("\r\n|\r|\n")) {
                 String line = (raw.startsWith("\ufeff") ? raw.substring(1) : raw).trim(); // a BOM some Windows editors write
                 if (line.isEmpty() || line.startsWith("#")) continue;
                 if (line.startsWith("export ")) line = line.substring(7).trim();
@@ -44,13 +52,15 @@ public final class LynEnv {
                 if (eq <= 0) continue;
                 String key = line.substring(0, eq).trim();
                 String val = line.substring(eq + 1).trim();
+                Matcher quoted = QUOTED_AND_COMMENT.matcher(val);
+                if (quoted.matches()) val = quoted.group(1);
                 if (val.length() >= 2 && val.startsWith("\"") && val.endsWith("\"")) {
                     val = unescape(val.substring(1, val.length() - 1));
                 } else if (val.length() >= 2 && val.startsWith("'") && val.endsWith("'")) {
                     val = val.substring(1, val.length() - 1);
                 } else {
-                    int hash = val.indexOf(" #");
-                    if (hash >= 0) val = val.substring(0, hash).trim();
+                    Matcher comment = COMMENT.matcher(val);
+                    if (comment.find()) val = val.substring(0, comment.start());
                 }
                 loaded.put(key, val);
                 boolean replaces = !defaults && DEFAULTS.contains(key);
@@ -61,8 +71,9 @@ public final class LynEnv {
                     else DEFAULTS.remove(key);
                 }
             }
-        } catch (IOException ignored) {
-            // what was read before it counts
+        } catch (IOException e) {
+            // Not without it: it may have said APP_ENV=production
+            throw new IllegalStateException(path + " can't be read: " + e, e);
         } finally {
             VERSION.incrementAndGet();
         }
