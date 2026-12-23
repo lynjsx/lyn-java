@@ -24,6 +24,8 @@ public final class FakeJdbc {
     public final List<Object> bound = Collections.synchronizedList(new ArrayList<Object>());
     /** Names of methods that throw, as a driver without them does. */
     public final Set<String> unsupported = new HashSet<>();
+    /** What every call answers while the server is gone; null while it is there. */
+    public volatile String down;
     private final LynDb.Conn engine;
     private boolean autoCommit = true, readOnly = false, queryOnly = false;
     public final Connection connection = proxy(Connection.class, this::connection);
@@ -50,6 +52,7 @@ public final class FakeJdbc {
     }
 
     private void supported(String method) throws SQLException {
+        if (down != null) throw new SQLException(down);
         if (!unsupported.contains(method)) return;
         if (method.equals("getSchema")) throw new AbstractMethodError("a driver from before JDBC 4.1");
         throw new SQLFeatureNotSupportedException(method + " is not supported");
@@ -81,6 +84,10 @@ public final class FakeJdbc {
             queryOnly = s.endsWith("ON") || s.endsWith("1");
             log.add("query_only=" + queryOnly);
             return Collections.emptyList();
+        }
+        if (s.endsWith(" FOR UPDATE")) { // (SQLite has one writer, and no such words)
+            log.add(sql.trim());
+            sql = sql.trim().substring(0, sql.trim().length() - " FOR UPDATE".length());
         }
         boolean read = s.startsWith("SELECT") || s.startsWith("PRAGMA") || s.startsWith("WITH");
         if (!read && (readOnly || queryOnly)) throw new SQLException("attempt to write a readonly database");
@@ -126,7 +133,7 @@ public final class FakeJdbc {
     private static Object value(String column, Object v) {
         if (!(v instanceof String)) return v;
         if (column.endsWith("_bin")) return ((String) v).getBytes(StandardCharsets.UTF_8);
-        if (column.endsWith("_at")) return Timestamp.valueOf((String) v);
+        if (column.endsWith("_at") && ((String) v).matches("[\\d-]+ .*")) return Timestamp.valueOf((String) v);
         if (column.endsWith("_dec")) return new java.math.BigDecimal((String) v);
         return v;
     }

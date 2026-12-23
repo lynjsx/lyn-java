@@ -359,14 +359,14 @@ public final class AdminAndPermissionsCoverageTest {
 
                 // RBAC API method/validation errors & group update
                 t.request("POST", "/_lyn/admin/api/rbac", adminHdrs(), new byte[0]).assertStatus(405);
-                t.request("POST", "/_lyn/admin/api/rbac/permissions", adminJsonHdrs(), "{}".getBytes(StandardCharsets.UTF_8)).assertStatus(400);
+                t.request("POST", "/_lyn/admin/api/rbac/permissions", adminJsonHdrs(), "{}".getBytes(StandardCharsets.UTF_8)).assertStatus(422);
                 t.request("POST", "/_lyn/admin/api/rbac/permissions", adminJsonHdrs(), "{\"key\":\"BAD KEY!\"}".getBytes(StandardCharsets.UTF_8)).assertStatus(422);
                 t.get("/_lyn/admin/api/rbac/permissions", adminHdrs()).assertStatus(405);
-                t.request("POST", "/_lyn/admin/api/rbac/roles", adminJsonHdrs(), "{}".getBytes(StandardCharsets.UTF_8)).assertStatus(400);
+                t.request("POST", "/_lyn/admin/api/rbac/roles", adminJsonHdrs(), "{}".getBytes(StandardCharsets.UTF_8)).assertStatus(422);
                 t.request("DELETE", "/_lyn/admin/api/rbac/roles?id=notnum", adminHdrs(), new byte[0]).assertStatus(422);
                 t.request("DELETE", "/_lyn/admin/api/rbac/roles", adminHdrs(), new byte[0]).assertStatus(400);
                 t.get("/_lyn/admin/api/rbac/roles", adminHdrs()).assertStatus(405);
-                t.request("POST", "/_lyn/admin/api/rbac/groups", adminJsonHdrs(), "{}".getBytes(StandardCharsets.UTF_8)).assertStatus(400);
+                t.request("POST", "/_lyn/admin/api/rbac/groups", adminJsonHdrs(), "{}".getBytes(StandardCharsets.UTF_8)).assertStatus(422);
                 LynAppTester.Result grpCreated = t.request("POST", "/_lyn/admin/api/rbac/groups", adminJsonHdrs(),
                     "{\"name\":\"OpsG\",\"roleIds\":[],\"memberIds\":[\"1\"]}".getBytes(StandardCharsets.UTF_8)).assertOk();
                 int gid = ((Number) ((Map<?, ?>) grpCreated.jsonMap().get("group")).get("id")).intValue();

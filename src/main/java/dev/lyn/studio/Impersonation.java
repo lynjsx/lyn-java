@@ -68,7 +68,7 @@ public final class Impersonation {
     /** The id of the user behind the impersonation: null for a visitor who wasn't signed in. */
     public static Object impersonatorId(LynRequest req) {
         if (req == null || req.impersonated == null || !(req.impersonator instanceof Map<?, ?>)) return null;
-        return ((Map<?, ?>) req.impersonator).get(LynAuth.idColumn());
+        return LynAuth.idOf((Map<?, ?>) req.impersonator);
     }
 
     private static String token(LynRequest req) {

@@ -21,6 +21,7 @@ import java.util.stream.Collectors;
 public final class LynDb {
     private static final Map<String, Supplier<Conn>> FACTORIES = new ConcurrentHashMap<>();
     private static final Map<String, Conn> CONNECTIONS = new ConcurrentHashMap<>();
+    private static final Map<String, Dialect> DIALECTS = new ConcurrentHashMap<>();
     /** Bumped whenever a connection is added, replaced or reset: caches of database rows compare it (see generation()). */
     private static final java.util.concurrent.atomic.AtomicLong GENERATION = new java.util.concurrent.atomic.AtomicLong();
 
@@ -35,7 +36,12 @@ public final class LynDb {
 
     public static void register(Supplier<Conn> factory) { register("default", factory); }
 
-    public static void register(String name, Supplier<Conn> factory) {
+    public static void register(String name, Supplier<Conn> factory) { register(name, null, factory); }
+
+    /** With its dialect, so that Lyn Studio can say what kind of database it is before it is opened, or when it can't be. */
+    public static void register(String name, Dialect dialect, Supplier<Conn> factory) {
+        if (dialect == null) DIALECTS.remove(name);
+        else DIALECTS.put(name, dialect);
         FACTORIES.put(name, factory);
         CONNECTIONS.remove(name);
         GENERATION.incrementAndGet();
@@ -176,11 +182,18 @@ public final class LynDb {
     /** The connection of this name if it is open, else null: asking opens nothing. */
     public static Conn openConnection(String name) { return CONNECTIONS.get(name); }
 
+    /** What kind of database a connection is, without opening it; null when only its function knows. */
+    public static Dialect dialectOf(String name) {
+        Conn open = CONNECTIONS.get(name);
+        return open != null ? open.dialect() : DIALECTS.get(name);
+    }
+
     public static Query table(String tableName) { return connection().table(tableName); }
     public static Query table(String tableName, String connName) { return connection(connName).table(tableName); }
 
     public static void reset() {
         FACTORIES.clear();
+        DIALECTS.clear();
         CONNECTIONS.clear();
         GENERATION.incrementAndGet();
     }
@@ -564,6 +577,10 @@ public final class LynDb {
 
         public Query table(String name) { return new Query(this, name); }
 
+        /**
+         * Whether the database has this table. Throws when it can't be read: that isn't a no, which may mean "nothing was
+         * migrated yet" or "there are no accounts" to who asks.
+         */
         public boolean hasTable(String tableName) {
             if (tableName == null || !IDENT.matcher(tableName).matches()) return false;
             if (jdbc != null) {
@@ -580,22 +597,19 @@ public final class LynDb {
                     try {
                         query("SELECT 1 FROM " + quoteIdent(tableName) + " WHERE 1=0;");
                         return true;
-                    } catch (RuntimeException ignored) {
-                        return false;
+                    } catch (RuntimeException unreadable) {
+                        throw new RuntimeException("JDBC query error: " + e.getMessage(), e);
                     }
                 }
             }
-            try {
-                Map<String, Object> row = queryOne(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;",
-                    Java8.<Object>listOf(tableName)
-                );
-                return row != null;
-            } catch (RuntimeException e) {
-                return false;
-            }
+            if (noFile()) return false;
+            return queryOne("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;", Java8.<Object>listOf(tableName)) != null;
         }
 
+        /** Whether the SQLite file isn't there yet. Reading would make an empty one: only the app's first write does. */
+        private boolean noFile() { return jdbc == null && !":memory:".equals(path) && !Files.exists(Paths.get(path)); }
+
+        /** The table's columns; none without such a table. Throws when the database can't be read. */
         public List<String> columns(String tableName) {
             if (tableName == null || !IDENT.matcher(tableName).matches()) return Collections.emptyList();
             List<String> out = new ArrayList<>();
@@ -609,15 +623,11 @@ public final class LynDb {
                     }
                     return out;
                 } catch (SQLException e) {
-                    return out;
+                    throw new RuntimeException("JDBC query error: " + e.getMessage(), e);
                 }
             }
-            try {
-                for (Map<String, Object> row : query("PRAGMA table_info(" + quoteIdent(tableName) + ");")) {
-                    Object n = row.get("name");
-                    if (n != null) out.add(String.valueOf(n));
-                }
-            } catch (RuntimeException ignored) {}
+            if (noFile()) return out;
+            for (Map<String, Object> row : query("PRAGMA table_info(" + quoteIdent(tableName) + ");")) out.add(String.valueOf(row.get("name")));
             return out;
         }
 
@@ -631,6 +641,7 @@ public final class LynDb {
         /** The tables of the database, by name (not SQLite's own, sqlite_*). */
         public List<String> tables() {
             List<String> out = new ArrayList<>();
+            if (noFile()) return out;
             if (jdbc == null) {
                 for (Map<String, Object> r : query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name;")) {
                     String name = String.valueOf(r.get("name"));
@@ -1703,7 +1714,7 @@ public final class LynDb {
             String type = conn.dialect() == Dialect.MYSQL || conn.dialect() == Dialect.OTHER ? "VARCHAR(190)" : "TEXT";
             conn.execute("CREATE TABLE IF NOT EXISTS " + table() + " (" + conn.quoteIdent("name") + " " + type + " PRIMARY KEY, "
                 + conn.quoteIdent("applied_at") + " " + type + " NOT NULL, " + conn.quoteIdent("batch") + " INTEGER);");
-            // Tables made before lyn-java 0.7 have no batch: what they list stays as it is, each a batch of its own
+            // Tables made by v0.7.2 and before have no batch: what they list stays as it is, each a batch of its own
             if (!hasBatches()) conn.execute("ALTER TABLE " + table() + " ADD COLUMN " + conn.quoteIdent("batch") + " INTEGER;");
         }
 
@@ -1782,8 +1793,12 @@ public final class LynDb {
             List<String> ran = new ArrayList<>();
             for (Map.Entry<String, String> e : migrations.entrySet()) {
                 if (applied.contains(e.getKey())) continue;
-                conn.execute(e.getValue());
-                record(e.getKey(), batch);
+                try {
+                    conn.execute(e.getValue());
+                    record(e.getKey(), batch);
+                } catch (RuntimeException | Error failed) {
+                    throw migrationFailed(e.getKey(), failed, "Before it ran: ", ran);
+                }
                 ran.add(e.getKey());
             }
             return ran;
@@ -1791,7 +1806,7 @@ public final class LynDb {
 
         /**
          * Runs the up() of each migration that hasn't run, by name, each in a transaction with its own record: one that
-         * throws leaves nothing behind (except on MySQL, which commits at every CREATE or ALTER) and stops the rest.
+         * throws (the error names it) leaves nothing behind (except on MySQL, which commits at every CREATE or ALTER) and stops the rest.
          */
         public List<String> migrate(Map<String, ? extends Migration> migrations) {
             ensureTable();
@@ -1800,12 +1815,18 @@ public final class LynDb {
             List<String> ran = new ArrayList<>();
             for (Map.Entry<String, ? extends Migration> e : new TreeMap<>(migrations).entrySet()) {
                 if (applied.contains(e.getKey())) continue;
-                conn.transaction(() -> {
-                    if (isRecorded(e.getKey())) return; // another thread or process ran it while this one waited
-                    e.getValue().up(conn);
-                    record(e.getKey(), batch);
-                    ran.add(e.getKey());
-                });
+                boolean[] mine = { false };
+                try {
+                    conn.transaction(() -> {
+                        if (isRecorded(e.getKey())) return; // another thread or process ran it while this one waited
+                        e.getValue().up(conn);
+                        record(e.getKey(), batch);
+                        mine[0] = true;
+                    });
+                } catch (RuntimeException | Error failed) {
+                    throw migrationFailed(e.getKey(), failed, "Before it ran: ", ran);
+                }
+                if (mine[0]) ran.add(e.getKey());
             }
             return ran;
         }
@@ -1819,14 +1840,30 @@ public final class LynDb {
                 if (back.size() >= steps) break;
                 Migration m = migrations.get(name);
                 if (m == null) throw new IllegalStateException("Can't roll back " + name + ": no class in the migrations folder has this name");
-                conn.transaction(() -> {
-                    if (!isRecorded(name)) return; // rolled back by another one meanwhile
-                    m.down(conn);
-                    conn.table("_lyn_migrations").where("name", name).delete();
-                    back.add(name);
-                });
+                boolean[] mine = { false };
+                try {
+                    conn.transaction(() -> {
+                        if (!isRecorded(name)) return; // rolled back by another one meanwhile
+                        m.down(conn);
+                        conn.table("_lyn_migrations").where("name", name).delete();
+                        mine[0] = true;
+                    });
+                } catch (RuntimeException | Error failed) {
+                    throw migrationFailed(name, failed, "Before it was rolled back: ", back);
+                }
+                if (mine[0]) back.add(name);
             }
             return back;
+        }
+
+        /** The error of a migration with its name, and what the same call did before it: those stay. An error's own status stays too. */
+        private static RuntimeException migrationFailed(String name, Throwable e, String doneBefore, List<String> done) {
+            String message = name + " failed: " + (e.getMessage() == null ? e.toString() : e.getMessage())
+                + (done.isEmpty() ? "" : "\n" + doneBefore + String.join(", ", done));
+            if (!(e instanceof dev.lyn.LynErrors.HttpError)) return new RuntimeException(message, e);
+            RuntimeException same = new dev.lyn.LynErrors.HttpError(message, ((dev.lyn.LynErrors.HttpError) e).status);
+            same.initCause(e);
+            return same;
         }
     }
 

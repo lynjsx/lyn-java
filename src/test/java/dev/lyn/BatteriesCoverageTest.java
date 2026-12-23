@@ -883,9 +883,10 @@ public final class BatteriesCoverageTest {
             List<Map<String, Object>> emptyIn = LynDb.table("items").where("name", "IN", Collections.emptyList()).get();
             eq(0, emptyIn.size(), "where IN empty list returns 0 rows");
 
-            // Bad sqlite path (a directory) -> hasTable catches RuntimeException and returns false
+            // A database that can't be read isn't one without the table
             LynDb.Conn badPathConn = new LynDb.Conn(tmp.toString(), false, null);
-            ok(!badPathConn.hasTable("items"), "hasTable catches sqlite3 failure on bad path");
+            expectThrows(RuntimeException.class, () -> badPathConn.hasTable("items"), "hasTable on a path that is a directory");
+            expectThrows(RuntimeException.class, () -> badPathConn.columns("items"), "and columns");
 
             // Pure Java 8 Proxy JDBC Connection to cover all JDBC paths in LynDb.Conn + LynDb.connectJdbc + Query.insert
             final AtomicBoolean failExecute = new AtomicBoolean(false);
@@ -977,12 +978,12 @@ public final class BatteriesCoverageTest {
             failMeta.set(true);
             ok(jc.hasTable("users"), "JDBC hasTable fallback SELECT succeeds");
             failQuery.set(true);
-            ok(!jc.hasTable("users"), "JDBC hasTable fallback SELECT fails -> false");
+            expectThrows(RuntimeException.class, () -> jc.hasTable("users"), "JDBC hasTable when the fallback SELECT fails too");
             expectThrows(RuntimeException.class, () -> jc.query("SELECT 1"), "JDBC query SQLException");
             failExecute.set(true);
             expectThrows(RuntimeException.class, () -> jc.execute("UPDATE t SET x=1"), "JDBC execute SQLException");
             failCols.set(true);
-            eq(Collections.emptyList(), jc.columns("users"), "JDBC columns SQLException -> empty");
+            expectThrows(RuntimeException.class, () -> jc.columns("users"), "JDBC columns SQLException");
             failInsert.set(true);
             expectThrows(RuntimeException.class, () -> jc.insertJdbc("INSERT INTO t VALUES (1)", null), "JDBC insertJdbc SQLException");
         } finally {

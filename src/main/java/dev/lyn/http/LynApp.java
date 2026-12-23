@@ -88,7 +88,7 @@ public final class LynApp {
     private void connectProjectDatabase() {
         if (config.database != null && !LynDb.hasConnection() && LynDb.sqliteAvailable()) {
             final Path file = config.database;
-            LynDb.register(() -> LynDb.openSqlite(file.toString()));
+            LynDb.register("default", LynDb.Dialect.SQLITE, () -> LynDb.openSqlite(file.toString()));
         }
     }
 

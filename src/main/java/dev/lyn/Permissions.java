@@ -330,12 +330,7 @@ public final class Permissions {
         long generation = LynDb.generation(), now = System.currentTimeMillis();
         TablesSeen seen = tablesSeen;
         if (seen != null && seen.generation == generation && now - seen.at < DB_CACHE_MS && now >= seen.at) return seen.found;
-        boolean found;
-        try {
-            found = LynDb.hasTable(TABLE_ROLES) && LynDb.hasTable(TABLE_ROLE_PERMISSIONS);
-        } catch (RuntimeException e) {
-            return false;
-        }
+        boolean found = LynDb.hasTable(TABLE_ROLES) && LynDb.hasTable(TABLE_ROLE_PERMISSIONS);
         tablesSeen = new TablesSeen(generation, now, found);
         return found;
     }
@@ -474,8 +469,14 @@ public final class Permissions {
     // -------------------------------------------------------------------------
     // Static Discovery of Permission Objects Across a .lynj Project
 
+    /** The permissions that the project's code names and those kept in the database (or in memory). */
+    public static List<Map<String, Object>> discoverInProject(LynProject project) { return discover(project, true); }
+
+    /** Only those that the code names: no database is asked. */
+    public static List<Map<String, Object>> declaredIn(LynProject project) { return discover(project, false); }
+
     @SuppressWarnings("unchecked")
-    public static List<Map<String, Object>> discoverInProject(LynProject project) {
+    private static List<Map<String, Object>> discover(LynProject project, boolean stored) {
         Map<String, Map<String, Object>> catalog = new LinkedHashMap<>();
 
         if (project != null) {
@@ -590,7 +591,9 @@ public final class Permissions {
         }
 
         // 4. Custom DB-stored or in-memory permission objects
-        if (useDb()) {
+        if (!stored) {
+            // (only what the code names)
+        } else if (useDb()) {
             if (LynDb.hasTable(TABLE_PERMISSIONS)) {
                 for (Map<String, Object> row : LynDb.table(TABLE_PERMISSIONS).orderBy("perm_key", "ASC").get()) {
                     String k = normalizeKey(strVal(row.get("perm_key")));
@@ -1292,17 +1295,7 @@ public final class Permissions {
 
     /** The account with this id, without its password: from the users table, or the registered accounts. Null without one. */
     public static Map<String, Object> findAccount(Object userId) {
-        String uidStr = userId == null ? "" : String.valueOf(userId).trim();
-        if (useDb() && LynDb.hasTable(LynAuth.tableName())) {
-            Map<String, Object> row = LynAuth.accountRow(userId);
-            if (row != null) return LynAuth.stripPassword(row);
-        }
-        for (Map<String, Object> acc : LynAuth.impersonatableAccounts(200)) {
-            Object aid = acc.get(LynAuth.idColumn());
-            if (aid == null) aid = acc.get("id");
-            if (aid != null && uidStr.equals(String.valueOf(aid))) return new LinkedHashMap<>(acc);
-        }
-        return null;
+        return userId == null || String.valueOf(userId).trim().isEmpty() ? null : LynAuth.account(userId, null);
     }
 
     /**
@@ -1450,6 +1443,10 @@ public final class Permissions {
     }
 
     private static String extractUserId(Object user) {
+        if (user instanceof Map<?, ?> && ((Map<?, ?>) user).containsKey(LynAuth.idColumn())) {
+            Object id = LynAuth.idOf((Map<?, ?>) user);
+            return id == null ? "" : String.valueOf(id).trim();
+        }
         Object uid = extractField(user, LynAuth.idColumn());
         if (uid == null) uid = extractField(user, "id");
         if (uid == null) uid = extractField(user, "uid");

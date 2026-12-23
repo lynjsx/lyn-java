@@ -46,6 +46,12 @@ public final class Mask {
     public static String secrets(String text) {
         if (text == null || text.isEmpty()) return text;
         for (String value : secretValues()) if (text.contains(value)) text = text.replace(value, TEXT);
+        return credentials(text);
+    }
+
+    /** Only what the text itself shows to be a password: in an address, or after {@code password=}. No other setting's value. */
+    public static String credentials(String text) {
+        if (text == null) return null;
         if (text.indexOf('@') >= 0) text = addresses(text);
         return PASSWORD.matcher(text).replaceAll("$1$2" + TEXT);
     }

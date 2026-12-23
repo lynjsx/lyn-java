@@ -41,7 +41,6 @@ public final class LynStudio {
     public static final String HOSTS_ENV = "LYN_STUDIO_HOSTS";
 
     /** scheme://user:password@host: credentials embedded in any URL-shaped value. */
-    private static final Pattern URL_CREDENTIALS = Pattern.compile("(?i)([a-z][a-z0-9+.-]*://)[^/\\s@]*@");
     private static final Pattern COMMIT = Pattern.compile("[0-9a-f]{40}|[0-9a-f]{64}");
 
     private final LynProject project;
@@ -102,7 +101,7 @@ public final class LynStudio {
 
     /**
      * Why a request isn't answered, or null. In order: a Host name that DNS rebinding could use (only localhost,
-     * *.localhost, 127.x, [::1] and the allowed names are answered), a request that another site's page sent, and a
+     * *.localhost, an IP address and the allowed names are answered), a request that another site's page sent, and a
      * visitor who isn't at this computer ({@link LocalVisitor}). A {@link #guard}, or lyn.json's "studio_remote", replaces the rules about this computer.
      */
     private LynResponse refusal(LynRequest req) {
@@ -111,9 +110,9 @@ public final class LynStudio {
         boolean local = guard == null && !project.config().studioRemote;
         boolean named = host != null && !host.trim().isEmpty();
         boolean listed = named && names.contains(LocalVisitor.hostName(host));
-        if (named && !listed && (local || !names.isEmpty()) && (guard != null || !LynApp.isLocalHostHeader(host, null))) {
+        if (named && !listed && (local || !names.isEmpty()) && (guard != null || !LocalVisitor.isLocalOrIpHost(host))) {
             String shown = LocalVisitor.hostName(host);
-            return error("Lyn Studio doesn't answer to the host name '" + shown + "': only to localhost, *.localhost and the names you allow, so that"
+            return error("Lyn Studio doesn't answer to the host name '" + shown + "': only to localhost, *.localhost, an IP address and the names you allow, so that"
                 + " a page on another site can't reach it through DNS rebinding. To open Studio at this name, add " + HOSTS_ENV + "=" + shown + " to .env.", 403);
         }
         String site = req.header("sec-fetch-site");
@@ -206,6 +205,8 @@ public final class LynStudio {
     // The API
 
     private LynResponse api(String action, LynRequest req) {
+        // What the app sent to its users isn't kept in production, nor shown to whom a guard lets in
+        if (project.config().isProduction() && (action.equals("mail") || action.startsWith("mail/"))) return error(UNKNOWN, 404);
         switch (action) {
             case "overview": return LynResponse.json(overview());
             case "routes": return LynResponse.json(routes());
@@ -262,9 +263,11 @@ public final class LynStudio {
             case "mail": return studioCall(req, () -> LynResponse.json(activity.mail()));
             case "mail/message": return studioCall(req, () -> LynResponse.json(activity.message(req.query("id"))));
             case "mail/clear": return mutation(req, () -> LynResponse.json(activity.clearMail()));
-            default: return error("Unknown studio endpoint", 404);
+            default: return error(UNKNOWN, 404);
         }
     }
+
+    private static final String UNKNOWN = "Unknown studio endpoint";
 
     /** The JSON object a call sends; an empty body has no fields. */
     private static Map<String, Object> body(LynRequest req) {
@@ -319,7 +322,7 @@ public final class LynStudio {
     private Map<String, Object> overview() {
         double refreshMs = 0;
         // The page needs this answer to start: what doesn't compile is under Diagnostics
-        try { refreshMs = refresh(); } catch (LynErrors.CompileError shownInDiagnostics) { /* the last good build is described */ }
+        try { refreshMs = refresh(); } catch (RuntimeException shownInDiagnostics) { /* the last good build is described */ }
         Collection<CompEntry> comps = project.components().values();
         int interactive = 0;
         for (CompEntry c : comps) if (c.meta() != null && c.meta().interactive()) interactive++;
@@ -340,7 +343,7 @@ public final class LynStudio {
         out.put("endpointsCount", project.endpoints().size());
         out.put("serverFunctionsCount", project.serverRegistry().browserCalled().size());
         out.put("dbConnected", db);
-        out.put("dbDriver", db ? driver(LynDb.connection()) : null);
+        out.put("dbDriver", driver("default"));
         out.put("tablesCount", db ? tables.size() : 0);
         out.put("recentRequests", entries.size());
         out.put("recentErrors", errors);
@@ -364,11 +367,17 @@ public final class LynStudio {
 
     private static String driver(LynDb.Conn db) { return db.dialect().name().toLowerCase(Locale.ROOT); }
 
+    /** Also of a connection that isn't open, or doesn't answer; null when there is none, or only its function knows. */
+    private static String driver(String connection) {
+        LynDb.Dialect d = LynDb.dialectOf(connection);
+        return d == null ? null : d.name().toLowerCase(Locale.ROOT);
+    }
+
     // Environment
 
     /**
      * What .env gave the app, by name. A secret's value has its middle hidden ({@link #maskMiddle}); a URL password in
-     * another value is hidden as in {@link #redactValue}. A masked variable's full value is never here, only in
+     * another value (SPRING_DATASOURCE_URL=postgres://u:p@db/x) is hidden as in {@link Mask#credentials}. A masked variable's full value is never here, only in
      * {@code env/reveal}.
      */
     private static List<Map<String, Object>> env() {
@@ -377,7 +386,7 @@ public final class LynStudio {
             String value = LynEnv.loadedFromFile(key);
             if (value == null) continue;
             boolean secret = Mask.isSecretName(key);
-            String shown = secret ? maskMiddle(value) : redactValue(value);
+            String shown = secret ? maskMiddle(value) : Mask.credentials(value);
             out.add(Java8.linkedMap("key", key, "value", shown, "masked", secret || !shown.equals(value)));
         }
         return out;
@@ -403,11 +412,6 @@ public final class LynStudio {
         String value = LynEnv.loadedFromFile(k);
         if (value == null) return error("Unknown .env variable", 404);
         return LynResponse.json(Java8.linkedMap("key", k, "value", value));
-    }
-
-    /** Masks URL credentials in a value whose name looked harmless (SPRING_DATASOURCE_URL=postgres://u:p@db/x). */
-    static String redactValue(String v) {
-        return v == null ? null : URL_CREDENTIALS.matcher(v).replaceAll("$1••••••••@");
     }
 
     // Routes, services, middleware
@@ -443,7 +447,7 @@ public final class LynStudio {
     private static Map<String, Object> services() {
         List<Map<String, Object>> list = LynService.describe();
         for (Map<String, Object> s : list) {
-            String url = redactValue(String.valueOf(s.get("url")));
+            String url = Mask.credentials(String.valueOf(s.get("url")));
             s.put("url", url);
             s.put("urls", Collections.singletonList(url));
         }
@@ -495,8 +499,8 @@ public final class LynStudio {
 
     /** The page finds an account by {@code id}, whatever the app calls that column. */
     private static Map<String, Object> withId(Map<String, Object> account) {
-        Object id = account.get(LynAuth.idColumn());
-        if (id == null || id == account.get("id")) return account;
+        Object id = LynAuth.idOf(account);
+        if (id == account.get("id")) return account;
         Map<String, Object> out = new LinkedHashMap<>(account);
         out.put("id", id);
         return out;
@@ -513,12 +517,9 @@ public final class LynStudio {
     private LynResponse impersonate(LynRequest req) {
         String id = text(body(req), "id"), email = text(body(req), "email");
         if (id.isEmpty() && email.isEmpty()) return error("Specify an account id or email to impersonate", 400);
-        for (Map<String, Object> account : LynAuth.impersonatableAccounts(1000)) {
-            Object of = account.get(LynAuth.idColumn()), mail = account.get(LynAuth.emailColumn());
-            boolean same = !id.isEmpty() ? of != null && String.valueOf(of).equals(id) : mail != null && String.valueOf(mail).equalsIgnoreCase(email);
-            if (same) return signedInAs(req, Impersonation.set(req, account));
-        }
-        return error("No account has this " + (id.isEmpty() ? "email" : "id"), 404);
+        Map<String, Object> account = LynAuth.account(id, email);
+        if (account == null) return error("No account has this " + (id.isEmpty() ? "email" : "id"), 404);
+        return signedInAs(req, Impersonation.set(req, account));
     }
 
     /** Gives the browser its own user back. Without a "sign in as" to stop, the button is a sign-out: it says so. */
@@ -547,8 +548,7 @@ public final class LynStudio {
     private static Map<String, Object> connections() {
         List<Map<String, Object>> list = new ArrayList<>();
         for (String name : LynDb.connectionNames()) {
-            LynDb.Conn open = LynDb.openConnection(name); // one that isn't open yet says nothing about its database
-            list.add(Java8.linkedMap("name", name, "driver", open == null ? null : driver(open)));
+            list.add(Java8.linkedMap("name", name, "driver", driver(name)));
         }
         return Java8.linkedMap("default", LynDb.hasConnection() ? "default" : null, "connections", list);
     }
@@ -661,9 +661,10 @@ public final class LynStudio {
 
     private static LynResponse dbQuery(LynRequest req) {
         Map<String, Object> body = body(req);
-        String name = named(body), sql = text(body, "sql");
-        boolean allowWrite = flag(body, "allowWrite");
+        String name = named(body);
         if (!LynDb.hasConnection(name)) return error(NOT_CONNECTED, 400);
+        String sql = text(body, "sql");
+        boolean allowWrite = flag(body, "allowWrite");
         if (sql.isEmpty()) return error("SQL query is required", 400);
         LynDb.Conn db = opened(name);
         String problem = SqlGuard.problem(sql, db.dialect());
@@ -725,9 +726,9 @@ public final class LynStudio {
     private LynResponse queueWork(LynRequest req) {
         LynQueue.Manager q = LynQueue.manager();
         String queue = text(body(req), "queue");
+        int most = wholeNumber(body(req), "maxJobs", 25, 1, 100);
         // lyn-java has one queue, "default"
-        int processed = queue.isEmpty() || Arrays.asList(queue.split("\\s*,\\s*")).contains("default")
-            ? q.work(wholeNumber(body(req), "maxJobs", 25, 1, 100)) : 0;
+        int processed = queue.isEmpty() || Arrays.asList(queue.split("\\s*,\\s*")).contains("default") ? q.work(most) : 0;
         return LynResponse.json(Java8.linkedMap("ok", true, "processed", processed, "stats", q.counts()));
     }
 

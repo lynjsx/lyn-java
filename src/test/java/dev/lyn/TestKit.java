@@ -31,12 +31,11 @@ public final class TestKit {
 
     public interface Work { void run() throws Exception; }
 
-    /** Runs the parts, and leaves nothing: no folder, no app, no setting. Returns how much was checked. */
+    /** Runs the parts, each with the settings of a program that just started, and leaves nothing: no folder, no app, no setting. Returns how much was checked. */
     public static int run(Work... parts) throws Exception {
         assertions = 0;
-        reset();
         try {
-            for (Work w : parts) w.run();
+            for (Work w : parts) { reset(); w.run(); }
         } finally {
             for (LynApp app : APPS) app.project().close();
             APPS.clear();

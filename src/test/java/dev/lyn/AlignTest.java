@@ -694,7 +694,7 @@ public final class AlignTest {
 
         // OAuth: redirect, callback, code exchange with PKCE, profile
         List<String> tokenForms = Collections.synchronizedList(new ArrayList<String>());
-        String[] claims = { ",\"email_verified\":true" };
+        String[] claims = { ",\"email_verified\":true" }, sub = { "\"sub\":\"u-9\"" };
         com.sun.net.httpserver.HttpServer fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", OAUTH_PORT), 0);
         fake.createContext("/token", ex -> {
             tokenForms.add(new String(Java8.readAllBytes(ex.getRequestBody()), StandardCharsets.UTF_8));
@@ -704,7 +704,7 @@ public final class AlignTest {
         });
         fake.createContext("/userinfo", ex -> {
             boolean authed = "Bearer at-123".equals(ex.getRequestHeaders().getFirst("Authorization"));
-            byte[] r = (authed ? "{\"sub\":\"u-9\",\"email\":\"ada@example.com\",\"name\":\"Ada\"" + claims[0] + "}" : "{}").getBytes(StandardCharsets.UTF_8);
+            byte[] r = (authed ? "{" + sub[0] + ",\"email\":\"ada@example.com\",\"name\":\"Ada\"" + claims[0] + "}" : "{}").getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(authed ? 200 : 401, r.length);
             try (OutputStream os = ex.getResponseBody()) { os.write(r); }
         });
@@ -752,6 +752,22 @@ public final class AlignTest {
                     Java8.mapOf("Cookie", sc.substring(0, sc.indexOf(';'))), null, "1.2.3.4"));
                 eq(c[2].equals("yes") ? "ada@example.com" : null, who.get("email"), c[0] + c[1] + ": email");
                 eq(c[2].equals("yes") ? null : "ada@example.com", who.get("unverifiedEmail"), c[0] + c[1] + ": unverifiedEmail");
+            }
+
+            // Without a real id everybody it is missing for would be one account
+            for (String[] c : new String[][] { { "\"id\":583231", "583231" }, { "\"id\":12345678901234567890", "12345678901234567890" }, { "\"sub\":null,\"id\":\"7\"", "7" }, { "\"sub\":\"u-1\",\"id\":7", "u-1" },
+                                               { "\"id\":null", null }, { "\"id\":false", null }, { "\"id\":{}", null }, { "\"id\":[]", null }, { "\"sub\":\"\"", null }, { "\"sub\":\" \",\"id\":7", null }, { "\"x\":1", null } }) {
+                sub[0] = c[0];
+                LynResponse out = p.redirect(null);
+                String st = java.net.URLDecoder.decode(out.headers.get("Location").replaceAll(".*[?&]state=([^&]+).*", "$1"), "UTF-8"), sc = out.headers.get("Set-Cookie");
+                Object id;
+                try {
+                    id = p.callback(new LynRequest("GET", "/cb", "code=abc&state=" + java.net.URLEncoder.encode(st, "UTF-8"), Java8.mapOf("Cookie", sc.substring(0, sc.indexOf(';'))), null, "1.2.3.4")).get("id");
+                } catch (dev.lyn.LynErrors.HttpError e) {
+                    eq("502 acme profile has no id", e.status + " " + e.getMessage(), "Refused: " + c[0]);
+                    id = null;
+                }
+                eq(c[1], id, "The id of " + c[0]);
             }
         } finally {
             fake.stop(0);

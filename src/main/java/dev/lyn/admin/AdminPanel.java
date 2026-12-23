@@ -270,6 +270,8 @@ public final class AdminPanel {
             Map<String, Object> decoded = LynAuth.verifyToken(TOKEN_PURPOSE, token);
             if (decoded == null) return null;
             return currentAccount(decoded, req);
+        } catch (AccountsUnreachable e) {
+            throw e; // whose session it is can't be told: that isn't nobody's
         } catch (RuntimeException e) {
             return null;
         }
@@ -301,7 +303,7 @@ public final class AdminPanel {
     /** The account's row (password column included) from the users table, or the registered accounts without one. */
     private Map<String, Object> accountById(Object id) {
         if (id == null) return null;
-        if (hasDbUsersTable()) return LynAuth.accountRow(id);
+        if (hasDbUsersTable()) return fromDatabase(() -> LynAuth.accountRow(id));
         for (Map<String, Object> u : LynAuth.registeredUsersRaw()) {
             if (String.valueOf(id).equals(String.valueOf(accountId(u)))) return u;
         }
@@ -309,7 +311,7 @@ public final class AdminPanel {
     }
 
     private static Object accountId(Map<String, Object> row) {
-        return row.get(LynAuth.idColumn()) != null ? row.get(LynAuth.idColumn()) : row.get("id");
+        return LynAuth.idOf(row);
     }
 
     /** Ties a session to the password it was made with, without putting the hash in the cookie. */
@@ -371,7 +373,14 @@ public final class AdminPanel {
         }
 
         boolean isApi = sub.startsWith("/api/");
-        Map<String, Object> adminSession = resolveAdminSessionUser(req);
+        Map<String, Object> adminSession;
+        try {
+            adminSession = resolveAdminSessionUser(req);
+        } catch (AccountsUnreachable e) {
+            // The app's own rule, or its choice to ask for no sign-in, doesn't need the accounts
+            if (guard == null && (ability != null || !Boolean.FALSE.equals(requireLogin))) return withSecurityHeaders(accountsUnreachable(req, sub.startsWith("/api/"), e));
+            adminSession = null;
+        }
         Object rawUser = adminSession != null ? adminSession : (req.user != null ? req.user : LynAuth.user());
         Map<String, Object> activeUser = normalizeUser(rawUser);
 
@@ -380,7 +389,12 @@ public final class AdminPanel {
             if (callErr != null) return withSecurityHeaders(callErr);
         }
 
-        LynResponse refused = accessError(req, isApi, adminSession, rawUser);
+        LynResponse refused;
+        try {
+            refused = accessError(req, isApi, adminSession, rawUser);
+        } catch (AccountsUnreachable e) {
+            refused = accountsUnreachable(req, isApi, e);
+        }
         if (refused != null) {
             return withSecurityHeaders(refused);
         }
@@ -969,6 +983,8 @@ public final class AdminPanel {
     private LynResponse answer(LynRequest req, Supplier<LynResponse> call) {
         try {
             return call.get();
+        } catch (AccountsUnreachable e) {
+            return accountsUnreachable(req, true, e);
         } catch (HttpError e) { // a body that isn't a JSON object: 400
             return LynResponse.json(Java8.linkedMap("ok", false, "error", Mask.message(e)), e.status);
         } catch (IllegalArgumentException e) {
@@ -978,9 +994,34 @@ public final class AdminPanel {
         }
     }
 
+    /** The database, which would say whether the app has accounts, doesn't answer. */
+    private static final class AccountsUnreachable extends RuntimeException {
+        AccountsUnreachable(RuntimeException cause) { super(cause); }
+    }
+
+    private static <T> T fromDatabase(Supplier<T> question) {
+        try {
+            return question.get();
+        } catch (RuntimeException e) {
+            throw new AccountsUnreachable(e);
+        }
+    }
+
+    /** "No accounts" would open the console to everybody at this computer, so nobody gets in until the database answers. */
+    private LynResponse accountsUnreachable(LynRequest req, boolean isApi, AccountsUnreachable e) {
+        logFailed(e.getCause(), req);
+        String reason = "The database can't be reached, so Lyn can't check whether this console asks for a sign-in. The server's terminal or log has the details.";
+        return isApi ? LynResponse.json(Java8.linkedMap("ok", false, "error", reason), 503)
+            : LynResponse.html(renderForbiddenHtml(reason), 403, Collections.<String, String>emptyMap());
+    }
+
+    private static void logFailed(Throwable e, LynRequest req) {
+        System.err.println("[lyn] " + LogText.line(req.method) + " " + LogText.line(req.path) + " failed\n" + LogText.stackTrace(dev.lyn.runtime.LynSourceMap.apply(e)));
+    }
+
     /** What an unexpected error says to this visitor. The terminal has all of it. */
     private String unexpected(Throwable e, LynRequest req) {
-        System.err.println("[lyn] " + LogText.line(req.method) + " " + LogText.line(req.path) + " failed\n" + LogText.stackTrace(dev.lyn.runtime.LynSourceMap.apply(e)));
+        logFailed(e, req);
         return LocalVisitor.seesErrors(req, project.config()) ? Mask.message(e) : "Internal Server Error";
     }
 
@@ -1006,9 +1047,15 @@ public final class AdminPanel {
             else adminRpcsCount++;
         }
 
-        List<Map<String, Object>> permObjects = Permissions.discoverInProject(project);
-        int rolesCount = Permissions.listRoles().size();
-        int userGroupsCount = Permissions.listUserGroups().size();
+        // The console's page needs this answer to start: without a database it counts what the code names
+        int permObjects, rolesCount = 0, userGroupsCount = 0;
+        try {
+            permObjects = Permissions.discoverInProject(project).size();
+            rolesCount = Permissions.listRoles().size();
+            userGroupsCount = Permissions.listUserGroups().size();
+        } catch (RuntimeException unreachable) {
+            permObjects = Permissions.declaredIn(project).size();
+        }
 
         String sUrl = studioUrl != null ? studioUrl.get() : null;
         Map<String, Object> out = new LinkedHashMap<>();
@@ -1019,13 +1066,15 @@ public final class AdminPanel {
         out.put("studioUrl", sUrl);
         out.put("mode", hasExplicitAuth() ? "guarded" : "dev-loopback");
         out.put("loggedIn", activeUser != null);
-        out.put("loginAvailable", hasAuthBackend());
+        boolean loginAvailable;
+        try { loginAvailable = hasAuthBackend(); } catch (AccountsUnreachable e) { loginAvailable = false; }
+        out.put("loginAvailable", loginAvailable);
         out.put("user", activeUser);
         out.put("framework", PortInfo.framework());
         out.put("features", PortInfo.ADMIN_FEATURES);
         out.put("text", PortInfo.adminText());
         out.put("rbacSummary", Java8.linkedMap(
-            "permissions", permObjects.size(),
+            "permissions", permObjects,
             "roles", rolesCount,
             "groups", userGroupsCount
         ));
@@ -1108,7 +1157,7 @@ public final class AdminPanel {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Method Not Allowed"), 405, Java8.mapOf("Allow", "POST"));
         }
         Map<String, Object> payload = req.jsonMap();
-        String id = payload.get("id") instanceof String ? ((String) payload.get("id")).trim() : "";
+        String id = textOf(payload, "id").trim();
         if (id.isEmpty()) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", "Specify an admin item id"), 400);
         }
@@ -1232,7 +1281,7 @@ public final class AdminPanel {
 
         return LynResponse.json(Java8.linkedMap(
             "ok", true,
-            "dbAvailable", true,
+            "dbAvailable", hasDb,
             "storageMode", hasDb ? "database" : "memory",
             "permissions", permissions,
             "roles", roles,
@@ -1296,9 +1345,6 @@ public final class AdminPanel {
     private LynResponse apiRbacPermissions(LynRequest req, Object rawUser) {
         if ("POST".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
-            if (body.isEmpty()) {
-                return LynResponse.json(Java8.linkedMap("ok", false, "error", "JSON payload required"), 400);
-            }
             LynResponse no = beyondReach(rawUser, Collections.singletonList(textOf(body, "key")), Collections.<Integer>emptyList());
             if (no != null) return no;
             Map<String, Object> saved = Permissions.saveCustomPermission(
@@ -1324,14 +1370,11 @@ public final class AdminPanel {
     private LynResponse apiRbacRoles(LynRequest req, Object rawUser) {
         if ("POST".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
-            if (body.isEmpty()) {
-                return LynResponse.json(Java8.linkedMap("ok", false, "error", "JSON payload required"), 400);
-            }
             int id = rowId(body.get("id"), "id");
             String name = textOf(body, "name");
             String slug = body.get("slug") == null ? null : textOf(body, "slug");
             String desc = textOf(body, "description");
-            List<String> perms = toStringList(listOf(body, "permissions"));
+            List<String> perms = texts(body, "permissions");
             return checked(() -> {
                 LynResponse no = beyondReach(rawUser, perms, id > 0 ? Collections.singletonList(id) : Collections.<Integer>emptyList(),
                     slug != null && !slug.trim().isEmpty() ? slug : (id > 0 ? null : name));
@@ -1360,15 +1403,12 @@ public final class AdminPanel {
     private LynResponse apiRbacGroups(LynRequest req, Object rawUser) {
         if ("POST".equals(req.method)) {
             Map<String, Object> body = req.jsonMap();
-            if (body.isEmpty()) {
-                return LynResponse.json(Java8.linkedMap("ok", false, "error", "JSON payload required"), 400);
-            }
             int id = rowId(body.get("id"), "id");
             String name = textOf(body, "name");
             String slug = body.get("slug") == null ? null : textOf(body, "slug");
             String desc = textOf(body, "description");
             List<Integer> roleIds = rowIds(listOf(body, "roleIds"), "roleIds");
-            List<String> memberIds = toStringList(listOf(body, "memberIds"));
+            List<String> memberIds = texts(body, "memberIds");
             return checked(() -> {
                 Set<Integer> touched = new LinkedHashSet<>(roleIds != null ? roleIds : Collections.<Integer>emptyList());
                 if (id > 0) touched.addAll(groupRoleIds(id));
@@ -1437,10 +1477,9 @@ public final class AdminPanel {
 
     private List<Map<String, Object>> rbacUsers() {
         List<Map<String, Object>> accs = LynAuth.impersonatableAccounts(200);
-        String idCol = LynAuth.idColumn();
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> row : accs) {
-            Object id = row.get(idCol) != null ? row.get(idCol) : row.get("id");
+            Object id = accountId(row);
             String idStr = id == null ? "" : String.valueOf(id);
             String email = strVal(row.get("email"));
             String name = strVal(row.get("name"));
@@ -1462,7 +1501,12 @@ public final class AdminPanel {
         String itemAbility = item.get("ability") instanceof String ? ((String) item.get("ability")).trim() : "";
         if (itemAbility.isEmpty()) return true;
         if (ability != null || guard != null || activeUser != null) {
-            return LynAuth.can(itemAbility, activeUser);
+            try {
+                return LynAuth.can(itemAbility, activeUser);
+            } catch (RuntimeException e) { // what they may do can't be read now
+                System.err.println("[lyn] admin: the permission " + LogText.line(itemAbility) + " can't be checked: " + LogText.line(String.valueOf(e.getMessage())));
+                return false;
+            }
         }
         return allowLoopbackDev;
     }
@@ -1541,12 +1585,12 @@ public final class AdminPanel {
     private boolean isConsoleAccount(Map<String, Object> user) {
         if (ability != null || authenticate != null || hasEnvCredentials() || user == null) return true;
         if (ADMIN_ROLES.contains(strVal(user.get("role")).trim().toLowerCase(Locale.ROOT))) return true;
-        return Permissions.allowed("admin.access", user) || !accountsHaveRoles();
+        return fromDatabase(() -> Permissions.allowed("admin.access", user)) || !accountsHaveRoles();
     }
 
     private boolean accountsHaveRoles() {
         if (hasDbUsersTable()) {
-            for (String c : LynDb.columns(LynAuth.tableName())) if (c.equalsIgnoreCase("role")) return true;
+            for (String c : fromDatabase(() -> LynDb.columns(LynAuth.tableName()))) if (c.equalsIgnoreCase("role")) return true;
             return false;
         }
         for (Map<String, Object> u : LynAuth.registeredUsersRaw()) if (u.containsKey("role")) return true;
@@ -1568,11 +1612,7 @@ public final class AdminPanel {
     }
 
     private boolean hasDbUsersTable() {
-        try {
-            return LynDb.hasConnection() && LynDb.hasTable(LynAuth.tableName());
-        } catch (Throwable e) {
-            return false;
-        }
+        return LynDb.hasConnection() && fromDatabase(() -> LynDb.hasTable(LynAuth.tableName()));
     }
 
     private LynResponse apiLogin(LynRequest req) {
@@ -1971,7 +2011,7 @@ public final class AdminPanel {
             return null;
         }
         String name = LocalVisitor.hostName(raw);
-        if (allowed.contains(name) || (anyLocal && isLocalOrIpHost(name))) return null;
+        if (allowed.contains(name) || (anyLocal && LocalVisitor.isLocalOrIpHost(raw))) return null;
         String shown = !name.isEmpty() ? name : raw.trim();
         return LynResponse.json(Java8.linkedMap(
             "ok", false,
@@ -2029,12 +2069,14 @@ public final class AdminPanel {
     // -------------------------------------------------------------------------
     // Utility Helpers
 
+    /** Who it is, for the page. With the id under the app's own column name too, where permissions look for it. */
     private static Map<String, Object> normalizeUser(Object user) {
         if (user == null) return null;
         if (user instanceof Map<?, ?>) {
             Map<?, ?> m = (Map<?, ?>) user;
             Map<String, Object> out = new LinkedHashMap<>();
-            out.put("id", m.get("id"));
+            out.put("id", LynAuth.idOf(m));
+            out.put(LynAuth.idColumn(), LynAuth.idOf(m));
             Object nm = m.get("name") != null ? m.get("name") : (m.get("fullName") != null ? m.get("fullName") : m.get("email"));
             out.put("name", nm);
             out.put("email", m.get("email"));
@@ -2053,10 +2095,6 @@ public final class AdminPanel {
         String v = LynEnv.get(key);
         if (v == null || v.trim().isEmpty()) v = System.getenv(key);
         return (v != null && !v.trim().isEmpty()) ? v.trim() : null;
-    }
-
-    private static boolean isLocalOrIpHost(String name) {
-        return LocalVisitor.isLocalHost(name) || name.matches("\\d{1,3}(\\.\\d{1,3}){3}|[0-9a-f:]*:[0-9a-f:.]*");
     }
 
     private static String hostOfOrigin(String origin) {
@@ -2151,6 +2189,15 @@ public final class AdminPanel {
             try { return Integer.parseInt(((String) o).trim()); } catch (NumberFormatException ignored) {}
         }
         return def;
+    }
+
+    /** A list of texts or numbers. Anything else in it is refused: ["a"] in a list isn't a permission of the name "[a]". */
+    private static List<String> texts(Map<String, Object> body, String key) {
+        Object list = listOf(body, key);
+        if (list != null) for (Object v : (Collection<?>) list) {
+            if (v != null && !(v instanceof String) && !(v instanceof Number)) throw new IllegalArgumentException("\"" + key + "\" must be a list of texts");
+        }
+        return toStringList(list);
     }
 
     private static List<String> toStringList(Object raw) {

@@ -84,6 +84,12 @@ public final class LynAuth {
 
     public static String tableName() { return tableName; }
     public static String idColumn() { return idColumn; }
+
+    /**
+     * An account's id: what its row has in {@link #idColumn}. Only a row without that column is known by its "id": where
+     * it has both, "id" may be another account's.
+     */
+    public static Object idOf(Map<?, ?> account) { return account.containsKey(idColumn) ? account.get(idColumn) : account.get("id"); }
     public static String passwordColumn() { return passwordColumn; }
     public static String emailColumn() { return emailColumn; }
     /** The column attempt() looks a user up by (default "email"). */
@@ -305,7 +311,10 @@ public final class LynAuth {
         }
     }
 
-    /** Lists sanitized user accounts (no password columns) from accountsResolver, DB users table, or registeredUsers. */
+    /**
+     * Lists sanitized user accounts (no password columns) from accountsResolver, DB users table, or registeredUsers.
+     * Throws when the database can't be read.
+     */
     public static List<Map<String, Object>> impersonatableAccounts(int limit) {
         int cap = limit <= 0 ? 50 : limit;
         List<Map<String, Object>> raw = null;
@@ -313,9 +322,7 @@ public final class LynAuth {
         if (ar != null) {
             raw = ar.get();
         } else if (LynDb.hasConnection() && LynDb.hasTable(tableName)) {
-            try {
-                raw = LynDb.table(tableName).limit(cap).get();
-            } catch (RuntimeException ignored) {}
+            raw = LynDb.table(tableName).limit(cap).get();
         }
         if ((raw == null || raw.isEmpty()) && !REGISTERED_USERS.isEmpty()) {
             raw = registeredUsersRaw();
@@ -348,6 +355,23 @@ public final class LynAuth {
         Map<String, Object> row = db.table(tableName).where(idColumn, value).first();
         if (row == null && value != id && !db.isJdbc()) row = db.table(tableName).where(idColumn, id).first(); // SQLite: digits in a column of texts
         return row != null && text.equalsIgnoreCase(String.valueOf(row.get(idColumn))) ? row : null;
+    }
+
+    /** The account with this id, or, without one, with this email; without its password. Null when there is none. */
+    public static Map<String, Object> account(Object id, String email) {
+        String wanted = id == null ? "" : String.valueOf(id).trim();
+        Supplier<List<Map<String, Object>>> ar = accountsResolver;
+        if (ar == null && LynDb.hasConnection() && LynDb.hasTable(tableName)) { // asked for it, not for all: there may be millions
+            Map<String, Object> row = !wanted.isEmpty() ? accountRow(id) : LynDb.table(tableName).where(emailColumn, email).first();
+            if (row == null && wanted.isEmpty()) row = LynDb.table(tableName).where(emailColumn, email.toLowerCase(Locale.ROOT)).first();
+            if (row != null) return stripPassword(row);
+        }
+        List<Map<String, Object>> known = ar != null ? ar.get() : registeredUsersRaw();
+        if (known != null) for (Map<String, Object> u : known) {
+            boolean same = wanted.isEmpty() ? email != null && email.equalsIgnoreCase(String.valueOf(u.get(emailColumn))) : idOf(u) != null && wanted.equals(String.valueOf(idOf(u)).trim());
+            if (same) return stripPassword(u);
+        }
+        return null;
     }
 
     public static Map<String, Object> stripPassword(Map<String, Object> row) {

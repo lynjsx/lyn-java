@@ -123,7 +123,7 @@ public final class StudioActivityTest {
     /** The page finds an account by "id", also when the app's column has another name. */
     private static void accountsHaveAnId() throws Exception {
         LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", HOME));
-        String[][] cases = { { "uid", "{\"uid\":\"u-7\",\"name\":\"Ann\"}", "u-7" }, { "uid", "{\"id\":3,\"uid\":\"u-7\"}", "u-7" }, { "uid", "{\"id\":3,\"uid\":null}", "3" }, { "id", "{\"id\":7}", "7" }, { "uid", "{\"name\":\"Ann\"}", "null" } };
+        String[][] cases = { { "uid", "{\"uid\":\"u-7\",\"name\":\"Ann\"}", "u-7" }, { "uid", "{\"id\":3,\"uid\":\"u-7\"}", "u-7" }, { "uid", "{\"id\":3,\"uid\":null}", "null" }, { "id", "{\"id\":7}", "7" }, { "uid", "{\"name\":\"Ann\"}", "null" } };
         for (String[] c : cases) {
             Map<String, Object> ann = LynJson.parseObject(c[1]);
             LynAuth.setTableConfig("users", c[0], "password");
