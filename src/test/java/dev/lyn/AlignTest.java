@@ -54,6 +54,7 @@ public final class AlignTest {
         runIsolated(AlignTest::makeGenerators);
         runIsolated(AlignTest::queryBuilderJoinsGroupsAndUpserts);
         runIsolated(AlignTest::softDeletedRowsStayAway);
+        runIsolated(AlignTest::unknownOperatorsAreRefused);
         runIsolated(AlignTest::sqlPerDialect);
         runIsolated(AlignTest::schemaAndMigrateCommands);
         runIsolated(AlignTest::modelRelationsHiddenAndSoftDeletes);
@@ -1027,6 +1028,24 @@ public final class AlignTest {
         eq("[0, 1, 7, 7, 9]", String.valueOf(LynDb.table("cups").orderBy("a", "ASC").pluck("a")), "an update leaves the deleted rows alone");
         cups.query().where("a", 7).orWhere("b", 2).delete();
         eq("[3, 4, 5]", String.valueOf(LynDb.table("cups").orderBy("id", "ASC").pluck("id")), "and so does a delete");
+    }
+
+    /** Read as "=", a delete with an operator that isn't there took the very row that was to stay. */
+    static void unknownOperatorsAreRefused() throws Exception {
+        LynDb.Conn db = LynDb.connect(Files.createTempDirectory("lynj-align-op-").resolve("app.db").toString());
+        db.execute("CREATE TABLE cups (id INTEGER PRIMARY KEY, a TEXT)");
+        for (String a : new String[] { "x", "y", "z" }) LynDb.table("cups").insert(row("a", a));
+        for (String op : new String[] { "NOT", "IS NOT", "==", "ne", "BETWEEN", "", null, "= 1 OR 1 =", "=;", "=\0" }) {
+            throwsWith("Unknown operator", () -> LynDb.table("cups").where("id", op, 2).delete(), "where() refuses " + op);
+            throwsWith("Unknown operator", () -> LynDb.table("cups").where("id", 9).orWhere("id", op, 2).delete(), "orWhere() refuses " + op);
+            throwsWith("Unknown operator", () -> LynDb.table("cups").whereGroup(q -> q.where("id", op, 2)).delete(), "a group refuses " + op);
+        }
+        eq(3, LynDb.table("cups").count(), "nothing was deleted");
+        eq(1, LynDb.table("cups").where("id", "not  in", Arrays.asList(2, 3)).count(), "NOT IN, in any case and spacing");
+        eq(3, LynDb.table("cups").whereNotIn("id", Collections.emptyList()).count(), "NOT IN of nothing is every row");
+        eq(2, LynDb.table("cups").where("a", " not like ", "x%").count(), "NOT LIKE");
+        LynDb.table("cups").where("id", "NOT IN", Arrays.asList(2)).delete();
+        eq("[y]", String.valueOf(LynDb.table("cups").pluck("a")), "only the one named stays");
     }
 
     /** A JDBC connection that records its SQL and says which product it is. */

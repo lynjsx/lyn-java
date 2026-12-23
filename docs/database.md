@@ -134,6 +134,8 @@ LynDb.table("tasks").where("id", id).delete();
 
 `update` and `delete` change every row that the conditions match. After `limit`, `offset`, `join`, `groupBy` or `having` they throw and change nothing: read the ids first, then `whereIn("id", ids)`.
 
+Operators are `=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`, `IN` and `NOT IN` (`join` and `having` take the first seven). Any other throws `IllegalArgumentException`: it isn't read as `=`.
+
 Query a secondary named connection with `LynDb.table("events", "pg")`.
 
 ## Model with Automatic LiveHub Broadcasts
