@@ -1,5 +1,6 @@
 package dev.lyn;
 
+import dev.lyn.compiler.SourceFile;
 import dev.lyn.env.LynEnv;
 import dev.lyn.json.LynJson;
 import dev.lyn.util.Java8;
@@ -22,6 +23,8 @@ public final class LynConfig {
     public boolean filePages = true;
     /** Where new components go (null: components/ in the first source folder). See {@link #componentsDir()}. */
     public Path components;
+    /** lyn.json "extension": what the generators name a new file with, {@code lynj} or {@code ljava}. Both are read, always. */
+    public String extension = SourceFile.DEFAULT;
     public Path publicDir;
     public Path cacheDir;
     /**
@@ -168,7 +171,7 @@ public final class LynConfig {
         return (components != null ? components : uiDir.resolve("components")).toAbsolutePath().normalize();
     }
 
-    /** The folders .lynj files are read from: lyn.json's "sources", and its "pages" and "components" where they are elsewhere. */
+    /** The folders .lynj and .ljava files are read from: lyn.json's "sources", and its "pages" and "components" where they are elsewhere. */
     public List<Path> sourceDirs() {
         LinkedHashSet<Path> out = new LinkedHashSet<>();
         out.add(uiDir.toAbsolutePath().normalize());
@@ -186,7 +189,7 @@ public final class LynConfig {
 
     /**
      * The folders whose .java files compile with the project: app/ (the server code), the migrations folder, and src/,
-     * where projects made before lyn-java 0.7 have both. An app/ that is a Gradle or Maven module of its own isn't Lyn's.
+     * where projects made with lyn-java 0.7.2 or older have both. An app/ that is a Gradle or Maven module of its own isn't Lyn's.
      */
     public List<Path> javaDirs() {
         List<Path> out = new ArrayList<>();
@@ -249,7 +252,7 @@ public final class LynConfig {
         return all.isEmpty() ? null : "lyn.json: " + String.join(", ", all) + " (ignored: the default is used)";
     }
 
-    private static final List<String> KEYS = Arrays.asList("name", "title", "sources", "ui", "uiDir", "pages", "components", "public", "publicDir", "cache", "cacheDir",
+    private static final List<String> KEYS = Arrays.asList("name", "title", "sources", "ui", "uiDir", "pages", "components", "extension", "public", "publicDir", "cache", "cacheDir",
         "navigation", "bootstrap", "database", "migrations", "port", "dev", "studio", "rpc_path", "rpcPath", "live_path", "livePath", "host", "max_body_bytes", "maxBodyBytes",
         "max_json_bytes", "maxJsonBytes", "studio_remote", "studioRemote", "csrf", "login_path", "loginPath", "queue_worker", "queueWorker", "service_only", "serviceOnly", "hsts",
         "studio_hosts", "studioHosts", "trusted_proxies", "trustedProxies", "redirect_hosts", "redirectHosts");
@@ -304,20 +307,21 @@ public final class LynConfig {
      */
     public static LynConfig load(Path dir) {
         // First: APP_ENV and LYN_TRUSTED_PROXIES of .env count for what follows
-        LynEnv.load(dir.toAbsolutePath().normalize().resolve(".env"));
+        LynEnv.loadDefaults(dir.toAbsolutePath().normalize().resolve(".env"));
         LynConfig cfg = new LynConfig(dir);
         Path jsonPath = cfg.root.resolve("lyn.json");
         if (Files.isRegularFile(jsonPath)) {
             Map<String, Object> settings = null;
+            String json = "";
             try {
-                String json = Java8.readString(jsonPath);
+                json = Java8.readString(jsonPath);
                 if (json.startsWith("\ufeff")) json = json.substring(1); // a BOM some Windows editors write
                 Object value = Java8.isBlank(json) ? null : LynJson.parse(json);
                 if (value != null && !(value instanceof Map<?, ?>)) throw new IllegalArgumentException("it holds no JSON object");
                 if (value != null) settings = LynJson.parseObject(json);
             } catch (Exception e) {
                 // Not with defaults: the file may have said "studio": false, or which class holds the access rules
-                throw new IllegalStateException(jsonPath + " can't be read: " + LogText.line(String.valueOf(e.getMessage())), e);
+                throw new IllegalStateException(jsonPath + " can't be read: " + LogText.line(whereInJson(json, String.valueOf(e.getMessage()))), e);
             }
             if (settings != null) cfg.read(settings);
             cfg.stopWithout(jsonPath, "sources", "bootstrap");
@@ -331,6 +335,22 @@ public final class LynConfig {
         cfg.say(cfg.misspelledNotice());
         cfg.say(cfg.oldNamesNotice());
         return cfg;
+    }
+
+    private static final java.util.regex.Pattern AT = java.util.regex.Pattern.compile(" at (\\d+)$");
+
+    /** The JSON reader's message with the line and column instead of the offset, and what a lyn.json often has and JSON doesn't. */
+    private static String whereInJson(String json, String message) {
+        java.util.regex.Matcher m = AT.matcher(message);
+        boolean at = m.find();
+        if (!at && !message.startsWith("Un")) return message; // the file itself can't be read, or it holds no object
+        int offset = at ? Math.min(Integer.parseInt(m.group(1)), json.length()) : json.length();
+        int line = 1, column = 1;
+        for (int i = 0; i < offset; i++) {
+            if (json.charAt(i) == '\n') { line++; column = 1; } else column++;
+        }
+        return (at ? message.substring(0, m.start()) : message) + " in line " + line + ", column " + column
+            + " (comments and trailing commas aren't allowed in JSON)";
     }
 
     /** A key's value under its first name that lyn.json has: the standard one, then the spellings read before it. */
@@ -355,6 +375,8 @@ public final class LynConfig {
         else if (m.get("pages") != null && !(m.get("pages") instanceof String)) wrongType("pages", "text or false");
         else if ((s = key(m, String.class, "pages")) != null) pages = path(s);
         if ((s = key(m, String.class, "components")) != null) components = path(s);
+        if (SourceFile.EXTENSIONS.contains(m.get("extension"))) extension = (String) m.get("extension");
+        else if (m.get("extension") != null) wrongType("extension", "\"" + String.join("\" or \"", SourceFile.EXTENSIONS) + "\"");
         if ((s = key(m, String.class, "public")) != null) publicDir = path(s);
         else if ((s = key(m, String.class, "publicDir")) != null) { publicDir = path(s); oldNames.add("\"publicDir\" is now \"public\""); }
         if ((s = key(m, String.class, "cache")) != null) cacheDir = path(s);

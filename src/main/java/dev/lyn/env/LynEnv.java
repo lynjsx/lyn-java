@@ -11,12 +11,28 @@ public final class LynEnv {
     private static final Map<String, String> OVERRIDES = new ConcurrentHashMap<>();
     /** Keys whose value in OVERRIDES came from a .env file (not from {@link #set}). */
     private static final Set<String> FROM_FILE = ConcurrentHashMap.newKeySet();
+    /** Those that the framework read by itself ({@link #loadDefaults}): the app's own load() may replace them. */
+    private static final Set<String> DEFAULTS = ConcurrentHashMap.newKeySet();
+
+    /** Goes up with every change: what is worked out from the values can be kept until then. */
+    private static final java.util.concurrent.atomic.AtomicLong VERSION = new java.util.concurrent.atomic.AtomicLong();
 
     private LynEnv() {}
 
+    /** A number that is another one after every change of the values. */
+    public static long version() { return VERSION.get(); }
+
     public static Map<String, String> load(Path path) { return load(path, false); }
 
-    public static Map<String, String> load(Path path, boolean overwrite) {
+    /**
+     * Reads the project's .env as LynConfig.load does before any code of the app runs. These values are the weakest: the
+     * first load() of the app's own that has the key replaces them, so {@code .env.local} read before {@code .env} wins.
+     */
+    public static Map<String, String> loadDefaults(Path path) { return read(path, false, true); }
+
+    public static Map<String, String> load(Path path, boolean overwrite) { return read(path, overwrite, false); }
+
+    private static Map<String, String> read(Path path, boolean overwrite, boolean defaults) {
         Map<String, String> loaded = new LinkedHashMap<>();
         if (path == null || !Files.isRegularFile(path)) return loaded;
         try {
@@ -37,12 +53,19 @@ public final class LynEnv {
                     if (hash >= 0) val = val.substring(0, hash).trim();
                 }
                 loaded.put(key, val);
-                if (overwrite || (System.getenv(key) == null && !OVERRIDES.containsKey(key))) {
+                boolean replaces = !defaults && DEFAULTS.contains(key);
+                if (overwrite || replaces || (System.getenv(key) == null && !OVERRIDES.containsKey(key))) {
                     OVERRIDES.put(key, val);
                     FROM_FILE.add(key);
+                    if (defaults) DEFAULTS.add(key);
+                    else DEFAULTS.remove(key);
                 }
             }
-        } catch (IOException ignored) {}
+        } catch (IOException ignored) {
+            // what was read before it counts
+        } finally {
+            VERSION.incrementAndGet();
+        }
         return loaded;
     }
 
@@ -90,14 +113,18 @@ public final class LynEnv {
     public static void set(String key, String value) {
         if (key == null || key.trim().isEmpty()) return;
         FROM_FILE.remove(key);
+        DEFAULTS.remove(key);
         if (value == null) OVERRIDES.remove(key);
         else OVERRIDES.put(key, value);
+        VERSION.incrementAndGet();
     }
 
     public static void unset(String key) {
         if (key != null) {
             FROM_FILE.remove(key);
+            DEFAULTS.remove(key);
             OVERRIDES.remove(key);
+            VERSION.incrementAndGet();
         }
     }
 
@@ -115,5 +142,7 @@ public final class LynEnv {
     public static void clear() {
         OVERRIDES.clear();
         FROM_FILE.clear();
+        DEFAULTS.clear();
+        VERSION.incrementAndGet();
     }
 }
