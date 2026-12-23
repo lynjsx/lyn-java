@@ -74,7 +74,7 @@ LynDb.Schema.table(db, "notes", t -> {     // change a table
 });
 ```
 
-The same code makes the right table on SQLite, PostgreSQL and MySQL: also `integer`, `bigInteger`, `number`, `decimal(name, digits, decimals)`, `timestamp` and `unique(cols...)`. Each migration runs in a transaction, so one that fails leaves nothing behind (MySQL commits at every `CREATE` and `ALTER`).
+The same code makes the right table on SQLite, PostgreSQL and MySQL: also `integer`, `bigInteger`, `number`, `decimal(name, digits, decimals)`, `timestamp` and `unique(cols...)`. Each migration runs in a transaction, so one that fails leaves nothing behind (MySQL commits at every `CREATE` and `ALTER`). The error begins with the migration's name and says which ones ran before it; those stay.
 
 ### Raw SQL migrations
 

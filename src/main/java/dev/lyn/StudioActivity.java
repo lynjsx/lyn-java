@@ -302,7 +302,6 @@ public final class StudioActivity {
                     try { answer(file, "running", null, null, null); } catch (IOException e) { throw new UncheckedIOException(e); }
                 });
             } catch (Throwable e) {
-
                 if (t.lastRun() == null) { // it can't write how it goes
                     answer(file, "failed", null, null, Mask.message(e));
                     return 1;

@@ -86,6 +86,7 @@ it (`src/`, `"title"`), which keep working.
   "sources": { "ui": "" },
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lynj",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
@@ -120,14 +121,15 @@ The keys up to `port` are the same in every Lyn port ([what each means](project-
 | `login_path` | none | Where guests are redirected (with `?next=`) from `@Auth` pages; without it they get `401` |
 | `csrf` | `true` | Require `X-Lyn-Rpc` on RPC and refuse `Sec-Fetch-Site: cross-site` RPC/unsafe endpoint calls |
 | `studio_remote` | `false` | Serve Lyn Studio (dev only) to any client, Host and proxy, e.g. inside a dev container |
-| `studio_hosts` | `[]` | Extra `Host` names Studio answers to besides `localhost`, `*.localhost`, `127.x.x.x` and `[::1]` |
+| `studio_hosts` | `[]` | Extra `Host` names Studio answers to besides `localhost`, `*.localhost` and IP addresses |
 | `max_json_bytes` | `1048576` | Largest RPC call or `application/json` body; bigger ones get `413` |
 | `trusted_proxies` | `[]` | Proxies (IPs or CIDR ranges) whose `X-Forwarded-For`/`X-Forwarded-Proto` are believed (for rate limits and HTTPS, not for [who may open Studio](studio-lsp-testing.md#who-counts-as-this-computer)); also `LYN_TRUSTED_PROXIES` |
 | `hsts` | `false` | `true` (one year) or a max-age in seconds: `Strict-Transport-Security` on HTTPS requests |
 | `redirect_hosts` | `[]` | Other hosts `Page.redirect` may send users to (see [Pages](pages.md)) |
 | `service_only` | `false` | Service-mesh node: every RPC must carry a valid signature (same as `lynj serve --service`) |
 | `queue_worker` | `true` | `lynj serve` also works queued jobs (same as `--no-worker` when `false`) |
-| `dev`, `studio` | `true` | Development mode (hot reload, error details) and Lyn Studio; production turns both off |
+| `dev`, `studio` | `true` | Development mode (hot reload, error details [on your own computer](studio-lsp-testing.md#who-sees-what-an-error-tells)) and Lyn Studio; production turns both off |
+| `host` | `127.0.0.1` | The address `lynj serve` listens at unless `--host` is given; `0.0.0.0` lets other computers open the app |
 
 Every response also gets `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin` and `Cross-Origin-Opener-Policy: same-origin` unless the app set its own (a page that relies on `window.opener` across origins, such as an OAuth popup, sets `Cross-Origin-Opener-Policy: same-origin-allow-popups`).
 

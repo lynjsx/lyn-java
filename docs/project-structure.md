@@ -30,7 +30,20 @@ JVM. A project that is also a Maven or Gradle module keeps its own `pom.xml` or 
 `src/main/java`, which Lyn doesn't compile as app code.
 
 Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every
-`.lynj` file under a source folder belongs to the project.
+`.lynj` or `.ljava` file under a source folder belongs to the project.
+
+## File extensions
+
+A source file ends in `.lynj` or in `.ljava`: `Card.lynj` and `Card.ljava` are the same kind of file. Use the one you
+like, or both in one project; components, pages, layouts and hot reloading work across them. To switch, rename the
+files: nothing in them changes, and addresses stay the same (`ui/pages/about.ljava` is still `/about`).
+
+`"extension"` in lyn.json says which one the generators write (`lynj make:page`, `lynj ui:add`, `lynj ui:crud`, Studio's
+UI kit). `lynj new my-app --ext=ljava` starts an app with it. A component can't be in two files, so having both
+`Card.lynj` and `Card.ljava` declare `Card` is an error that names both files, and so are two layouts or two
+`not_found` pages in one folder. The generators replace or refuse the file that is there, whichever extension it has.
+
+Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the language's (`.lpy`, `.lrs`, `.lgo`).
 
 ## lyn.json
 
@@ -40,6 +53,7 @@ Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/`
   "sources": { "ui": "" },
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lynj",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
@@ -55,15 +69,16 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 
 A key with a value of the wrong type is named once on the command line and its default is used; the other keys
 still count, and `lynj check` fails until it is right. Only a wrong `sources` or `bootstrap`, or a file that is
-not a JSON object, stops the app: without its bootstrap it would run without its sign-in and access rules. Keys
-Lyn doesn't know are ignored.
+not a JSON object, stops the app: without its bootstrap it would run without its sign-in and access rules. The
+message has the line and column; JSON has no comments and no trailing commas. Keys Lyn doesn't know are ignored.
 
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `name` | The app's name: the Admin Console's title (`<name> Admin`) and the title of a page that sets none | none (`Lyn Admin`) |
-| `sources` | The source folders. lyn-java reads the `.lynj` files under each one; the value of a folder is unused, so `{"ui": ""}` and the list `["ui"]` mean the same. The `pages` and `components` folders are read too, wherever they are | `{"ui": ""}` |
+| `sources` | The source folders. lyn-java reads the `.lynj` and `.ljava` files under each one; the value of a folder is unused, so `{"ui": ""}` and the list `["ui"]` mean the same. The `pages` and `components` folders are read too, wherever they are | `{"ui": ""}` |
 | `pages` | The pages folder; `false` for none (`@Route` endpoints still work) | `pages` in the first source folder |
 | `components` | The components folder: where `lynj make:component`, `lynj ui:add`, Studio's UI kit and the generators put components | `components` in the first source folder |
+| `extension` | What the generators name source files: `"lynj"` or `"ljava"`. Files of both are always read | `"lynj"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | The generated Java sources `lynj cache` writes | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
@@ -78,7 +93,8 @@ lyn-java also has settings of its own (`dev`, `studio`, `csrf`, `login_path`, `m
 ### .env
 
 The project's `.env` is read before `lyn.json`, wherever the app starts. A value the process environment
-already has wins over the file's. `APP_KEY` signs sessions and tokens (`LYN_APP_SECRET`, when set, is used
+already has wins over the file's. These values are the weakest: when the app loads a file itself, that file's values
+replace them, so `LynEnv.load(Paths.get(".env.local"))` followed by `LynEnv.load(Paths.get(".env"))` keeps those of `.env.local`. `APP_KEY` signs sessions and tokens (`LYN_APP_SECRET`, when set, is used
 instead); `APP_ENV=production` turns development mode and Studio off.
 
 ### The database in lyn-java
@@ -136,7 +152,7 @@ line on stderr that says the new ones, such as
 | `src/migrations/` | `database/migrations/` |
 
 When lyn.json has both an old key and the new one, the new one counts. Both `app/` and `src/` are compiled
-when both exist.
+when both exist. An `app/` with a `pom.xml` or `build.gradle` in it is a module of its own, and isn't.
 
 `lynj new` only writes the standard layout.
 
@@ -152,20 +168,66 @@ folder that already has files, `lynj new` adds the missing ones and says which i
 
 ## Upgrading an existing project
 
-Nothing has to change. To use the standard layout:
+A project keeps its folders and its lyn.json. These things are different from the versions without this layout
+(0.7.2 and older); each line says what to do if it concerns you.
+
+**Starting the app**
+
+- `lynj serve` listens on port 8080, not 8084, when neither `--port` nor `"port"` says another. Add `"port": 8084` to
+  keep the old one.
+- `lynj serve` listens at `"host"` of lyn.json, which it ignored before. Remove the key, or set `127.0.0.1`, if the app
+  should stay on this computer. `--host` wins over it.
+- `.env` is read by itself before the app's code, `APP_ENV` included: a file with `APP_ENV=production` turns
+  development mode off. Files that your code loads still win (see [.env](#env)).
+- In a double-quoted value of `.env`, `\\` is one backslash.
+- A lyn.json that isn't JSON stops the app, where it used to start with the defaults. Comments and trailing commas are
+  the usual reason; the message has the line and column.
+- A folder `app/` beside `ui/` is compiled with the project. If yours holds something else, give it another name; one
+  with a `pom.xml` or `build.gradle` in it is left out.
+- A key of lyn.json that nothing reads and that is almost one Lyn knows (`"naviagtion"`) is named on stderr:
+  `did you mean "navigation"?`. `lynj serve` also warns when another program answers at its port already.
+
+**What is stricter**
+
+- What an unexpected error tells (message, file and line) goes only to a browser on the developer's own computer.
+  Others get a plain 500 page, or JSON without details, as in production; passwords in it are hidden for everybody. See
+  [Who sees what an error tells](studio-lsp-testing.md#who-sees-what-an-error-tells). Errors you raise for your visitors
+  (`HttpError`, `ValidationError`) are as before.
+- `LynDb.hasTable()` throws when the database can't be read, where it said that there is no such table. The Admin
+  Console stays closed then, and `lynj migrate:status` and `migrate:rollback` end with exit code 1.
+- `LynQueue.dispatch()` throws when the job can't be written to the queue's folder.
+- `LynOAuth`'s `callback()` refuses (502) a profile whose id is missing, blank, or neither text nor a number.
+- `Permissions.setUserRoles()` refuses a role that doesn't exist (`Role #77 not found.`).
+- The Admin Console's lists of ids and permissions take only texts and numbers (422 otherwise).
+- The message of a failed migration begins with its name, and says which ones ran before it.
+
+**What works differently**
+
+- `LynCache.flush()` leaves what Lyn itself keeps in the store: locks of scheduled tasks, rate limits, sign-outs, live
+  events. With `RedisStore` it did nothing before; now it deletes your entries, those with the store's prefix. Without a
+  prefix it still deletes nothing.
+- Live events have the time in milliseconds as their numbers, so that open pages go on updating after a restart. Update
+  all processes that share a store together: the older version doesn't see the events of this one.
+- A task of `LynSchedule` with a time or an expression that can't be read (`dailyAt("backup", "noon", ...)`) no longer
+  keeps the app from starting: that task is shown as failed, and the others run. `task.problem()` has the reason.
+- `<select value={x}>` marks its option in the served page, and a `<textarea>` in a condition or a list keeps its text
+  when the page starts.
+- `LiveHub.stats()` is deprecated, and `LynStudio.RequestProfiler` is gone: Studio's own profiler took its place.
+
+**Studio**
+
+- It keeps the mails the app sends and the last run of each scheduled task in `.lyn-cache/studio/` for a day, in
+  development only: see [Activity](studio-lsp-testing.md#activity-live-events-scheduled-tasks-and-mail). Keep
+  `.lyn-cache/` out of git.
+- Demos of online components run only in the system's sandbox. On Linux, install `bubblewrap`; on Windows they don't run.
+- Its `live/notify` action is now `live/send` (`{"channel": "tasks", "payload": "{}"}`), as in every port.
+
+To use the standard layout:
 
 1. `git mv src app`, and move the migrations: `mkdir -p database && git mv app/migrations database/migrations`.
    The classes keep their names and their package, so migrations that ran stay recorded as run.
 2. In lyn.json, rename `"title"` to `"name"`, replace `"ui": "ui"` with `"sources": {"ui": ""}`, and add the
-   keys you want: `pages`, `components`, `bootstrap`, `database`, `migrations`, `port`.
+   keys you want: `pages`, `components`, `extension`, `bootstrap`, `database`, `migrations`, `port`.
 3. `"navigation": "ssr"` may become `"mpa"`; both work.
-4. `lynj serve` now listens on port 8080 instead of 8084 when neither `--port` nor `"port"` says another.
-   Add `"port": 8084` to keep the old one.
-5. A key of `lyn.json` that nothing reads and that is almost one Lyn knows (`"naviagtion"`) is named on stderr: `did you mean "navigation"?`.
-   `lynj serve` also warns when another program answers at its port already.
-6. Studio keeps the mails the app sends and the last run of each scheduled task in `.lyn-cache/studio/` for a day, in
-   development only: see [Activity](studio-lsp-testing.md#activity-live-events-scheduled-tasks-and-mail). Keep `.lyn-cache/` out of git.
-7. Demos of online components run only in the system's sandbox. On Linux, install `bubblewrap`; on Windows they don't run.
-8. Studio's `live/notify` action is now `live/send` (`{"channel": "tasks", "payload": "{}"}`), as in every port.
-9. Put `APP_KEY=<64 random hex characters>` in `.env` if sessions should survive a restart in development.
+4. Put `APP_KEY=<64 random hex characters>` in `.env` if sessions should survive a restart in development.
    Production needs it, or `LYN_APP_SECRET`, as before.

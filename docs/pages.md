@@ -91,7 +91,7 @@ if (user == null) {
 }
 ```
 
-`Page.redirect` stays on your site: a path, a relative URL, or an `http(s)` URL for the request's own host or a host listed in `redirect_hosts` (`lyn.json`). Anything else (another site, `//host`, `/\host`, `javascript:`) is replaced by `/` and logged, so redirecting to a user-supplied `next` can't send people to a phishing page. To leave the site on purpose, use `Page.redirectExternal("https://billing.example.com/...")`. In browser handlers the same rule applies: `Page.redirect` refuses another origin, `Page.redirectExternal` doesn't.
+`Page.redirect` stays on your site: a path, a relative URL, or an `http(s)` URL for the request's own host or a host listed in `redirect_hosts` (`lyn.json`). Anything else (another site, `//host`, `/\host`, `javascript:`) is replaced by `/` and logged, so redirecting to a user-supplied `next` can't send people to a phishing page. To leave the site on purpose, use `Page.redirectExternal("https://billing.example.com/...")`. In browser handlers the same rule applies: `Page.redirect` refuses another origin, `Page.redirectExternal` doesn't. An address may hold any character: it is sent percent-encoded (`/č` as `/%C4%8D`).
 
 ## SPA & Shallow URL Navigation (`navigate()`)
 

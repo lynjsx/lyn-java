@@ -114,7 +114,7 @@ Sign in your own user, as above, not the profile: its `id` is an account number 
 
 `p.get("email")` is only an address that the provider confirmed. Any other is in `p.get("unverifiedEmail")`, always so for Microsoft: show it, but don't look up an account with it.
 
-`redirect` keeps the state and PKCE verifier in a signed 10-minute cookie; `callback` refuses a mismatched or expired state (400) before exchanging the code.
+`redirect` keeps the state and PKCE verifier in a signed 10-minute cookie; `callback` refuses a mismatched or expired state (400) before exchanging the code, and a profile without an id (502): everybody with such a profile would share one account.
 
 ## OAuth 2.0 PKCE by hand (`S256`)
 

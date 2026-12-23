@@ -6,9 +6,9 @@ Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or 
 
 | Command | Description |
 |---|---|
-| `lynj new <name>` | Write a new project in the [standard layout](project-structure.md): `lyn.json`, `.env` with a random `APP_KEY`, `app/AppSetup.java`, `ui/pages/`, `ui/components/`, `public/`, `database/migrations/`. In a folder with files it adds the missing ones and keeps yours |
+| `lynj new <name>` | Write a new project in the [standard layout](project-structure.md): `lyn.json`, `.env` with a random `APP_KEY`, `app/AppSetup.java`, `ui/pages/`, `ui/components/`, `public/`, `database/migrations/`. In a folder with files it adds the missing ones and keeps yours. `--ext=ljava` starts it with [the other extension](project-structure.md#file-extensions) |
 | `lynj serve [dir]` | Start standalone JDK `HttpServer` + HMR + Lyn Studio (`/_lyn/studio`) |
-| `lynj check [dir]` | Compile and validate all `.lynj` files: Java errors, `<Component>` tags no file defines, Java in event handlers the browser cannot run, and keys of `lyn.json` with a wrong value (`text`, `json`, or `github` format) |
+| `lynj check [dir]` | Compile and validate all `.lynj` and `.ljava` files: Java errors, `<Component>` tags no file defines, Java in event handlers the browser cannot run, and keys of `lyn.json` with a wrong value (`text`, `json`, or `github` format) |
 | `lynj list [dir]` | List discovered pages, HTTP endpoints, RPCs (functions browser code calls) and mesh-only functions |
 | `lynj compile <file.lynj>` | Inspect emitted Java SSR class (add `--js` for browser JS bundle) |
 | `lynj cache [dir]` | Pre-emit compiled Java sources into the `cache` folder (`.lyn-cache`) |
@@ -17,7 +17,7 @@ Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or 
 | `lynj schedule:run [dir]` | Load the app and run its due `LynSchedule` tasks once |
 | `lynj schedule:work [dir]` | Load the app and run its due tasks every minute |
 | `lynj make:page <path>` | Write a starter file; also `make:component`, `make:endpoint`, `make:job`, `make:middleware`, `make:migration` (`--dir app`) |
-| `lynj migrate [dir]` | Run the `LynDb.Migration` classes of `database/migrations/` that haven't run; also `migrate:rollback [--step=N]` and `migrate:status` (`--connection=name`) |
+| `lynj migrate [dir]` | Run the `LynDb.Migration` classes of `database/migrations/` that haven't run; also `migrate:rollback [--step=N]` and `migrate:status` (`--connection=name`). A database that can't be read ends them with an error and exit code 1 |
 | `lynj split:plan [dir]` | Show which `@Service` functions `--split` moves to which process (`--json`) |
 | `lynj ui:list` | List the pre-built UI components ([UI Components](ui-components.md)) |
 | `lynj ui:add <Component>` | Copy a component into `ui/components/` (`--all` for every one, `--force` to overwrite) |
@@ -39,7 +39,7 @@ lynj serve examples/taskboard \
 ```
 
 - `--host`: Bind interface (default lyn.json's `"host"`, else `127.0.0.1`). With `0.0.0.0` others can open the app; Studio, hot reload and the quick admin sign-in stay [on this computer](studio-lsp-testing.md#who-counts-as-this-computer).
-- `--port`: TCP port (default lyn.json's `"port"`, else `8080`; up to 0.7.1 it was `8084`).
+- `--port`: TCP port (default lyn.json's `"port"`, else `8080`; versions without the [standard layout](project-structure.md) had `8084`).
 - `--prod`: Production mode: disables hot reload, `<meta name="lyn-hmr">`, `hmr.js`, `/_lyn/hmr` (returns `404`), and Studio; runtime assets are strictly tree-shaken (0 bytes JS on static MPA pages), and the process counts as production everywhere (sessions need `APP_KEY` or `LYN_APP_SECRET`; a warning is printed at start-up when both are missing).
 - `--service`: Service-mesh node: every `/_lyn/rpc` call must carry a valid, unreplayed `X-Lyn-Service-Sig-V3`. Needs `LYN_SERVICE_SECRET` (the command exits otherwise). See [Microservices](microservices.md).
 - `--split`: Start a process for every `@Service` of the app; `--split=billing` starts only that one, `--split=billing=http://host:9001` uses one that runs elsewhere. `--split-port=9001` numbers their ports from there (free ones otherwise). See [Microservices](microservices.md).
@@ -55,15 +55,15 @@ lynj make:middleware Audit      # app/Audit.java: @Middleware(Audit.class)
 lynj make:migration create_notes  # database/migrations/M<time>_create_notes.java
 ```
 
-Every file compiles as written. An existing file is never overwritten. The folders are the ones lyn.json's `pages`, `components` and `migrations` name. `lynj ui:crud` writes a whole page for a table: see [UI Components](ui-components.md#generating-a-crud-page).
+Every file compiles as written, and is named with lyn.json's [`extension`](project-structure.md#file-extensions). An existing file is never overwritten. The folders are the ones lyn.json's `pages`, `components` and `migrations` name. `lynj ui:crud` writes a whole page for a table: see [UI Components](ui-components.md#generating-a-crud-page).
 
 ## Hot Module Replacement (HMR)
 
 When running `lynj serve` in development mode (without `--prod` and when `LYN_ENV`/`APP_ENV` is not `production`), Lyn Java enables zero-config **Hot Module Replacement** on `/_lyn/hmr`:
 
-- **State-preserving `.lynj` & helper `.java` hot-swap**: Saving a `.lynj` file, a helper `.java` file under `app/` or `ui/`, or `lyn.json` recompiles in-process and swaps the page body in place while preserving interactive island `state()`, shared `context()`, and scroll position.
+- **State-preserving `.lynj` & helper `.java` hot-swap**: Saving a `.lynj` or `.ljava` file, a helper `.java` file under `app/` or `ui/`, or `lyn.json` recompiles in-process and swaps the page body in place while preserving interactive island `state()`, shared `context()`, and scroll position.
 - **CSS hot-swap**: Saving any `.css` file under `public/` updates matching `<link rel="stylesheet">` tags in place without reloading the page or resetting island state.
-- **Compile error overlay**: Syntax or `javac` type errors return HTTP `500` with `<title>Lyn error</title>` and the `.lynj` `file:line` diagnostic in `<pre>`, shown as an in-page overlay by `hmr.js`. Because `/_lyn/hmr` computes a stat-based fingerprint without compiling, saving the fix immediately recompiles, dismisses the overlay, and restores state.
+- **Compile error overlay**: Syntax or `javac` type errors return HTTP `500` with `<title>Lyn error</title>` and the `.lynj` `file:line` diagnostic in `<pre>`, shown as an in-page overlay by `hmr.js`. Only a browser [on the developer's computer](studio-lsp-testing.md#who-sees-what-an-error-tells) gets the diagnostic; the terminal always has it. Because `/_lyn/hmr` computes a stat-based fingerprint without compiling, saving the fix immediately recompiles, dismisses the overlay, and restores state.
 - **SSE push + JSON poll fallback**: Standalone `DevServer` streams `text/event-stream` pushes on `GET /_lyn/hmr` (`Accept: text/event-stream`, ~150 ms change detection); when embedded in Spring Boot / Servlet adapters, `/_lyn/hmr` serves a JSON snapshot (`{"code":...,"css":...,"version":...}` with `Cache-Control: no-store`) and `hmr.js` automatically falls back to polling.
 - **Loopback-only & disabled in production**: `/_lyn/hmr` only answers visitors [at this computer](studio-lsp-testing.md#who-counts-as-this-computer), with a local `Host` header and no cross-site headers. With `--prod`, `dev: false`, or `LYN_ENV=production`, `<meta name="lyn-hmr">` and `hmr.js` are omitted and `/_lyn/hmr` returns `404`.
 

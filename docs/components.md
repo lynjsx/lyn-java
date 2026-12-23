@@ -43,6 +43,12 @@ public LynNode SearchBox() {
 - Event handlers are always camelCase props (`onClick={...}`). An expression on a lowercase `on*` attribute (`onclick={user.bio}`) or on `srcdoc` is a compile error, because it would turn data into inline script or a same-origin document. Computed values for these attributes are also dropped at render time, on the server and in the browser. Literal values written in the source (`srcdoc="<p>Hi</p>"`) are unaffected.
 - **Effectively final in SSR**: Because event handlers only emit to JavaScript, state variables stay effectively final inside Java SSR lambdas (`filter(tasks, t -> ...)`).
 
+### Form Fields
+
+`value={...}` works on every field. For a `<select>`, the option with that value (or that text) is marked in the served page, several for a list with `multiple`; for a `<textarea>` it is the text. `true` is the text `1`; `false` and `null` are empty.
+
+What a visitor typed or chose in an `<input>` or `<textarea>` before the page's JavaScript ran stays when it starts; the next re-render of that markup shows the state again, so give the field a handler that stores what it holds. A `<select>` shows the state from the start.
+
 ## Derived Variables
 
 Any local variable referencing a reactive state, context, live, or call variable automatically becomes a reactive derived expression:

@@ -34,7 +34,7 @@ Lyn Studio is on in development (`"studio": true` in `lyn.json`, not in producti
 Studio exposes routes, the environment and data, so it answers only a local developer:
 
 - only in development. `APP_ENV=production` and `lynj serve --prod` turn it off, whatever `lyn.json` says;
-- the visitor must be [at this computer](#who-counts-as-this-computer), and the `Host` header must be `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (this blocks DNS-rebinding pages). Add other dev host names to `"studio_hosts"` or to `LYN_STUDIO_HOSTS` in `.env` (separated by commas), or set `"studio_remote": true` for a dev container you reach over the network (that lifts both checks);
+- the visitor must be [at this computer](#who-counts-as-this-computer), and the `Host` header must be `localhost`, `*.localhost` or an IP address (this blocks DNS-rebinding pages, which need a name). Add other dev host names to `"studio_hosts"` or to `LYN_STUDIO_HOSTS` in `.env` (separated by commas), or set `"studio_remote": true` for a dev container you reach over the network (that lifts both checks);
 - requests that another site's page sent are refused, and everything that changes something takes only `POST` with the `X-Lyn-Studio: 1` header (in tests, use `LynAppTester.studioPost(...)`).
 
 To open it to other computers, or in production, give it a guard. Studio runs SQL and writes code into the project, so ask for more than a signed-in user:
@@ -76,12 +76,12 @@ A tunnel that says who it connects for shows the app, but not Studio. On your ow
 - **SQL Runner** runs one read-only statement (`SELECT`, `WITH`, `VALUES`, `EXPLAIN` and read-only `PRAGMA`s) and shows at most 200 rows. A statement that could change something isn't run, unless you tick **Allow write queries**.
 - **Several connections** (`LynDb.connect(path, "reports", false)`, `LynDb.connectJdbc(connection, "reports")`): choose one above the tables, the SQL and the migrations. One that isn't the default shows no row counts, because it may be a very large database. A name that isn't connected is an error; the default never stands in for it.
 - **Profiler** keeps the last 80 requests in memory, newest first, each with up to 50 queries. A bound value that goes to a sensitive column (`password`, `token`, ...) or is compared with one is hidden, and so is text whose column the statement doesn't name (`INSERT INTO users VALUES (?, ?)`); so are such fields in bodies and answers. A statement of more than 100,000 characters is cut.
-- **Error messages** in Studio and the Admin Console don't show the password of an address (`redis://••••••••@cache:6379`, also without the `redis://`), a `password=...` or the value of a secret in `.env`.
+- **Error messages** in Studio and the Admin Console, and what the profiler keeps of a request, don't show the password of an address (`redis://••••••••@cache:6379`, also without the `redis://`), a `password=...` or the value of a secret in `.env`.
 
 ### Activity: live events, scheduled tasks and mail
 
 - **Live Hub** lists the channels named in `allow(...)` and those that had an event, with the latest 50 events (each payload up to 8 KB). The form sends one as `liveNotify` does, so open pages react. With the hub in memory you see this server process only, and the page says so; with [`LiveHub.global().shareThrough(LynCache.store())`](microservices.md) you see every process.
-- **Schedules** lists the tasks of `LynSchedule` with their next and last run. An expression that can't be read is shown as an error: that task never runs. The dev server doesn't start tasks when they are due; `lynj schedule:work` does. **Run now** runs one, once, in a process of its own that loads the app: a task that crashes, calls `System.exit` or takes long doesn't take the server with it, and nobody is signed in there. Studio waits up to 30 seconds and then says that it is still running. What the task prints goes to the server's log. The task must be registered in `app/AppSetup.java`.
+- **Schedules** lists the tasks of `LynSchedule` with their next and last run. An expression or a time that can't be read is shown as an error: that task never runs, and the others do. The dev server doesn't start tasks when they are due; `lynj schedule:work` does. **Run now** runs one, once, in a process of its own that loads the app: a task that crashes, calls `System.exit` or takes long doesn't take the server with it, and nobody is signed in there. Studio waits up to 30 seconds and then says that it is still running. What the task prints goes to the server's log. The task must be registered in `app/AppSetup.java`.
 - **Sent Mail** shows each message given to the mail driver, what became of it, its text and headers, and its HTML in a frame that runs no scripts and loads nothing.
 
 **Mails and last runs are kept in files**, so that you also see what `lynj queue:work`, `lynj schedule:work` and `lynj schedule:run` did. They are in the cache folder's `studio/` (`.lyn-cache/studio/`), which only you can open: the last 50 mails (at most 8 MB; of each, up to 256 KB of text and of HTML) for 24 hours. A mail can hold a link that signs somebody in: **Clear** deletes them. Nothing is kept in production, in a test run (JUnit, TestNG, Spock, Kotest), with `"studio": false`, on another computer than the one where Studio was opened, or when Studio hasn't been used for a day. On Windows the folder has the rights of the project's folder.
@@ -152,15 +152,23 @@ Point VS Code, Neovim, Helix, IntelliJ LSP4IJ, or Emacs `eglot` at `./bin/lynj l
       at dev.lyn.compiled.F_1_1_966808a1.boom(ui/api/fns.lynj:5)
       at dev.lyn.runtime.ServerRegistry.invoke(ServerRegistry.java:86)
   ```
-  In dev mode the error page and JSON error also show `at ui/api/fns.lynj:5 in boom()`. In production the location only goes to the log next to the `ref`, never to the client.
+  In development the error page and the JSON error also show `at ui/api/fns.lynj:5 in boom()`, to [the developer only](#who-sees-what-an-error-tells). In production the location only goes to the log next to the `ref`, never to the client.
 - **Java type errors.** javac reports problems in generated files. Lyn reports each one at its `.lynj` file and line instead (`ui/api/fns.lynj:5:1: incompatible types: int cannot be converted to java.lang.String`). `lynj check` lists every error, also with `--format json` and `--format github`.
 - **How exact it is.**
   - Function bodies map line for line, as do statements in a component that are copied as written, multi-line ones included.
   - Generated statements (`state(...)`, `live(...)`, `context(...)`) map to the line they were declared on.
-  - A Java error inside a component's JSX (`return (<div>{x.name()}</div>)`) maps to the `return` statement's first line, because all of the JSX becomes one generated expression. Lyn's own checks of the JSX (an `onclick={...}` or `srcdoc={...}` expression, an expression inside `<script>`) are reported at their own line and column, and code in event handlers the browser can't run at its own line.
+  - An expression inside a component's JSX (`<td>{x.name()}</td>`) maps to its own line, also in markup of many lines. Lyn's own checks of the JSX (an `onclick={...}` or `srcdoc={...}` expression, an expression inside `<script>`) also have the column, and code in event handlers the browser can't run has its own line.
   - Columns of javac errors are reported as `1`.
 - Call `LynSourceMap.apply(throwable)` yourself to rewrite an exception you catch and log elsewhere.
 - **Variable names.** Generated classes are compiled with `javac -g`, so local variables keep their `.lynj` names. On JDK 14+, a `NullPointerException` says `because "label" is null` instead of `"<local3>"`, and a debugger shows real names in its variables view. (A debugger steps through the generated `F_*.java` source, not the `.lynj` file; run `lynj cache` to write those sources to `.lyn-cache/`.)
+
+### Who sees what an error tells
+
+An unexpected error's message can name tables, files and hosts. In development it goes to the terminal, and to a browser [at this computer](#who-counts-as-this-computer): the error page, the JSON of a server function or an endpoint, a compile error, and the overlay of hot reload. Anybody else (a colleague in your network, a visitor of a tunnel) gets what production gives: status 500 and a plain page that says where the details are, or JSON with `"Internal server error"`. A guard that opens Studio to others changes nothing here, and `trusted_proxies` neither.
+
+Passwords in addresses (`postgres://app:...@db`), `password=...` and the values of `.env`'s secrets are hidden in what a browser gets, on your computer too. The terminal has the message as it is.
+
+Errors that the app raises for its visitors stay as they are, for everybody: `HttpError`, `ValidationError` and what middleware answers.
 
 ### Build Directories
 

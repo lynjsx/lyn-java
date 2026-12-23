@@ -161,9 +161,7 @@ browser), and JSON has string keys only. A `Map<Integer, ...>` built on the serv
   `Number`, `Object` or `String` parameter accepts), and writes them exactly; the browser rounds them to the nearest
   double.
 
-
-
-Inspect the exact helpers and runtime modules emitted for any `.lynj` file via **Lyn Studio** (`/_lyn/studio` → Diagnostics) or the CLI:
+Inspect the exact helpers and runtime modules emitted for any `.lynj` file:
 
 ```bash
 ./bin/lynj compile examples/taskboard/ui/pages/index.lynj --js

@@ -41,7 +41,6 @@ public final class LynStudio {
     /** Environment variable (or .env): more host names Studio answers to, separated by commas. */
     public static final String HOSTS_ENV = "LYN_STUDIO_HOSTS";
 
-    /** scheme://user:password@host: credentials embedded in any URL-shaped value. */
     private static final Pattern COMMIT = Pattern.compile("[0-9a-f]{40}|[0-9a-f]{64}");
 
     private final LynProject project;

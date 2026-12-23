@@ -70,6 +70,7 @@ A request must name its channels: `GET /_lyn/live` without `channels` returns no
 
 ## Protocol Details (`/_lyn/live`)
 
+- **Numbers**: `cursor` is the number of the newest event, which the next request sends as `since`. It is the time in milliseconds, or one more than the last number, so it only grows, also when the server restarts or a shared store is emptied. A page that asks with a number from before the restart is told once that its channels changed (an event with `"payload": null`), and reads its values again. A page takes its number before its first value is read: a change in between reaches it.
 - **SSE** (for your own clients; the browser runtime polls): `GET /_lyn/live?channels=tasks&cursor=0&stream=1` (or `Accept: text/event-stream`) returns `event: batch` frames.
 - **ETag Polling** (what the browser does): `GET /_lyn/live?channels=tasks&since=5` (`cursor=` works too) returns an `ETag` header; repeat requests sending `If-None-Match` receive `304 Not Modified` with zero body bytes when no new events occurred.
 - **Look inside**: in development, Lyn Studio (`/_lyn/studio` → **Activity** → **Live Hub**) shows the channels and the latest events, and sends one.
