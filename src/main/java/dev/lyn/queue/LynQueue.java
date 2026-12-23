@@ -3,6 +3,7 @@ package dev.lyn.queue;
 import dev.lyn.json.LynJson;
 import dev.lyn.runtime.LiveHub;
 import dev.lyn.util.Java8;
+import dev.lyn.util.LogText;
 
 import java.io.IOException;
 import java.nio.file.*;
@@ -37,14 +38,14 @@ public final class LynQueue {
 
         /**
          * Keeps the job for another lease (LynQueue.leaseSeconds, default 60 s). False when another worker has taken
-         * it over because the lease ran out: stop then, its result would be dropped. progress() renews it too.
+         * it over because the lease ran out: stop then, its result would be dropped. progress() renews it too, and
+         * changes nothing when another worker has the job.
          */
         public boolean extendLease() { return mgr.extendLease(id, reservation); }
 
         public void progress(int percent, String message) {
             int pct = Math.max(0, Math.min(100, percent));
-            mgr.extendLease(id, reservation);
-            mgr.updateProgress(id, pct, message, pct >= 100 ? "completed" : "running");
+            mgr.report(id, reservation, pct, message, pct >= 100 ? "completed" : "running");
         }
     }
 
@@ -138,22 +139,48 @@ public final class LynQueue {
             rec.put("error", null);
             rec.put("result", null);
             if (uniqueKey != null) rec.put("unique_key", uniqueKey);
+            try {
+                write(rec);
+            } catch (IOException e) {
+                // An id would say that the job is safe: no worker in another process, and no restart, would know it
+                throw new java.io.UncheckedIOException("The job " + name + " can't be written to " + storageDir + ": " + e, e);
+            }
             jobs.put(id, rec);
             order.add(id);
-            persist(rec);
             publish(rec);
             return id;
         }
 
         public synchronized void updateProgress(String id, int percent, String message, String status) {
-            Map<String, Object> rec = jobs.get(id);
-            if (rec == null) return;
-            rec.put("reported", true);
-            rec.put("percent", percent);
-            if (message != null) rec.put("message", message);
-            if (status != null) rec.put("status", status);
-            persist(rec);
-            publish(rec);
+            report(id, null, percent, message, status);
+        }
+
+        /** With a reservation: only while the job is still that worker's, whose lease starts again. */
+        private synchronized void report(String id, String reservation, int percent, String message, String status) {
+            Map<String, Object> rec = locked(() -> {
+                Map<String, Object> known = jobs.get(id);
+                if (known == null) return null;
+                // Compared and written under one lock: another worker may take the job over at any time
+                Map<String, Object> onDisk = storageDir == null ? null : readRecord(id);
+                if (onDisk != null && !Objects.equals(onDisk.get("reservation"), known.get("reservation"))) {
+                    if (reservation != null) return null;
+                    jobs.put(id, known = onDisk);
+                }
+                if (reservation != null && !reservation.equals(known.get("reservation"))) return null;
+                if (reservation != null) known.put("lease_until", System.currentTimeMillis() + leaseMs);
+                known.put("reported", true);
+                known.put("percent", percent);
+                if (message != null) known.put("message", message);
+                if (status != null) known.put("status", status);
+                persist(known);
+                return known;
+            });
+            if (rec != null) publish(rec);
+        }
+
+        /** Runs {@code body} while no other process changes the directory. Call with this manager's lock held. */
+        private <T> T locked(java.util.function.Supplier<T> body) {
+            return storageDir == null ? body.get() : Java8.withDirectoryLock(storageDir, body);
         }
 
         public synchronized Map<String, Object> progress(String id) {
@@ -163,17 +190,26 @@ public final class LynQueue {
                 Map<String, Object> onDisk = readRecord(id);
                 if (onDisk != null) rec = onDisk;
             }
-            return rec == null ? null : progressView(rec);
+            return rec == null ? null : progressView(rec, seesErrors());
         }
 
-        private static Map<String, Object> progressView(Map<String, Object> rec) {
+        /** Whether who asks may see what a job's error tells: while a request is answered, only the developer. */
+        private static boolean seesErrors() {
+            dev.lyn.runtime.Page.State page = dev.lyn.runtime.Page.snapshot();
+            return page.request != null ? page.seesErrors : !dev.lyn.LynConfig.isProductionEnv();
+        }
+
+        private static Map<String, Object> progressView(Map<String, Object> rec, boolean seesErrors) {
             Map<String, Object> out = new LinkedHashMap<>();
             for (String k : PROGRESS_KEYS) out.put(k, rec.get(k));
-            if (rec.get("error") != null && dev.lyn.LynConfig.isProductionEnv()) {
-                // This goes to browsers: an exception's text names tables, hosts and paths. failedJobs() has it
+            if (rec.get("error") != null) {
                 String error = String.valueOf(rec.get("error")), message = String.valueOf(rec.get("message"));
-                if (message.endsWith(": " + error)) out.put("message", message.substring(0, message.length() - error.length() - 2));
-                out.put("error", "The job failed");
+                boolean inMessage = message.endsWith(": " + error);
+                String before = inMessage ? message.substring(0, message.length() - error.length() - 2) : message;
+                // An exception's text names tables, hosts and paths. failedJobs() and the terminal have it
+                String shown = seesErrors ? dev.lyn.studio.Mask.secrets(error) : "The job failed";
+                if (inMessage) out.put("message", seesErrors ? before + ": " + shown : before);
+                out.put("error", shown);
             }
             return out;
         }
@@ -181,12 +217,12 @@ public final class LynQueue {
         public Map<String, Object> workNext() { return workNext(System.currentTimeMillis()); }
 
         public Map<String, Object> workNext(long nowMs) {
-            Map<String, Object> rec = null;
+            final Map<String, Object> rec;
             HandlerSpec spec;
             synchronized (this) {
                 // Workers in several processes share the directory: taking a job is "see it queued, mark it running"
                 // under the directory's lock, so two of them never run the same one
-                rec = storageDir == null ? reserve(nowMs) : Java8.withDirectoryLock(storageDir, () -> reserve(nowMs));
+                rec = locked(() -> reserve(nowMs));
                 if (rec == null) return null;
                 spec = handlers.get(String.valueOf(rec.get("name")));
                 if (spec == null && dev.lyn.mail.LynMail.QUEUE_JOB.equals(rec.get("name"))) {
@@ -199,8 +235,7 @@ public final class LynQueue {
             try {
                 JobContext ctx = new JobContext(this, rec);
                 Object result = spec.handler.apply(ctx.payload, ctx);
-                synchronized (this) {
-                    if (!stillOurs(rec)) return lateResult(rec, "completed");
+                return end(rec, "completed", () -> {
                     rec.put("status", "completed");
                     rec.put("percent", 100);
                     if ("Queued".equals(rec.get("message"))) rec.put("message", "Completed");
@@ -208,11 +243,8 @@ public final class LynQueue {
                     rec.put("error", null);
                     rec.remove("error_class");
                     rec.remove("trace");
-                    persist(rec);
                     pruneFinished(String.valueOf(rec.get("id")));
-                }
-                publish(rec);
-                return rec;
+                });
             } catch (Throwable e) {
                 // An Error too (a StackOverflowError on a hostile payload): the job fails, the worker goes on
                 return fail(rec, e.getMessage() != null ? e.getMessage() : e.toString(), e);
@@ -257,7 +289,7 @@ public final class LynQueue {
                     continue;
                 }
                 if ("running".equals(j.get("status"))) {
-                    System.err.println("[lyn] job " + jid + " (" + dev.lyn.util.LogText.line(String.valueOf(j.get("name")))
+                    System.err.println("[lyn] job " + jid + " (" + LogText.line(String.valueOf(j.get("name")))
                         + "): its worker's lease ran out, running it again");
                 }
                 j.put("status", "running");
@@ -280,6 +312,22 @@ public final class LynQueue {
                 && ((Number) j.get("available_at")).longValue() <= nowMs;
         }
 
+        /** Writes how a run ended with {@code change}, unless another worker has the job by now. */
+        private Map<String, Object> end(Map<String, Object> rec, String outcome, Runnable change) {
+            Map<String, Object> late;
+            synchronized (this) {
+                late = locked(() -> {
+                    if (!stillOurs(rec)) return lateResult(rec, outcome);
+                    change.run();
+                    persist(rec);
+                    return null;
+                });
+            }
+            if (late != null) return late;
+            publish(rec);
+            return rec;
+        }
+
         /** Whether rec's reservation is still the job's own (another worker takes it over when the lease runs out). */
         private boolean stillOurs(Map<String, Object> rec) {
             if (storageDir == null || rec.get("reservation") == null) return true;
@@ -298,17 +346,13 @@ public final class LynQueue {
         synchronized boolean extendLease(String id, String reservation) {
             Map<String, Object> rec = jobs.get(id);
             if (rec == null) return false;
-            if (storageDir != null) {
-                return Java8.withDirectoryLock(storageDir, () -> {
-                    Map<String, Object> onDisk = readRecord(id);
-                    if (onDisk != null && reservation != null && !reservation.equals(onDisk.get("reservation"))) return false;
-                    rec.put("lease_until", System.currentTimeMillis() + leaseMs);
-                    persist(rec);
-                    return true;
-                });
-            }
-            rec.put("lease_until", System.currentTimeMillis() + leaseMs);
-            return true;
+            return locked(() -> {
+                Map<String, Object> onDisk = storageDir == null ? null : readRecord(id);
+                if (onDisk != null && reservation != null && !reservation.equals(onDisk.get("reservation"))) return false;
+                rec.put("lease_until", System.currentTimeMillis() + leaseMs);
+                persist(rec);
+                return true;
+            });
         }
 
         /** Finished jobs kept in memory (for progress() and Studio); older ones stay on disk when there is a directory. */
@@ -343,8 +387,9 @@ public final class LynQueue {
                 else if ("failed".equals(st)) f++;
             }
             List<Map<String, Object>> recent = new ArrayList<>();
+            boolean sees = seesErrors();
             int start = Math.max(0, order.size() - 25);
-            for (int i = order.size() - 1; i >= start; i--) recent.add(progressView(jobs.get(order.get(i))));
+            for (int i = order.size() - 1; i >= start; i--) recent.add(progressView(jobs.get(order.get(i)), sees));
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("queued", q);
             out.put("running", r);
@@ -361,13 +406,14 @@ public final class LynQueue {
         }
 
         private Map<String, Object> fail(Map<String, Object> rec, String msg, Throwable cause) {
-            synchronized (this) {
-                if (!stillOurs(rec)) return lateResult(rec, "failed");
+            int att = ((Number) rec.get("attempts")).intValue(), max = ((Number) rec.get("max_attempts")).intValue();
+            // The one place that always has the error: pages and live events get "The job failed"
+            System.err.println("[lyn] job " + rec.get("id") + " (" + LogText.line(String.valueOf(rec.get("name"))) + ") failed, attempt " + att + " of " + max
+                + (cause == null ? ": " + LogText.line(msg) : "\n" + LogText.stackTrace(dev.lyn.runtime.LynSourceMap.apply(cause))));
+            return end(rec, "failed", () -> {
                 rec.put("error", msg);
                 rec.put("error_class", cause == null ? null : cause.getClass().getName());
                 rec.put("trace", cause == null ? null : trace(cause));
-                int att = ((Number) rec.get("attempts")).intValue();
-                int max = ((Number) rec.get("max_attempts")).intValue();
                 if (att < max) {
                     rec.put("status", "queued");
                     rec.put("available_at", System.currentTimeMillis() + (long) Math.pow(2, att) * 1000L);
@@ -377,10 +423,7 @@ public final class LynQueue {
                     rec.put("message", "Failed: " + msg);
                     pruneFinished(String.valueOf(rec.get("id")));
                 }
-                persist(rec);
-            }
-            publish(rec);
-            return rec;
+            });
         }
 
         private static final int TRACE_CHARS = 8_000;
@@ -574,7 +617,8 @@ public final class LynQueue {
 
         private void publish(Map<String, Object> rec) {
             String id = String.valueOf(rec.get("id"));
-            LiveHub.global().notify("job:" + id, progressView(rec));
+            // Everyone who follows the job gets the same event, so none has the error's text
+            LiveHub.global().notify("job:" + id, progressView(rec, false));
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put("id", id);
             summary.put("name", rec.get("name"));
@@ -583,12 +627,22 @@ public final class LynQueue {
             LiveHub.global().notify("jobs", summary);
         }
 
-        private void persist(Map<String, Object> rec) {
+        private void write(Map<String, Object> rec) throws IOException {
             rec.put("updated_at", System.currentTimeMillis());
-            if (storageDir == null) return;
+            if (storageDir != null) Java8.writePrivate(storageDir.resolve(rec.get("id") + ".json"), LynJson.stringify(rec));
+        }
+
+        private boolean unwritten;
+
+        /** Writes a change of a known job. Memory has it when the disk doesn't: said once until a write works again. */
+        private void persist(Map<String, Object> rec) {
             try {
-                Java8.writePrivate(storageDir.resolve(rec.get("id") + ".json"), LynJson.stringify(rec));
-            } catch (IOException ignored) {}
+                write(rec);
+                unwritten = false;
+            } catch (IOException e) {
+                if (!unwritten) System.err.println("[lyn] job " + rec.get("id") + " can't be written to " + storageDir + ", other processes don't see its changes: " + LogText.line(String.valueOf(e)));
+                unwritten = true;
+            }
         }
 
         private static final java.util.regex.Pattern JOB_FILE = java.util.regex.Pattern.compile("(job_[0-9a-zA-Z_-]{1,64})\\.json");

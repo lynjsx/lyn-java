@@ -355,13 +355,13 @@ public final class AdminPanel {
             if (!builtInLogin) {
                 return withSecurityHeaders(LynResponse.json(Java8.linkedMap("ok", false, "error", "Built-in login is disabled"), 404));
             }
-            return withSecurityHeaders(answer(() -> apiLogin(req)));
+            return withSecurityHeaders(answer(req, () -> apiLogin(req)));
         }
 
         if ("/api/dev-login".equals(sub)) {
             LynResponse callErr = requireAdminCall(req);
             if (callErr != null) return withSecurityHeaders(callErr);
-            return withSecurityHeaders(answer(() -> apiDevLogin(req)));
+            return withSecurityHeaders(answer(req, () -> apiDevLogin(req)));
         }
 
         if ("/api/logout".equals(sub)) {
@@ -396,7 +396,7 @@ public final class AdminPanel {
 
         if (isApi) {
             String action = sub.substring(5);
-            return withSecurityHeaders(answer(() -> handleApi(action, req, activeUser, rawUser)));
+            return withSecurityHeaders(answer(req, () -> handleApi(action, req, activeUser, rawUser)));
         }
 
         return withSecurityHeaders(LynResponse.text("Not Found", 404));
@@ -966,7 +966,7 @@ public final class AdminPanel {
     }
 
     /** What an API call answers, its errors too: they get the console's headers like every other answer. */
-    private LynResponse answer(Supplier<LynResponse> call) {
+    private LynResponse answer(LynRequest req, Supplier<LynResponse> call) {
         try {
             return call.get();
         } catch (HttpError e) { // a body that isn't a JSON object: 400
@@ -974,11 +974,14 @@ public final class AdminPanel {
         } catch (IllegalArgumentException e) {
             return LynResponse.json(Java8.linkedMap("ok", false, "error", Mask.message(e)), 422);
         } catch (Throwable e) {
-            String msg = allowLoopbackDev || project.config().dev
-                ? Mask.message(e)
-                : "Internal Server Error";
-            return LynResponse.json(Java8.linkedMap("ok", false, "error", msg), 500);
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", unexpected(e, req)), 500);
         }
+    }
+
+    /** What an unexpected error says to this visitor. The terminal has all of it. */
+    private String unexpected(Throwable e, LynRequest req) {
+        System.err.println("[lyn] " + LogText.line(req.method) + " " + LogText.line(req.path) + " failed\n" + LogText.stackTrace(dev.lyn.runtime.LynSourceMap.apply(e)));
+        return LocalVisitor.seesErrors(req, project.config()) ? Mask.message(e) : "Internal Server Error";
     }
 
     private LynResponse apiSchema(LynRequest req, Map<String, Object> activeUser, Object rawUser) {
@@ -1208,17 +1211,10 @@ public final class AdminPanel {
             ), he.status);
         } catch (Throwable err) {
             double ms = Math.round(((System.nanoTime() - t0) / 1_000_000.0) * 100.0) / 100.0;
-            boolean showDetail = project.config().dev && !LynConfig.isProductionEnv();
-            String msg = showDetail
-                ? Mask.message(err)
-                : "Internal Server Error";
-            if (!showDetail) {
-                System.err.println("[lyn] admin action " + LogText.line(id) + " failed\n" + LogText.stackTrace(err));
-            }
             return LynResponse.json(Java8.linkedMap(
                 "ok", false,
                 "status", 500,
-                "error", msg,
+                "error", unexpected(err, req),
                 "durationMs", ms
             ), 500);
         }

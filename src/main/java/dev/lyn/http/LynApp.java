@@ -11,6 +11,7 @@ import dev.lyn.db.LynDb;
 import dev.lyn.json.LynJson;
 import dev.lyn.runtime.*;
 import dev.lyn.studio.Impersonation;
+import dev.lyn.studio.Mask;
 import dev.lyn.studio.Profiler;
 import dev.lyn.util.Java8;
 import dev.lyn.util.LogText;
@@ -340,6 +341,7 @@ public final class LynApp {
         Runnable restoreUser = LynAuth.beginRequest(), restoreGrants = Permissions.beginRequest();
         Page.State prevPage = Page.enter(req.path, null);
         Page.snapshot().request = req;
+        Page.snapshot().seesErrors = LocalVisitor.seesErrors(req, config);
         ZIndex.reset();
         try {
             return handleRequest(req);
@@ -824,11 +826,17 @@ public final class LynApp {
             Java8.mapOf("Cache-Control", "no-store"));
     }
 
-    /** Error text safe to show a client: HTTP/validation messages always, anything else only in dev. */
-    private String publicErrorMessage(Throwable err) {
+    /** Error text for this visitor: what the app raises for its visitors always, anything else only for the developer. */
+    private String publicErrorMessage(Throwable err, LynRequest req) {
         if (err instanceof HttpError || err instanceof ValidationError) return String.valueOf(err.getMessage());
-        if (config.dev) return err.getMessage() != null ? err.getMessage() : err.toString();
+        if (LocalVisitor.seesErrors(req, config)) return errorDetails(err);
         return "Internal server error";
+    }
+
+    /** What an error tells the developer: its message (its class without one) and where it is, without passwords and keys. */
+    private static String errorDetails(Throwable err) {
+        String msg = err.getMessage() != null ? err.getMessage() : err.toString(), where = LynSourceMap.location(err);
+        return Mask.secrets(Mask.start(where == null ? msg : msg + "\n    at " + where, 64 << 10));
     }
 
     private static final java.security.SecureRandom REF_RNG = new java.security.SecureRandom();
@@ -923,7 +931,7 @@ public final class LynApp {
                 } catch (MiddlewareAnswer answered) {
                     results.add(Java8.linkedMap("ok", false, "error", "Refused by middleware", "status", answered.response.status));
                 } catch (Throwable err) {
-                    Map<String, Object> fail = Java8.linkedMap("ok", false, "error", publicErrorMessage(err));
+                    Map<String, Object> fail = Java8.linkedMap("ok", false, "error", publicErrorMessage(err, req));
                     traceError(req, err);
                     if (!(err instanceof HttpError) && !(err instanceof ValidationError)) fail.put("ref", logUnexpected(err, req));
                     if (err instanceof HttpError) fail.put("status", ((HttpError) err).status);
@@ -1019,8 +1027,8 @@ public final class LynApp {
 
         String accept = req.header("accept");
         if ("1".equals(req.query("stream")) || (accept != null && accept.toLowerCase(Locale.ROOT).contains("text/event-stream"))) {
-            List<Map<String, Object>> events = hub.since(cursor, channels);
-            String data = LynJson.stringify(Java8.linkedMap("cursor", hub.cursor(), "events", events));
+            LiveHub.News news = hub.news(cursor, channels);
+            String data = LynJson.stringify(Java8.linkedMap("cursor", news.cursor, "events", news.events));
             String sse = "event: batch\ndata: " + data + "\n\n";
             return new LynResponse(200, Java8.mapOf(
                 "Content-Type", "text/event-stream; charset=utf-8",
@@ -1028,17 +1036,14 @@ public final class LynApp {
             ), sse.getBytes(StandardCharsets.UTF_8));
         }
 
-        String etag = hub.etagFor(channels);
-        String inm = req.header("if-none-match");
-        if (etag.equals(inm) && cursor >= hub.cursor()) {
+        LiveHub.News news = hub.news(cursor, channels);
+        String etag = LiveHub.etagFor(channels, news.cursor);
+        if (etag.equals(req.header("if-none-match")) && cursor >= news.cursor) {
             return new LynResponse(304, Java8.mapOf("ETag", etag, "Cache-Control", "private, no-cache"), new byte[0]);
         }
 
-        // The cursor first: an event that comes between the two reads is in the next answer too, not lost
-        long upTo = hub.cursor();
-        List<Map<String, Object>> events = hub.since(cursor, channels);
         return LynResponse.json(
-            Java8.linkedMap("cursor", upTo, "events", events),
+            Java8.linkedMap("cursor", news.cursor, "events", news.events),
             200,
             Java8.mapOf("ETag", etag, "Cache-Control", "private, no-cache")
         );
@@ -1172,19 +1177,19 @@ public final class LynApp {
             HttpError he = (HttpError) err;
             return LynResponse.json(Java8.linkedMap("ok", false, "error", he.getMessage()), he.status);
         }
-        String msg = err.getMessage() != null ? err.getMessage() : err.toString();
         String ref = logUnexpected(err, req);
-        String where = config.dev ? LynSourceMap.location(err) : null;
-        if (where != null) msg = msg + "\n    at " + where;
+        boolean sees = LocalVisitor.seesErrors(req, config);
         String accept = req.header("accept");
         boolean isApi = req.path.startsWith("/_lyn/") || (accept != null && accept.toLowerCase(Locale.ROOT).contains("json"));
         if (isApi) {
-            return LynResponse.json(Java8.linkedMap("ok", false, "error", config.dev ? msg : "Internal server error", "ref", ref), 500);
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", sees ? errorDetails(err) : "Internal server error", "ref", ref), 500);
         }
-        String safe = LynProject.escHtml(config.dev ? msg : ("Internal server error (ref " + ref + ")"));
+        String text = sees ? errorDetails(err) : "Internal server error (ref " + ref + ")"
+            + (config.dev && !LynConfig.isProductionEnv() ? "\n\nThe details are in the terminal of the development server, and in a browser on the developer's own computer." : "");
+        // (runtime/hmr.js shows the <pre> of a page with this title over the page that is open)
         return LynResponse.html(
             "<!doctype html><html><head><title>Lyn error</title></head><body style=\"font-family:system-ui;padding:32px;background:#1e1e1e;color:#f4f4f4\">"
-            + "<h1>500 Error</h1><pre style=\"background:#111;padding:16px;border-radius:6px;overflow:auto\">" + safe + "</pre></body></html>",
+            + "<h1>500 Error</h1><pre style=\"background:#111;padding:16px;border-radius:6px;overflow:auto;white-space:pre-wrap\">" + LynProject.escHtml(text) + "</pre></body></html>",
             500, Java8.mapOf("Cache-Control", "no-store")
         );
     }

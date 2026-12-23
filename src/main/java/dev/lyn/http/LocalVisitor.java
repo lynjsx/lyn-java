@@ -35,6 +35,15 @@ public final class LocalVisitor {
     /** Starts from the address that connected ({@link LynRequest#remoteAddr}), never from one a trusted proxy named. */
     public static boolean isLocal(LynRequest req) { return isLoopback(req.remoteAddr) && remoteHeader(req.headers) == null; }
 
+    /**
+     * Whether this visitor may see what an error tells (its class, its message, paths, SQL): in development, somebody at
+     * this computer. Everybody else gets what production gives; the terminal always has it. A guard that opens Lyn Studio
+     * to others, and a trusted proxy, change nothing here.
+     */
+    public static boolean seesErrors(LynRequest req, dev.lyn.LynConfig config) {
+        return req != null && config.dev && !dev.lyn.LynConfig.isProductionEnv() && isLocal(req);
+    }
+
     /** The first header that says the request was made for someone elsewhere, as "name: value", or null. */
     static String remoteHeader(Map<String, String> headers) {
         String found = null;

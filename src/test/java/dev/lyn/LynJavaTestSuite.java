@@ -85,6 +85,11 @@ public final class LynJavaTestSuite {
         test("AdminPanel, AdminRegistry, AdminGroups & Permissions deep coverage: discovery, invoke, auth backends, RBAC memory+DB+POJOs", () -> {
             assertions += AdminAndPermissionsCoverageTest.runAll();
         });
+        test("Live events: numbers never start over, none is skipped, through files, Redis and an app's store; emptying a cache; locks with a mark", () -> { assertions += LiveEventsTest.runAll(); });
+        test("Scheduler: times and locks that fail, one mistake stops nobody else, folders of a dead server", () -> { assertions += ScheduleTest.runAll(); });
+        test("Settings: .env is the weakest, where lyn.json is wrong, host, app/", () -> { assertions += SettingsTest.runAll(); });
+        test("What an error tells: the developer's computer only, without passwords", () -> { assertions += ErrorDetailsTest.runAll(); });
+        test("Passwords in what Studio shows and keeps", () -> { assertions += dev.lyn.studio.MaskTest.runAll(); });
         test("Common hardening baseline (H-01..H-35): Studio cross-site, token purposes & revocation, COOP/HSTS, JSON limit, request targets, redirects, trusted proxies, page @RateLimit, admin sessions, mesh V3, validation, srcset, private files, outbound", () -> {
             assertions += CommonHardeningTest.runAll();
         });
