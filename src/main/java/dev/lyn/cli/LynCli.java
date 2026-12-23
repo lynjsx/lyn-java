@@ -708,8 +708,8 @@ public final class LynCli {
         Map<String, Process> byName = new LinkedHashMap<>();
         for (Map.Entry<String, String> e : urls.entrySet()) {
             List<String> cmd = new ArrayList<>(Arrays.asList(
-                Paths.get(System.getProperty("java.home"), "bin", "java").toString(), "-cp", System.getProperty("java.class.path"),
-                LynCli.class.getName(), "serve", cfg.root.toString(), "--service", "--no-worker", "--host", "127.0.0.1",
+                Paths.get(System.getProperty("java.home"), "bin", "java").toString(), "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"),
+                "-cp", System.getProperty("java.class.path"), LynCli.class.getName(), "serve", cfg.root.toString(), "--service", "--no-worker", "--host", "127.0.0.1",
                 "--port", e.getValue().substring(e.getValue().lastIndexOf(':') + 1)));
             if (prod) cmd.add("--prod");
             List<String> others = new ArrayList<>();

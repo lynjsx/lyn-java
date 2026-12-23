@@ -48,6 +48,21 @@ find src/test/java -name '*.java' > "$OUT/test-sources.txt"
 # shellcheck disable=SC2086
 "$JAVAC_BIN" $RELEASE -encoding UTF-8 -nowarn -Xlint:-options -cp "$CLASSES" -d "$TEST_CLASSES" @"$OUT/test-sources.txt"
 
+# One folder for all temporary files, removed however this ends (Java takes no notice of TMPDIR on some systems). The tests
+# delete what they make themselves: what is left at the end is a mistake in one of them.
+RUN_TMP="$(mktemp -d "${TMPDIR:-/tmp}/lyn-java-test.XXXXXX")"
+trap 'rm -rf "$RUN_TMP"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export TMPDIR="$RUN_TMP"
+
 # LYN_TEST_JAVA_OPTS: more options for the JVM that runs the tests (bin/coverage adds its agent)
 # shellcheck disable=SC2086
-exec "$JAVA_BIN" ${LYN_TEST_JAVA_OPTS:-} -cp "$CLASSES:$TEST_CLASSES" dev.lyn.LynJavaTestSuite "$@"
+"$JAVA_BIN" ${LYN_TEST_JAVA_OPTS:-} "-Djava.io.tmpdir=$RUN_TMP" -cp "$CLASSES:$TEST_CLASSES" dev.lyn.LynJavaTestSuite "$@"
+
+LEFT="$(find "$RUN_TMP" -mindepth 1 -maxdepth 1 ! -name 'hsperfdata_*' | head -20)"
+if [ -n "$LEFT" ]; then
+  echo "bin/test: the tests left files behind:" >&2
+  echo "$LEFT" >&2
+  exit 1
+fi

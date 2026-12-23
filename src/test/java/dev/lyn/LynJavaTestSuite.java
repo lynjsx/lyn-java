@@ -40,6 +40,7 @@ public final class LynJavaTestSuite {
 
     /** All of it, or only the classes named: {@code bin/test dev.lyn.studio.RemoteDemoTest}. */
     public static void main(String[] args) throws Exception {
+        TestFolder.use();
         for (String name : args) System.out.println(name + " passed, " + Class.forName(name).getMethod("runAll").invoke(null) + " assertions");
         if (args.length > 0) return;
         System.out.println("Running Lyn Java test suite on Java " + System.getProperty("java.version") + "...");
