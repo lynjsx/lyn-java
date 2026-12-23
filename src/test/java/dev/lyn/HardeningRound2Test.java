@@ -772,6 +772,13 @@ public final class HardeningRound2Test {
             }
             String fine = rawHttp(port, "POST /api/echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n", 3_000);
             ok(fine.contains("{\"len\":5}"), "A chunked body is read: " + fine);
+            // The visitor went away in the middle: half a request is not the request (JDK 8 to 11's own server passes it on)
+            try (Socket s = new Socket("127.0.0.1", port)) {
+                s.setSoTimeout(10_000);
+                s.getOutputStream().write("POST /api/echo HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\nConnection: close\r\n\r\namount=1".getBytes(StandardCharsets.ISO_8859_1));
+                s.shutdownOutput();
+                eq(-1, s.getInputStream().read(), "8 of 10 bytes of a body are no request");
+            }
         } finally {
             server.stop();
         }

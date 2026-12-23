@@ -152,6 +152,8 @@ public final class DevServer {
             try {
                 if (max > 0 && cl != null && Long.parseLong(cl.trim()) > max) throw new Java8.TooLargeException(max);
                 body = Java8.readAllBytes(ex.getRequestBody(), max);
+                // (newer JDKs say so themselves) The visitor went away in the middle: half a request is not the request
+                if (cl != null && body.length < Long.parseLong(cl.trim())) throw new IOException("The request body ended early");
             } catch (Java8.TooLargeException | NumberFormatException tooLarge) {
                 byte[] msg = "{\"ok\":false,\"error\":\"Request body too large\"}".getBytes(StandardCharsets.UTF_8);
                 ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
