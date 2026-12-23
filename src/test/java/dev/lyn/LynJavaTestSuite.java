@@ -908,6 +908,11 @@ public final class LynJavaTestSuite {
         eq("x.txt", new UploadedFile("f", "..\\..\\x.txt", null, new byte[0]).safeFilename(), "Windows traversal stripped");
         eq("htaccess", new UploadedFile("f", ".htaccess", null, new byte[0]).safeFilename(), "Leading dots stripped");
         eq("upload.bin", new UploadedFile("f", "..", null, new byte[0]).safeFilename(), "Empty names get a default");
+        char[] dots = new char[2_000_000];
+        Arrays.fill(dots, '.');
+        long started = System.nanoTime();
+        eq("a", new UploadedFile("f", new String(dots) + "a", null, new byte[0]).safeFilename(), "Two million leading dots stripped");
+        ok(System.nanoTime() - started < 10_000_000_000L, "and it costs no time: it took minutes when they went one at a time");
         Path updir = Files.createTempDirectory("lynj-up-");
         Path saved = new UploadedFile("f", "../evil.txt", null, "x".getBytes(StandardCharsets.UTF_8)).saveInto(updir);
         ok(saved.getParent().equals(updir.toAbsolutePath().normalize()), "saveInto stays inside the directory");

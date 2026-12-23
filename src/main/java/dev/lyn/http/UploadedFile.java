@@ -45,7 +45,9 @@ public final class UploadedFile implements LynJson.ToJson {
             sb.append(c);
         }
         String out = sb.toString().trim();
-        while (out.startsWith(".")) out = out.substring(1);
+        int dots = 0;
+        while (dots < out.length() && out.charAt(dots) == '.') dots++;
+        out = out.substring(dots);
         if (out.length() > 200) {
             int dot = out.lastIndexOf('.');
             String ext = dot > 0 && out.length() - dot <= 16 ? out.substring(dot) : "";
