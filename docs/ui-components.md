@@ -758,12 +758,12 @@ It installs the file of one exact commit and writes the commit and the file's SH
 
 ## Generating a CRUD page
 
-`lynj ui:crud` (and Studio's **CRUD Generator**) writes a page that lists, searches, adds, edits and deletes the rows of a table:
+`lynj make:crud` (and Studio's **CRUD Generator**) writes a page that lists, searches, adds, edits and deletes the rows of a table:
 
 ```bash
-lynj ui:crud Book --fields=title:string,price:float,in_stock:bool     # ui/pages/books.lynj at /books
-lynj ui:crud Book --virtual      # one scrolling list of up to 500 rows instead of pages
-lynj ui:crud Book --auth         # the page and its functions need a signed-in user (@Auth)
+lynj make:crud Book --fields=title:string,price:float,in_stock:bool   # ui/pages/books.lynj at /books
+lynj make:crud Book --virtual    # one scrolling list of up to 500 rows instead of pages
+lynj make:crud Book --public     # for everybody, not only for people who are signed in
 ```
 
 - **The table is there already:** without `--fields` the form gets an input per column. Columns that hold secrets by their names (`password_hash`, `api_key`, `remember_token`, `salt` ...) or decide who may do what (`role`, `is_admin`, `permissions` ...) are left out: a comment in the page names them, and says which ones a new row needs. The page's functions ask the database only for the columns the page shows. To show such a column all the same, name the columns with `--fields`. The table needs a number column called `id`.
@@ -771,6 +771,8 @@ lynj ui:crud Book --auth         # the page and its functions need a signed-in u
 
 Numbers that a browser would round (whole ones past 9007199254740991, for example) are texts in the page: an id like that is still the row's own, and a form saves them as they were. When the database keeps a row or leaves one out, or the row is gone, the page says so.
 
-Without `--auth` anyone who can open the app can change the rows.
+The page and its functions need a signed-in user (`@Auth`), and a page over the table of the accounts (`users`) needs the ability `admin`. The command prints who may open the page and how to become one of them. With `--public` anyone who can open the app can change the rows. In Studio, the box **Protect with @Auth** decides; the accounts are for admins there in any case.
+
+A field is `name:type`, with `:nullable` behind it when it may be empty. The types are `string`, `text`, `int`, `float`, `bool` and `email` (`integer`, `number` and `boolean` mean the same).
 
 From Java, the same operations are `dev.lyn.ui.UiKit.add(...)`, `export(...)` and `install(...)`.

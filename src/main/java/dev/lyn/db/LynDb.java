@@ -56,6 +56,10 @@ public final class LynDb {
         return c;
     }
 
+    /** What to say where {@link #sqliteAvailable} is false. */
+    public static final String SQLITE_MISSING = "SQLite needs the sqlite3 program, which isn't on the PATH, or a SQLite JDBC driver on the classpath. "
+        + "Ubuntu and Debian: sudo apt install sqlite3; Fedora: sudo dnf install sqlite; macOS has it.";
+
     /** Whether lyn-java can open a SQLite file here: the sqlite3 program is on PATH, or a SQLite JDBC driver on the classpath. */
     public static boolean sqliteAvailable() { return Conn.sqliteCliFound() || sqliteDriverFound(); }
 
@@ -159,7 +163,10 @@ public final class LynDb {
         synchronized (OPENING.computeIfAbsent(name, n -> new Object())) { // (each name its own: a factory may use another connection)
             while ((c = CONNECTIONS.get(name)) == null) {
                 Supplier<Conn> f = FACTORIES.get(name);
-                if (f == null) throw new IllegalStateException("No LynDb connection registered for '" + name + "'");
+                if (f == null) {
+                    // lyn.json's "database" becomes the default connection only where it can be opened
+                    throw new IllegalStateException(name.equals("default") && !sqliteAvailable() ? SQLITE_MISSING : "No LynDb connection registered for '" + name + "'");
+                }
                 c = f.get();
                 if (c == null) throw new IllegalStateException("The LynDb connection '" + name + "' wasn't opened: its factory returned null");
                 if (FACTORIES.get(name) == f) CONNECTIONS.putIfAbsent(name, c); // else registered anew meanwhile

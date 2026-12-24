@@ -941,7 +941,7 @@ public final class EdgeCasesTest {
         // A table that isn't there: its migration, in lyn.json's migrations folder; migrations/run and the page works
         Map<String, Object> made = json(studio(app, "ui/crud", Java8.linkedMap("model", "Story", "fields", "title:string,body:text:nullable,words:int,Words:int,price:float,live:bool:nullable,mail:email:nullable,created_at:string,ID:int")), 200, "ui/crud of a new table");
         String migration = String.valueOf(made.get("migration"));
-        ok(migration.matches("data/changes/M\\d{14}_create_stories\\.java"), "its migration: " + migration);
+        ok(migration.matches("data/changes/M\\d{4}_\\d\\d_\\d\\d_\\d{6}_create_stories\\.java"), "its migration: " + migration);
         eq("/stories", made.get("route"), "its page");
         eq(Collections.emptyList(), json(studio(app, "diagnostics", null), 200, "diagnostics").get("problems"), "both compile");
         Map<String, Object> again = json(studio(app, "ui/crud", Java8.linkedMap("model", "Story", "fields", "title:string", "force", true)), 200, "once more, before it ran");

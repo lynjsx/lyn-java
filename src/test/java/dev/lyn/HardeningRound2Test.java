@@ -1052,7 +1052,7 @@ public final class HardeningRound2Test {
         PrintStream quiet = new PrintStream(new ByteArrayOutputStream(), true);
         dev.lyn.cli.LynCli.run(new String[] { "new", dir.toString() }, quiet, quiet);
         eq("{\"title\":\"Mine\"}", Java8.readString(dir.resolve("lyn.json")), "\"lynj new\" in an existing app keeps its files");
-        ok(Files.exists(dir.resolve("ui/pages/index.lynj")), "...and adds the missing ones");
+        ok(!Files.exists(dir.resolve("ui")), "...and writes nothing beside them");
     }
 
     /** CGI-style servers fold "_" and "-" together; here X_Forwarded_For is simply another header (it never was a problem). */

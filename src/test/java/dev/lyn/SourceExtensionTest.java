@@ -169,6 +169,8 @@ public final class SourceExtensionTest {
             String[] args = new String[w.length + 1];
             args[0] = "new";
             for (int i = 0; i < w.length; i++) args[i + 1] = w[i].equals(name) ? root.resolve(name).toString() : w[i];
+            args = Arrays.copyOf(args, args.length + 1);
+            args[args.length - 1] = "--minimal";
             did(lynj(args), "Created");
             Path dir = root.resolve(name);
             eq("ljava", LynConfig.load(dir).extension, name);
@@ -177,9 +179,12 @@ public final class SourceExtensionTest {
             has(get(open(dir), "/").body(), "ui/pages/index.ljava", "the page names its file");
             reset();
         }
-        // In a folder with an app: its pages stay, with whichever extension, and get no second file
-        did(lynj("new", root.resolve("usual").toString(), "--ext=ljava"), "Kept existing " + root.resolve("usual/ui/pages/index.lynj"));
+        // In a folder with an app: nothing is written beside its files
+        refusedWith(lynj("new", root.resolve("usual").toString(), "--ext=ljava"), "There are files in " + root.resolve("usual") + " already");
         eq(Collections.emptyList(), sources(root.resolve("usual"), ".ljava"), "none beside them");
+        did(lynj("new", root.resolve("whole").toString(), "--saas", "--ext=ljava"), "Created");
+        eq(Collections.emptyList(), sources(root.resolve("whole"), ".lynj"), "every starter follows --ext");
+        did(lynj("check", root.resolve("whole").toString()), "compiled cleanly");
         for (String wrong : new String[] { "java", ".ljava", "", "../x" }) {
             refusedWith(lynj("new", root.resolve("wrong").toString(), "--ext=" + wrong), "Unknown extension '" + wrong + "': Lyn's source files end in .lynj or .ljava");
         }

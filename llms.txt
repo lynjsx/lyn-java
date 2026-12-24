@@ -9,7 +9,7 @@ Not on Maven Central: clone the release and run `mvn install -DskipTests`, then 
 
 ```bash
 mvn package -DskipTests                               # build target/lyn-java-0.8.0.jar (Java 8 bytecode)
-./bin/lynj new my-app && cd my-app                    # scaffold .lynj project
+./bin/lynj new my-app && cd my-app                    # app with accounts; or --minimal, --api, --saas; then lynj migrate, lynj serve
 ./bin/lynj check . --format json                      # verify .lynj JSX, javac types, tags & browser handlers (also --format github)
 ./bin/lynj list .                                     # list discovered pages, @Route endpoints, and RPC methods
 ./bin/lynj compile ui/pages/index.lynj --js           # inspect generated Java 8+ class or tree-shaken ES2020 JS
@@ -95,7 +95,7 @@ Web documentation: https://lynjsx.com/java/docs
 - [Getting Started](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/getting-started.md): JDK 8-latest requirements, Maven/JAR install, `lyn.json`, project layout
 - [Project Structure](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/project-structure.md): the standard folders and `lyn.json` keys, `lynj new`, upgrading
 - [Common Snippets](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/snippets.md): copy-pasteable `.lynj` and Java 8+ patterns
-- [CLI Reference](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/cli.md): `lynj new|serve|check|list|compile|cache|clear|queue:work|schedule:run|ui:*|lsp`
+- [CLI Reference](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/cli.md): `lynj new|serve|check|build|clear|migrate|make:*|make:crud|list|compile|cache|queue:*|schedule:*|ui:*|lsp`
 - [Components & State](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/components.md): static vs islands, `state()`, derived locals, `call()`, `fieldErrors()`, `zIndex*`, `permission="..."`
 - [Pre-built UI Components](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/ui-components.md): `DataTable`, `VirtualList`, `Pagination`, `CrudPanel`, `lynj ui:add|crud|export|install`
 - [Pages, Layouts & SPA](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/pages.md): file routing, `[id].lynj`, `[...slug].lynj`, `layout.lynj`, reactive `Page.*`, `navigate()`

@@ -662,7 +662,7 @@ public final class StudioContractTest {
 
         Map<String, Object> crud = shape("ui/crud", post(t, "ui/crud", "model", "Book", "fields", "title:string,price:float:nullable,sold:bool:nullable").assertOk().jsonMap(),
             "ok", "path", "component", "table", "route", "mode", "migration");
-        ok(String.valueOf(crud.get("migration")).matches("database/migrations/M\\d{14}_create_books\\.java"), "the migration of the table that isn't there yet: " + crud.get("migration"));
+        ok(String.valueOf(crud.get("migration")).matches("database/migrations/M\\d{4}_\\d\\d_\\d\\d_\\d{6}_create_books\\.java"), "the migration of the table that isn't there yet: " + crud.get("migration"));
         eq("ui/pages/books.lynj", crud.get("path"), "its file");
         eq("/books", crud.get("route"), "its page");
         eq("Paginated DataTable", crud.get("mode"), "mode");

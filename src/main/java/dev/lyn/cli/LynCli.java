@@ -5,6 +5,7 @@ import dev.lyn.*;
 import dev.lyn.LynProject.*;
 import dev.lyn.compiler.FileCompiler;
 import dev.lyn.db.LynDb;
+import dev.lyn.db.MigrationName;
 import dev.lyn.http.*;
 import dev.lyn.json.LynJson;
 import dev.lyn.lsp.LspServer;
@@ -37,36 +38,52 @@ public final class LynCli {
             printHelp(out);
             return 0;
         }
-        String cmd = args[0];
-        String[] rest = Arrays.copyOfRange(args, 1, args.length);
-        try {
-            if ("help".equals(cmd) || "-h".equals(cmd) || "--help".equals(cmd)) { printHelp(out); return 0; }
-            if ("version".equals(cmd) || "-v".equals(cmd) || "--version".equals(cmd)) {
-                out.println("lyn-java " + LynConfig.VERSION + " (Java " + System.getProperty("java.version") + ")");
-                return 0;
-            }
-            if ("new".equals(cmd)) return cmdNew(rest, out, err);
-            if ("serve".equals(cmd) || "dev".equals(cmd)) return cmdServe(rest, out, err);
-            if ("check".equals(cmd)) return cmdCheck(rest, out, err);
-            if ("list".equals(cmd) || "routes".equals(cmd)) return cmdList(rest, out, err);
-            if ("compile".equals(cmd)) return cmdCompile(rest, out, err);
-            if ("cache".equals(cmd)) return cmdCache(rest, out, err);
-            if ("clear".equals(cmd)) return cmdClear(rest, out, err);
-            if ("queue:work".equals(cmd)) return cmdQueueWork(rest, out, err);
-            if ("schedule:run".equals(cmd)) return cmdScheduleRun(rest, out, err);
-            if ("schedule:work".equals(cmd)) return cmdScheduleWork(rest, out, err);
-            if ("split:plan".equals(cmd)) return cmdSplitPlan(rest, out, err);
-            if ("migrate".equals(cmd) || cmd.startsWith("migrate:")) return cmdMigrate(cmd, rest, out, err);
-            if (cmd.startsWith("make:")) return cmdMake(cmd.substring(5), rest, out, err);
-            if ("ui:list".equals(cmd)) return cmdUiList(rest, out, err);
-            if ("ui:add".equals(cmd)) return cmdUiAdd(rest, out, err);
-            if ("ui:crud".equals(cmd)) return cmdUiCrud(rest, out, err);
-            if ("ui:export".equals(cmd)) return cmdUiExport(rest, out, err);
-            if ("ui:install".equals(cmd)) return cmdUiInstall(rest, out, err);
-            if ("lsp".equals(cmd)) { new LspServer().runStdio(); return 0; }
-            err.println("Unknown command: " + cmd);
-            printHelp(err);
+        Commands.Command command = Commands.find(args[0]);
+        if (command == null) {
+            err.println(Commands.unknown(args[0]));
             return 1;
+        }
+        String cmd = command.name;
+        String[] rest = Arrays.copyOfRange(args, 1, args.length);
+        if (rest.length > 0 && (rest[0].equals("--help") || rest[0].equals("-h"))) {
+            out.println("Usage: " + command.usage);
+            return 0;
+        }
+        String problem = Commands.problem(command, rest);
+        if (problem != null) {
+            err.println(problem);
+            return 1;
+        }
+        rest = Commands.joined(command, rest);
+        try {
+            if (cmd.startsWith("make:") && !cmd.equals("make:crud")) return cmdMake(cmd.substring(5), rest, out, err);
+            switch (cmd) {
+                case "help": printHelp(out); return 0;
+                case "version":
+                    out.println("lyn-java " + LynConfig.VERSION + " (Java " + System.getProperty("java.version") + ")");
+                    return 0;
+                case "new": return cmdNew(rest, out, err);
+                case "serve": return cmdServe(rest, out, err);
+                case "check": return cmdCheck(rest, out, err);
+                case "build": return cmdBuild(rest, out, err);
+                case "list": return cmdList(rest, out, err);
+                case "compile": return cmdCompile(rest, out, err);
+                case "cache": return cmdCache(rest, out, err);
+                case "clear": return cmdClear(rest, out, err);
+                case "queue:work": return cmdQueueWork(rest, out, err);
+                case "queue:failed": return cmdQueueFailed(rest, out, err);
+                case "schedule:list": return cmdScheduleList(rest, out, err);
+                case "schedule:run": return cmdScheduleRun(rest, out, err);
+                case "schedule:work": return cmdScheduleWork(rest, out, err);
+                case "split:plan": return cmdSplitPlan(rest, out, err);
+                case "make:crud": return cmdUiCrud(rest, out, err);
+                case "ui:list": return cmdUiList(rest, out, err);
+                case "ui:add": return cmdUiAdd(rest, out, err);
+                case "ui:export": return cmdUiExport(rest, out, err);
+                case "ui:install": return cmdUiInstall(rest, out, err);
+                case "lsp": new LspServer().runStdio(); return 0;
+                default: return cmdMigrate(cmd, rest, out, err);
+            }
         } catch (Throwable ex) {
             err.println("Error: " + reason(ex));
             return 1;
@@ -81,189 +98,98 @@ public final class LynCli {
         return ex.getMessage() != null ? ex.getMessage() : ex.toString();
     }
 
-    private static int cmdNew(String[] args, PrintStream out, PrintStream err) throws IOException {
-        String name = null, ext = SourceFile.DEFAULT, wrong = null;
-        for (int i = 0; i < args.length; i++) {
-            if (args[i].startsWith("--ext=")) ext = args[i].substring(6);
-            else if (args[i].equals("--ext") && i + 1 < args.length) ext = args[++i];
-            else if (args[i].startsWith("-")) wrong = args[i];
-            else if (name == null && !args[i].trim().isEmpty()) name = args[i];
+    /** The folder of an app: the one named, else this one or the nearest above it with a lyn.json. */
+    private static Path appFolder(String named) throws NoApp {
+        Path start = Paths.get(named != null ? named : ".").toAbsolutePath().normalize();
+        if (isApp(start)) return named != null ? Paths.get(named) : Paths.get(".");
+        for (Path p = start.getParent(); named == null && p != null; p = p.getParent()) if (Files.isRegularFile(p.resolve("lyn.json"))) return p;
+        throw new NoApp(start, named == null);
+    }
+
+    /** An app has a lyn.json; one made before there was any has its pages in ui/. */
+    private static boolean isApp(Path dir) { return Files.isRegularFile(dir.resolve("lyn.json")) || Files.isDirectory(LynConfig.load(dir).uiDir); }
+
+    private static final class NoApp extends IllegalStateException {
+        NoApp(Path dir, boolean looked) {
+            super("There is no lyn.json in " + dir + (looked ? " or above" : "") + ": " + self() + " new my-app makes an app");
         }
-        if (name == null || wrong != null) {
-            if (wrong != null && !wrong.equals("--help")) err.println("Unknown option " + wrong);
-            err.println("Usage: lynj new <app-name> [--ext=ljava]");
+    }
+
+    /** The first word that isn't an option: the folder of the app. */
+    private static String word(String[] args) {
+        for (String a : args) if (!a.startsWith("-")) return a;
+        return null;
+    }
+
+    /**
+     * How to start this program from any folder: lynj, when that is what the PATH has under this name, else its whole
+     * path (bin/lynj says where it is), else java with this classpath.
+     */
+    static String self() { return self(System.getProperty("lyn.command"), System.getenv("PATH")); }
+
+    static String self(String launcher, String path) {
+        if (launcher == null || launcher.isEmpty()) {
+            List<String> cp = new ArrayList<>();
+            for (String p : System.getProperty("java.class.path", "").split(File.pathSeparator)) if (!p.isEmpty()) cp.add(Paths.get(p).toAbsolutePath().normalize().toString());
+            return "java -cp " + shellQuoted(String.join(File.pathSeparator, cp)) + " " + LynCli.class.getName();
+        }
+        Path self = Paths.get(launcher);
+        for (String dir : (path == null ? "" : path).split(File.pathSeparator)) {
+            if (dir.isEmpty()) continue;
+            Path there = Paths.get(dir, "lynj");
+            if (!Files.isExecutable(there) || Files.isDirectory(there)) continue;
+            try { if (there.toRealPath().equals(self.toRealPath())) return "lynj"; } catch (IOException gone) { /* another one */ }
+            break; // the shell would start that one
+        }
+        return shellQuoted(self.toAbsolutePath().normalize().toString());
+    }
+
+    /** A word as a shell reads it back: 'my shop'. */
+    static String shellQuoted(String s) { return s.matches("[A-Za-z0-9_@%+=:,./-]+") && !s.startsWith("-") ? s : "'" + s.replace("'", "'\\''") + "'"; }
+
+    private static int cmdNew(String[] args, PrintStream out, PrintStream err) throws IOException {
+        String name = null, ext = SourceFile.DEFAULT, preset = "default";
+        for (String a : args) {
+            if (a.startsWith("--ext=")) ext = a.substring(6);
+            else if (a.startsWith("--")) {
+                if (!preset.equals("default") && !preset.equals(a.substring(2))) { err.println("lynj new makes one kind of app: --" + preset + " or " + a); return 1; }
+                preset = a.substring(2);
+            }
+            else if (!a.trim().isEmpty()) name = a;
+        }
+        if (name == null) {
+            err.println("Usage: " + Commands.find("new").usage);
             return 1;
         }
         SourceFile.checked(ext);
         Path dir = Paths.get(name).toAbsolutePath().normalize();
-        for (Map.Entry<String, String> f : newApp(appTitle(String.valueOf(dir.getFileName())), ext).entrySet()) {
+        if (Files.isRegularFile(dir)) { err.println(dir + " is a file, not a folder"); return 1; }
+        if (Files.isDirectory(dir)) {
+            try (DirectoryStream<Path> there = Files.newDirectoryStream(dir)) {
+                for (Path p : there) {
+                    if (p.getFileName().toString().equals(".git")) continue;
+                    err.println("There are files in " + dir + " already (" + p.getFileName() + "): lynj new needs an empty folder. Nothing was written.");
+                    return 1;
+                }
+            }
+        }
+        for (Map.Entry<String, String> f : Starters.files(preset, LynConfig.titleOf(dir), ext).entrySet()) {
             Path file = dir.resolve(f.getKey());
-            // The same page with the other extension is that page
-            if (SourceFile.isSource(file)) file = SourceFile.target(file.getParent(), SourceFile.withoutExtension(file.getFileName().toString()), ext);
             Files.createDirectories(file.getParent());
-            writeNew(out, file, f.getValue());
+            if (f.getKey().equals(".env")) Java8.writePrivate(file, f.getValue()); // it holds APP_KEY
+            else Java8.writeString(file, f.getValue());
         }
-        out.println("Created Lyn Java app in " + dir);
-        out.println("Run: lynj serve " + name + "   (then open http://127.0.0.1:8080/)");
+        out.println("Created a new Lyn Java app in " + dir);
+        out.println();
+        out.println("Next:");
+        if (!dir.equals(Paths.get("").toAbsolutePath().normalize())) out.println("  cd " + shellQuoted(Paths.get(name).isAbsolute() ? dir.toString() : name.startsWith("-") ? "./" + name : name));
+        if (Starters.hasAccounts(preset)) out.println("  " + self() + " migrate");
+        out.println("  " + self() + " serve");
+        out.println();
+        out.println("App:    http://127.0.0.1:8080" + (preset.equals("api") ? "/api/ping" : "/"));
+        out.println("Studio: http://127.0.0.1:8080/_lyn/studio");
+        if (!LynDb.sqliteAvailable()) out.println("\n" + LynDb.SQLITE_MISSING + (Starters.hasAccounts(preset) ? "" : " This app starts without it, as long as it uses no database."));
         return 0;
-    }
-
-    /** The app's name from its folder's: "my-shop" is "My Shop". */
-    static String appTitle(String folder) {
-        StringBuilder name = new StringBuilder();
-        for (String word : folder.split("[-_. ]+")) {
-            if (word.isEmpty()) continue;
-            if (name.length() > 0) name.append(' ');
-            name.append(word.substring(0, 1).toUpperCase(Locale.ROOT)).append(word.substring(1));
-        }
-        return name.length() == 0 ? "Lyn App" : name.toString();
-    }
-
-    /** 32 random bytes as hex: APP_KEY, which signs sessions and tokens. */
-    private static String newAppKey() {
-        byte[] b = new byte[32];
-        new java.security.SecureRandom().nextBytes(b);
-        StringBuilder sb = new StringBuilder();
-        for (byte x : b) sb.append(String.format("%02x", x));
-        return sb.toString();
-    }
-
-    /** The files of a new app: the standard layout every Lyn port shares (docs/project-structure.md). */
-    static Map<String, String> newApp(String name, String ext) {
-        Map<String, String> files = new LinkedHashMap<>();
-        files.put("lyn.json", lines(
-            "{",
-            "  \"name\": " + LynJson.quote(name) + ",",
-            "  \"sources\": {",
-            "    \"ui\": \"\"",
-            "  },",
-            "  \"pages\": \"ui/pages\",",
-            "  \"components\": \"ui/components\",",
-            "  \"extension\": \"" + ext + "\",",
-            "  \"public\": \"public\",",
-            "  \"cache\": \".lyn-cache\",",
-            "  \"navigation\": \"spa\",",
-            "  \"bootstrap\": \"app/AppSetup.java\",",
-            "  \"database\": \"database/app.sqlite\",",
-            "  \"migrations\": \"database/migrations\",",
-            "  \"port\": 8080",
-            "}"));
-        files.put(".env", lines(
-            "APP_NAME=" + LynJson.quote(name),
-            "APP_ENV=local",
-            "APP_KEY=" + newAppKey(),
-            "# The database is lyn.json's \"database\" (database/app.sqlite), unless app/AppSetup.java connects another one:",
-            "# DB_URL=jdbc:postgresql://127.0.0.1:5432/app",
-            "# DB_USER=app",
-            "# DB_PASSWORD="));
-        files.put(".gitignore", lines(
-            ".env",
-            ".lyn-cache/",
-            ".lyn-queue/",
-            "database/*.sqlite",
-            "database/*.sqlite-*"));
-        files.put("app/AppSetup.java", lines(
-            "package dev.lyn.compiled;",
-            "",
-            "import dev.lyn.auth.LynAuth;",
-            "import dev.lyn.http.LynApp;",
-            "",
-            "/** Runs once when the app starts (lyn.json's \"bootstrap\"): sessions, middleware, the database, auth. */",
-            "public final class AppSetup {",
-            "    public static void configure(LynApp app) {",
-            "        // The user of the cookie LynAuth.startSession(...) sets; APP_KEY from .env signs it",
-            "        app.use(LynApp.sessionMiddleware(LynAuth.SESSION_COOKIE));",
-            "",
-            "        // Another database than lyn.json's \"database\", with its JDBC driver on the classpath:",
-            "        // LynDb.connectJdbc(DriverManager.getConnection(LynEnv.get(\"DB_URL\"), LynEnv.get(\"DB_USER\"), LynEnv.get(\"DB_PASSWORD\")), \"default\");",
-            "",
-            "        // In production the Admin Console opens for the people you choose:",
-            "        // app.admin(AdminPanel.config().ability(\"admin\"));",
-            "    }",
-            "}"));
-        files.put("ui/pages/layout." + ext, lines(
-            "public LynNode Layout(LynNode children) {",
-            "    Page.head(\"<link rel=\\\"stylesheet\\\" href=\\\"/style.css\\\">\");",
-            "",
-            "    return (",
-            "        <div class=\"site\">",
-            "            <nav>",
-            "                <a href=\"/\">Home</a>",
-            "                <a href=\"/_lyn/studio\" data-reload>Studio</a>",
-            "                <a href=\"/_lyn/admin\" data-reload>Admin</a>",
-            "            </nav>",
-            "            <main>{children}</main>",
-            "        </div>",
-            "    );",
-            "}"));
-        files.put("ui/pages/index." + ext, lines(
-            "/** A server function: the button below calls it over /_lyn/rpc. */",
-            "public String greet(String name) {",
-            "    return \"Hello from Java, \" + trim(name) + \"!\";",
-            "}",
-            "",
-            "public LynNode Home() {",
-            "    String name = state(\"\");",
-            "    String answer = state(\"\");",
-            "    Page.title(" + LynJson.quote("Home — " + name) + ");",
-            "",
-            "    return (",
-            "        <section>",
-            "            <h1>Welcome to " + LynProject.escHtml(name).replace("{", "&#123;").replace("}", "&#125;") + "</h1>",
-            "            <p>Edit <code>ui/pages/index." + ext + "</code> and save to see hot reloading.</p>",
-            "            <p>",
-            "                <input value={name} placeholder=\"Your name\" aria-label=\"Your name\" onInput={e -> { name = e.target.value; }} />",
-            "                {\" \"}<button onClick={() -> { answer = greet(name); }}>Greet</button>",
-            "            </p>",
-            "            {answer.isEmpty() ? null : <p>{answer}</p>}",
-            "            <Counter label=\"Clicks\" />",
-            "        </section>",
-            "    );",
-            "}"));
-        files.put("ui/pages/not_found." + ext, lines(
-            "public LynNode NotFound(String path) {",
-            "    Page.status(404);",
-            "    Page.title(\"Not found\");",
-            "",
-            "    return (",
-            "        <section>",
-            "            <h1>Nothing here</h1>",
-            "            <p>There is no page at <code>{path}</code>. <a href=\"/\">Go home</a></p>",
-            "        </section>",
-            "    );",
-            "}"));
-        files.put("ui/components/Counter." + ext, lines(
-            "/** Runs in the browser: clicking changes its state without a request to the server. */",
-            "public LynNode Counter(String label) {",
-            "    int count = state(0);",
-            "",
-            "    return (",
-            "        <p>",
-            "            {label}: <strong>{count}</strong>",
-            "            {\" \"}<button onClick={() -> { count = count + 1; }}>+1</button>",
-            "        </p>",
-            "    );",
-            "}"));
-        files.put("public/style.css", lines(
-            "body { margin: 0; font: 16px/1.6 system-ui, -apple-system, sans-serif; color: #1f2937; background: #fff; }",
-            ".site { max-width: 780px; margin: 0 auto; padding: 24px; }",
-            "nav { display: flex; gap: 16px; padding-bottom: 16px; border-bottom: 1px solid #e5e7eb; margin-bottom: 28px; }",
-            "nav a { color: #2563eb; text-decoration: none; font-weight: 500; }",
-            "button { font: inherit; padding: 6px 12px; border: 1px solid #d1d5db; border-radius: 6px; background: #f9fafb; cursor: pointer; }",
-            "input { font: inherit; padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; }"));
-        files.put("database/migrations/.gitkeep", "");
-        return files;
-    }
-
-    private static String lines(String... lines) { return String.join("\n", lines) + "\n"; }
-
-    /** A scaffolded file, unless the directory already has one: "lynj new ." in an existing app must not replace it. */
-    private static void writeNew(PrintStream out, Path file, String content) throws IOException {
-        if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            out.println("Kept existing " + file);
-            return;
-        }
-        Java8.writeString(file, content);
     }
 
     /** Where make:job and make:middleware write: app/, or src/ in a project from before it that has no app/. */
@@ -277,14 +203,10 @@ public final class LynCli {
      * never overwrites one.
      */
     static int cmdMake(String kind, String[] args, PrintStream out, PrintStream err) throws IOException {
-        Path dir = Paths.get(".");
-        String name = null;
-        for (int i = 0; i < args.length; i++) {
-            if (args[i].equals("--dir") && i + 1 < args.length) dir = Paths.get(args[++i]);
-            else if (name == null && !args[i].startsWith("-")) name = args[i];
-        }
-        String usage = "Usage: lynj make:page|component|endpoint|job|middleware|migration <name> [--dir app]";
-        if (name == null) { err.println(usage); return 1; }
+        String name = word(args), in = null;
+        for (String a : args) if (a.startsWith("--dir=")) in = a.substring(6);
+        if (name == null) { err.println("Usage: " + Commands.find("make:" + kind).usage); return 1; }
+        Path dir = appFolder(in);
         LynConfig cfg = LynConfig.load(dir.toAbsolutePath().normalize());
         Path ui = cfg.uiDir;
         Path app = codeDir(cfg);
@@ -373,8 +295,7 @@ public final class LynCli {
             }
             case "migration": {
                 if (!name.matches("[a-z][a-z0-9_]*")) { err.println("make:migration takes a name such as create_notes or add_done_to_notes"); return 1; }
-                java.time.format.DateTimeFormatter stamp = java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
-                String cls = "M" + java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).format(stamp) + "_" + name;
+                String cls = MigrationName.next(cfg.migrationsDir, name);
                 file = cfg.migrationsDir.resolve(cls + ".java");
                 Matcher cm = Pattern.compile("create_([a-z0-9_]+?)(?:_table)?").matcher(name);
                 Matcher am = Pattern.compile("add_([a-z0-9_]+)_to_([a-z0-9_]+)").matcher(name);
@@ -408,7 +329,7 @@ public final class LynCli {
                     "        " + down,
                     "    }",
                     "}", "");
-                hint = "Run it with lynj migrate " + dir;
+                hint = "Run it with " + inApp(in, "migrate");
                 break;
             }
             case "middleware": {
@@ -431,10 +352,7 @@ public final class LynCli {
                     "}", "");
                 break;
             }
-            default:
-                err.println("Unknown generator make:" + kind);
-                err.println(usage);
-                return 1;
+            default: throw new IllegalArgumentException("make:" + kind);
         }
         if (Files.exists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             err.println(file + " already exists: nothing written");
@@ -449,26 +367,17 @@ public final class LynCli {
 
     /** lynj migrate | migrate:rollback [--step=N] | migrate:status, each [dir] [--connection=name]. */
     static int cmdMigrate(String cmd, String[] args, PrintStream out, PrintStream err) {
-        Path dir = Paths.get(".");
         String conn = "default";
         int step = 1;
-        for (int i = 0; i < args.length; i++) {
-            String a = args[i];
-            if (a.equals("--step") && i + 1 < args.length) a = "--step=" + args[++i];
-            if (a.equals("--connection") && i + 1 < args.length) a = "--connection=" + args[++i];
-            if (a.startsWith("--step=")) step = Integer.parseInt(a.substring(7));
+        for (String a : args) {
+            if (a.startsWith("--step=")) step = a.matches("--step=\\d{1,6}") ? Integer.parseInt(a.substring(7)) : 0;
             else if (a.startsWith("--connection=")) conn = a.substring(13);
-            else if (!a.startsWith("-")) dir = Paths.get(a);
-        }
-        if (!"migrate".equals(cmd) && !"migrate:rollback".equals(cmd) && !"migrate:status".equals(cmd)) {
-            err.println("Unknown command " + cmd + ": migrate, migrate:rollback or migrate:status");
-            return 1;
         }
         if (step < 1) { err.println("--step takes a number from 1"); return 1; }
-        LynApp app = loadApp(dir, err);
-        if (app == null) return 1;
+        LynApp app = new LynApp(LynConfig.load(appFolder(word(args))));
         if (!LynDb.hasConnection(conn)) {
-            err.println("No database connection '" + conn + "': set \"database\" in lyn.json, or call LynDb.connect(...) or LynDb.register(...) in app/AppSetup.java");
+            if (conn.equals("default") && app.config().database != null && !LynDb.sqliteAvailable()) err.println(LynDb.SQLITE_MISSING);
+            else err.println("No database connection '" + conn + "': set \"database\" in lyn.json, or call LynDb.connect(...) or LynDb.register(...) in app/AppSetup.java");
             return 1;
         }
         Map<String, LynDb.Migration> all = app.project().migrations();
@@ -516,7 +425,7 @@ public final class LynCli {
     }
 
     private static int cmdServe(String[] args, PrintStream out, PrintStream err) throws Exception {
-        Path dir = Paths.get(".");
+        String in = null;
         String host = null;
         int port = -1;
         boolean forceProd = false;
@@ -527,22 +436,21 @@ public final class LynCli {
 
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
-            if (a.equals("--port") && i + 1 < args.length) port = portNumber(args[++i], "--port");
-            else if (a.startsWith("--port=")) port = portNumber(a.substring(7), "--port");
-            else if (a.equals("--host") && i + 1 < args.length) host = args[++i];
+            if (a.startsWith("--port=")) port = portNumber(a.substring(7), "--port");
             else if (a.startsWith("--host=")) host = a.substring(7);
             else if (a.equals("--prod")) forceProd = true;
             else if (a.equals("--service")) serviceOnly = true;
             else if (a.equals("--no-worker")) noWorker = true;
             else if (a.equals("--split")) {
-                boolean spec = i + 1 < args.length && !args[i + 1].startsWith("-") && (args[i + 1].contains("=") || !Files.isDirectory(Paths.get(args[i + 1])));
+                boolean spec = i + 1 < args.length && Commands.isService(args[i + 1]);
                 splitSpec = spec ? args[++i] : "*";
             }
             else if (a.startsWith("--split-port=")) splitPort = portNumber(a.substring(13), "--split-port");
             else if (a.startsWith("--split=")) splitSpec = a.substring(8);
-            else if (!a.startsWith("-")) dir = Paths.get(a);
+            else in = a;
         }
 
+        Path dir = appFolder(in);
         if (forceProd) LynConfig.markProduction(); // before load(): --prod means production everywhere (secrets, Studio)
         LynConfig cfg = LynConfig.load(dir);
         if (port < 0) port = portNumber(String.valueOf(cfg.port), "lyn.json \"port\"");
@@ -550,9 +458,10 @@ public final class LynCli {
         if (forceProd) {
             cfg.dev = false;
             cfg.studio = false; // Studio is a development tool: never served by --prod
-            if (!dev.lyn.auth.LynAuth.hasSecret()) {
-                err.println("WARNING: neither APP_KEY nor LYN_APP_SECRET is set: signing or reading sessions will fail in production.");
-            }
+        }
+        if (cfg.isProduction() && !dev.lyn.auth.LynAuth.hasSecret()) {
+            err.println("WARNING: neither APP_KEY nor LYN_APP_SECRET is set: signing or reading sessions will fail in production."
+                + " Put APP_KEY=<64 random hex digits> in .env, as openssl rand -hex 32 prints them.");
         }
         if (serviceOnly) cfg.serviceOnly = true;
         if (cfg.serviceOnly && LynService.serviceSecret() == null) {
@@ -561,6 +470,7 @@ public final class LynCli {
         }
 
         LynApp app = new LynApp(cfg);
+        if (cfg.database != null && !LynDb.hasConnection()) err.println("WARNING: " + LynDb.SQLITE_MISSING);
         // --split=billing=http://...: a service that runs elsewhere. --split=billing, or --split alone (every @Service of
         // the app): started here as child `lynj serve --service` processes, stopped with this one
         final List<Process> children = Collections.synchronizedList(new ArrayList<Process>());
@@ -658,12 +568,8 @@ public final class LynCli {
 
     /** lynj split:plan [dir] [--json]: which functions --split moves to which process. */
     private static int cmdSplitPlan(String[] args, PrintStream out, PrintStream err) {
-        Path dir = Paths.get(".");
-        boolean json = false;
-        for (String a : args) {
-            if (a.equals("--json")) json = true;
-            else if (!a.startsWith("-")) dir = Paths.get(a);
-        }
+        Path dir = appFolder(word(args));
+        boolean json = Arrays.asList(args).contains("--json");
         LynProject proj = LynProject.fromDir(dir);
         Map<String, List<String>> plan = servicesOf(proj);
         if (json) {
@@ -782,16 +688,14 @@ public final class LynCli {
     }
 
     private static int cmdCheck(String[] args, PrintStream out, PrintStream err) {
-        Path dir = Paths.get(".");
         String format = "text";
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
-            if (a.equals("--format") && i + 1 < args.length) format = args[++i];
-            else if (a.startsWith("--format=")) format = a.substring(9);
-            else if (!a.startsWith("-")) dir = Paths.get(a);
+            if (a.startsWith("--format=")) format = a.substring(9);
         }
+        if (!Arrays.asList("text", "json", "github").contains(format)) { err.println("--format takes text, json or github, not " + format); return 1; }
 
-        LynProject proj = new LynProject(LynConfig.load(dir));
+        LynProject proj = new LynProject(LynConfig.load(appFolder(word(args))));
         CheckResult res = proj.checkAll();
 
         if ("json".equals(format)) {
@@ -816,12 +720,8 @@ public final class LynCli {
     }
 
     private static int cmdList(String[] args, PrintStream out, PrintStream err) {
-        Path dir = Paths.get(".");
-        boolean json = false;
-        for (String a : args) {
-            if (a.equals("--json")) json = true;
-            else if (!a.startsWith("-")) dir = Paths.get(a);
-        }
+        Path dir = appFolder(word(args));
+        boolean json = Arrays.asList(args).contains("--json");
 
         LynProject proj = LynProject.fromDir(dir);
         if (json) {
@@ -886,9 +786,25 @@ public final class LynCli {
         return 0;
     }
 
+    /** lynj build: everything compiles, or the errors; and how the app starts where it is served for its visitors. */
+    private static int cmdBuild(String[] args, PrintStream out, PrintStream err) {
+        String in = word(args);
+        LynProject proj = new LynProject(LynConfig.load(appFolder(in)));
+        CheckResult res = proj.checkAll();
+        if (!res.ok()) {
+            for (Map<String, Object> d : res.diagnostics()) err.println(d.get("file") + ":" + d.get("line") + ":" + d.get("col") + ": " + d.get("message"));
+            return 1;
+        }
+        int n = proj.writeCache();
+        out.println("Built " + n + " source files (their Java is in " + proj.displayPath(proj.config().cacheDir) + ").");
+        out.println("For production, copy the app's folder to the server, with an .env of its own (APP_ENV=production, APP_KEY), and run there:");
+        out.println("  " + self() + " migrate");
+        out.println("  " + self() + " serve --prod");
+        return 0;
+    }
+
     private static int cmdCache(String[] args, PrintStream out, PrintStream err) {
-        Path dir = args.length > 0 ? Paths.get(args[0]) : Paths.get(".");
-        LynProject proj = LynProject.fromDir(dir);
+        LynProject proj = LynProject.fromDir(appFolder(word(args)));
         int n = proj.writeCache();
         out.println("Cached " + n + " compiled source files to " + proj.config().cacheDir);
         return 0;
@@ -909,8 +825,7 @@ public final class LynCli {
     static LynApp loadApp(Path dir, PrintStream err) {
         LynConfig cfg = LynConfig.load(dir);
         if (!Files.isRegularFile(cfg.root.resolve("lyn.json")) && !Files.isDirectory(cfg.uiDir)) {
-            err.println("No Lyn project in " + cfg.root.toAbsolutePath().normalize() + " (no lyn.json or ui/): only jobs and tasks "
-                + "defined in this process run. Pass the project folder: lynj queue:work <dir>");
+            err.println("There is no lyn.json in " + cfg.root + ": only jobs and tasks defined in this process run. Pass the app's folder: lynj queue:work <dir>");
             return null;
         }
         return new LynApp(cfg);
@@ -939,18 +854,46 @@ public final class LynCli {
         return t;
     }
 
+    /** The app's folder for a command that also runs without one. */
+    private static Path workDir(String[] args) {
+        try { return appFolder(word(args)); } catch (NoApp none) { return Paths.get(word(args) != null ? word(args) : "."); }
+    }
+
+    private static int cmdQueueFailed(String[] args, PrintStream out, PrintStream err) {
+        Path dir = appFolder(word(args)), queue = dir.resolve(".lyn-queue");
+        for (String a : args) if (a.startsWith("--dir=")) queue = Paths.get(a.substring(6));
+        loadApp(dir, err);
+        if (LynQueue.manager().storageDir() == null && Files.isDirectory(queue)) LynQueue.useDirectory(queue);
+        List<Map<String, Object>> failed = LynQueue.failedJobs();
+        if (failed.isEmpty()) out.println("No failed jobs");
+        for (Map<String, Object> j : failed) {
+            out.println(j.get("id") + "  " + dev.lyn.util.LogText.line(j.get("name") + "  attempts " + j.get("attempts") + "  " + j.get("error")));
+        }
+        return 0;
+    }
+
+    private static int cmdScheduleList(String[] args, PrintStream out, PrintStream err) {
+        loadApp(appFolder(word(args)), err);
+        List<LynSchedule.Task> tasks = LynSchedule.tasks();
+        if (tasks.isEmpty()) out.println("No scheduled tasks");
+        for (LynSchedule.Task t : tasks) {
+            java.time.ZonedDateTime next = t.nextRun(java.time.ZonedDateTime.now());
+            out.println(String.format("%-16s %s", t.expression(), dev.lyn.util.LogText.line(t.name()))
+                + (t.problem() != null ? "  never runs: " + dev.lyn.util.LogText.line(t.problem()) : next == null ? "" : "  next " + next.toLocalDateTime().withNano(0)));
+        }
+        return 0;
+    }
+
     private static int cmdQueueWork(String[] args, PrintStream out, PrintStream err) {
         String queueDir = null;
-        Path dir = Paths.get(".");
+        Path dir = workDir(args);
         boolean once = false;
         long sleepMs = 500;
         for (int i = 0; i < args.length; i++) {
             String a = args[i];
-            if (a.equals("--dir") && i + 1 < args.length) queueDir = args[++i];
-            else if (a.startsWith("--dir=")) queueDir = a.substring(6);
+            if (a.startsWith("--dir=")) queueDir = a.substring(6);
             else if (a.equals("--once")) once = true;
             else if (a.startsWith("--sleep=")) sleepMs = Math.max(10, Long.parseLong(a.substring(8)));
-            else if (!a.startsWith("-")) dir = Paths.get(a);
         }
         loadWorker(dir, err);
         if (queueDir != null) LynQueue.useDirectory(Paths.get(queueDir));
@@ -970,11 +913,10 @@ public final class LynCli {
     }
 
     private static int cmdScheduleRun(String[] args, PrintStream out, PrintStream err) {
-        Path dir = Paths.get(".");
+        Path dir = workDir(args);
         String studio = null;
         for (String a : args) {
             if (a.startsWith("--studio=")) studio = a.substring(9); // Studio's Run now
-            else if (!a.startsWith("-")) dir = Paths.get(a);
         }
         if (studio != null) {
             Path app = dir;
@@ -993,8 +935,7 @@ public final class LynCli {
 
     /** Loads the app once, then runs its due tasks at the start of every minute (each minute in its own thread). */
     private static int cmdScheduleWork(String[] args, PrintStream out, PrintStream err) {
-        Path dir = Paths.get(".");
-        for (String a : args) if (!a.startsWith("-")) dir = Paths.get(a);
+        Path dir = workDir(args);
         loadWorker(dir, err);
         out.println("Running " + LynSchedule.tasks().size() + " scheduled task(s) every minute (Ctrl+C to stop)");
         while (!Thread.currentThread().isInterrupted()) {
@@ -1033,7 +974,7 @@ public final class LynCli {
     }
 
     /** The project in dir, which gets the component: into lyn.json's "components" folder, when it still builds with it. */
-    private static LynProject uiProject(String dir) { return new LynProject(LynConfig.load(Paths.get(dir != null ? dir : "."))); }
+    private static LynProject uiProject(String dir) { return new LynProject(LynConfig.load(appFolder(dir))); }
 
     private static int cmdUiList(String[] args, PrintStream out, PrintStream err) {
         out.println("Pre-built Lyn UI components:");
@@ -1082,27 +1023,60 @@ public final class LynCli {
         return 0;
     }
 
-    /** lynj ui:crud Book: ui/pages/books.lynj over the table "books". */
+    /** {@code lynj migrate}, as it is written to run from here for the app in the folder {@code in} (null: this one). */
+    private static String inApp(String in, String command) { return self() + " " + command + (in == null ? "" : " " + shellQuoted(in)); }
+
+    /** lynj make:crud Book: ui/pages/books.lynj over the table "books". */
     private static int cmdUiCrud(String[] args, PrintStream out, PrintStream err) {
         List<String> pos = new ArrayList<>();
         Map<String, String> flags = uiFlags(args, pos);
-        if (pos.isEmpty()) {
-            err.println("Usage: lynj ui:crud <Model> [dir] [--fields=title:string,price:float,notes:text:nullable] [--virtual] [--auth] [--force]");
+        StringBuilder fields = new StringBuilder(flags.containsKey("fields") ? flags.get("fields") : "");
+        for (Iterator<String> it = pos.iterator(); it.hasNext(); ) {
+            String word = it.next();
+            if (!word.matches("[A-Za-z_][A-Za-z0-9_]*:[a-z:]+")) continue;
+            fields.append(fields.length() > 0 ? "," : "").append(word); // title:string price:float, without --fields
+            it.remove();
+        }
+        if (pos.isEmpty() || pos.size() > 2) {
+            err.println("Usage: " + Commands.find("make:crud").usage);
             return 1;
         }
-        LynApp app = loadApp(Paths.get(pos.size() > 1 ? pos.get(1) : "."), err); // its database says which columns there are
-        if (app == null) return 1;
-        CrudScaffold.Result made = CrudScaffold.generate(app.project(), pos.get(0), CrudScaffold.parseFields(flags.get("fields")),
-            flags.containsKey("virtual"), flags.containsKey("auth"), flags.containsKey("force"));
-        List<String> fields = new ArrayList<>();
-        for (CrudScaffold.Field f : made.fields) fields.add(f.name);
+        if (flags.containsKey("auth") && flags.containsKey("public")) { err.println("--public opens the page to everybody and --auth to people who are signed in: choose one"); return 1; }
+        String in = flags.containsKey("dir") ? flags.get("dir") : pos.size() > 1 ? pos.get(1) : null;
+        LynApp app = new LynApp(LynConfig.load(appFolder(in))); // its database says which columns there are
+        CrudScaffold.Result made = CrudScaffold.generate(app.project(), pos.get(0), CrudScaffold.parseFields(fields.toString()),
+            flags.containsKey("virtual"), !flags.containsKey("public"), flags.containsKey("force"));
+        List<String> names = new ArrayList<>();
+        for (CrudScaffold.Field f : made.fields) names.add(f.name);
         out.println("Created " + made.path);
-        out.println("  " + made.route + ": " + made.mode + " over the table \"" + made.table + "\" (" + String.join(", ", fields) + ")");
-        if (made.migration != null) {
-            out.println("Created " + made.migration);
-            out.println("  The table isn't there yet: make it with lynj migrate" + (pos.size() > 1 ? " " + pos.get(1) : ""));
-        }
+        out.println("  " + made.route + ": " + made.mode + " over the table \"" + made.table + "\" (" + String.join(", ", names) + ")");
+        if (made.migration != null) out.println("Created " + made.migration);
+        out.println();
+        out.println("Next:");
+        if (!made.hasTable) out.println("  " + inApp(in, "migrate"));
+        out.println("  " + inApp(in, "serve"));
+        out.println("Then open http://127.0.0.1:" + app.config().port + made.route);
+        out.println(wayIn(app, made));
         return 0;
+    }
+
+    /** Who may open a generated page, and how to become one of them in this app. */
+    private static String wayIn(LynApp app, CrudScaffold.Result made) {
+        String at = "http://127.0.0.1:" + app.config().port;
+        if (made.ability == null) return "Everybody can open it. Careful: with --public everybody who reaches the app can read, change and delete these rows.";
+        String login = app.loginPath();
+        if (login == null) {
+            return "Visitors have to be signed in, and this app has no page /login: write one (docs/auth-and-middleware.md), or make the page\n"
+                + "for everybody with --public --force.";
+        }
+        String account = app.project().hasPage("/register") ? "make an account at " + at + "/register" + (made.ability.isEmpty() ? ", or sign in at " + at + login : "") : "sign in at " + at + login;
+        if (made.ability.isEmpty()) return "People who are signed in can open it: " + account + ".";
+        if (dev.lyn.auth.LynAuth.hasGate("admin") && made.hasTable && LynDb.columns(made.table).contains("role")) {
+            return "Admins can open it: " + account + ", then make it an admin: in Studio's SQL Runner (" + at + "/_lyn/studio)\n"
+                + "allow write queries and run   UPDATE " + made.table + " SET role = 'admin' WHERE email = 'you@example.com'";
+        }
+        return "People with the permission admin can open it: " + account + ", then give the account a role with this permission\n"
+            + "in the Admin Console (" + at + "/_lyn/admin#rbac), or say in app/AppSetup.java who is one: LynAuth.defineGate(\"admin\", user -> ...).";
     }
 
     private static int cmdUiExport(String[] args, PrintStream out, PrintStream err) {
@@ -1150,29 +1124,36 @@ public final class LynCli {
             "lyn-java (lynj) " + LynConfig.VERSION + " — Zero-dependency full-stack JSX-in-Java 8+ framework",
             "",
             "Usage:",
-            "  lynj new <name> [--ext=ljava]         Scaffold a new project (--ext: its source files' extension)",
-            "  lynj serve [dir] [--port 8080] [--host 127.0.0.1] [--prod] [--service] [--no-worker] [--split=svc=url,...]",
-            "  lynj check [dir] [--format text|json|github]",
+            "  lynj new <name>                       Make an app with accounts: sign-up, sign-in, a dashboard. Or one of",
+            "                                        --minimal (pages only), --api (endpoints only), --saas (projects and",
+            "                                        settings too); --ext=ljava names its source files so",
+            "  lynj serve [dir] [--port=8080] [--host=127.0.0.1] [--prod] [--service] [--no-worker] [--split=svc=url,...]",
+            "                                        Start the app (also: lynj dev)",
+            "  lynj check [dir] [--format=text|json|github]",
+            "  lynj build [dir]                      Compile everything, and say how to start the app in production",
+            "  lynj clear [dir]                      Remove compiled cache",
+            "  lynj migrate [dir]                    Run the app's LynDb migrations that haven't run (database/migrations/)",
+            "  lynj migrate:rollback [dir] [--step=1] | migrate:status [dir]",
+            "  lynj make:page users/[id]             Write a starter file (also make:component, make:endpoint,",
+            "                                        make:job, make:middleware, make:migration; --dir=app;",
+            "                                        never overwrites)",
+            "  lynj make:crud <Model> [dir] [--fields=title:string,price:float] [--virtual] [--auth | --public] [--force]",
+            "                                        Write a page that lists, edits and deletes a table's rows, and the",
+            "                                        table's migration; for people who are signed in unless --public",
+            "  lynj ui:list                          List the pre-built UI components (DataTable, CrudPanel, ...)",
+            "  lynj ui:add <Component>|--all [dir] [--force]   Copy one into ui/components/",
+            "  lynj ui:add <owner/repo>:<path> [dir] [--branch=main] [--force]   Install one from GitHub, pinned to its commit",
+            "  lynj ui:export <file.lynj> [--out=..]  Package a component as a .lyn-ui.json bundle",
+            "  lynj ui:install <bundle.lyn-ui.json> [dir] [--force]",
+            "  lynj schedule:list [dir]              List the app's scheduled tasks",
+            "  lynj schedule:run [dir]               Run the app's due LynSchedule tasks once (loads app/AppSetup)",
+            "  lynj schedule:work [dir]              Keep running the app's tasks every minute",
+            "  lynj queue:work [dir] [--dir=.lyn-queue] [--once]   Run the app's queued jobs (loads app/AppSetup)",
+            "  lynj queue:failed [dir]               List the jobs that failed",
+            "  lynj split:plan [dir] [--json]        Show which @Service functions --split moves to which process",
             "  lynj list [dir] [--json]              List pages, endpoints & server RPCs",
             "  lynj compile <file.lynj> [--js]       Print compiled Java SSR or JS island code",
             "  lynj cache [dir]                      Pre-emit compiled Java sources to cacheDir",
-            "  lynj clear [dir]                      Remove compiled cache",
-            "  lynj queue:work [dir] [--dir .lyn-queue] [--once]   Run the app's queued jobs (loads app/AppSetup)",
-            "  lynj schedule:run [dir]               Run the app's due LynSchedule tasks once (loads app/AppSetup)",
-            "  lynj schedule:work [dir]              Keep running the app's tasks every minute",
-            "  lynj make:page users/[id]             Write a starter file (also make:component, make:endpoint,",
-            "                                        make:job, make:middleware, make:migration; --dir app;",
-            "                                        never overwrites)",
-            "  lynj split:plan [dir] [--json]        Show which @Service functions --split moves to their own process",
-            "  lynj migrate [dir]                    Run the classes of database/migrations/ that haven't run",
-            "  lynj migrate:rollback [dir] [--step=1]  Undo the last ones (also migrate:status; --connection=name)",
-            "  lynj ui:list                          List the pre-built UI components",
-            "  lynj ui:add <Component>|--all [dir] [--force]   Copy one into ui/components/",
-            "  lynj ui:add <owner/repo>:<path> [dir] [--branch=main] [--force]   Install one from GitHub, pinned to its commit",
-            "  lynj ui:crud <Model> [dir] [--fields=title:string,price:float] [--virtual] [--auth] [--force]",
-            "                                        Write a page that lists, edits and deletes a table's rows",
-            "  lynj ui:export <file.lynj> [--out=..]  Package a component as a .lyn-ui.json bundle",
-            "  lynj ui:install <bundle.lyn-ui.json> [dir] [--force]",
             "  lynj lsp                              Start stdio LSP 3.17 language server",
             "  lynj version                          Show lyn-java & JDK versions"
         ));

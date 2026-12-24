@@ -354,6 +354,12 @@ public final class LynProject {
         }
     }
 
+    /** Whether the app has a page at exactly this address (not one such as [slug] that takes any). */
+    public boolean hasPage(String path) {
+        for (PageRoute r : pageRoutes()) if (r.pattern().equals(path)) return true;
+        return false;
+    }
+
     /**
      * The app's classes that implement LynDb.Migration, by name: what `lynj migrate` and Studio run. They are in the
      * migrations folder (lyn.json "migrations", default database/migrations) or anywhere in app/ or src/. Only these
@@ -1043,6 +1049,9 @@ public final class LynProject {
                     int genLine = (int) Math.max(0, d.getLineNumber());
                     if (cf != null) {
                         int src = cf.sourceLine(genLine);
+                        // The class Lyn made of the file means nothing to who wrote it
+                        msg = msg.replaceAll("\\R\\s*location:\\s+class (?:dev\\.lyn\\.compiled\\.)?" + cf.className() + "(?=\\s|\\z)", "")
+                            .replace("dev.lyn.compiled." + cf.className(), "this file").replace(cf.className(), "this file");
                         errors.add(new CompileError(msg + (src > 0 ? "" : " (in generated code, " + cf.className() + ".java:" + genLine + ")"),
                             cf.file(), src > 0 ? src : 1, 1));
                     } else {

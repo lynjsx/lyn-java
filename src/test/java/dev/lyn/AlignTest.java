@@ -915,7 +915,7 @@ public final class AlignTest {
         ok(cli("make:middleware", "Audit", "--dir", d).startsWith("0:Created"), "make:middleware");
         ok(cli("make:page", "users/[id]", "--dir", d).startsWith("1:") , "Never overwrites");
         ok(cli("make:page", "../escape", "--dir", d).startsWith("1:"), "Refuses a path out of pages/");
-        ok(cli("make:widget", "X", "--dir", d).startsWith("1:Unknown generator"), "Unknown kind");
+        ok(cli("make:widget", "X", "--dir", d).startsWith("1:Unknown command make:widget"), "Unknown kind");
 
         // Everything generated compiles and runs together
         Java8.writeString(dir.resolve("app/AppSetup.java"), String.join("\n",

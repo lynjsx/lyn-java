@@ -42,8 +42,8 @@ public final class LynConfig {
     public boolean studio = true;
     public String rpcPath = "/_lyn/rpc";
     public String livePath = "/_lyn/live";
-    /** The title of a page that sets none: the app's {@link #name} when it has one. */
-    public String title = "Lyn Java App";
+    /** The title of a page that sets none: the app's {@link #name}, else APP_NAME of .env, else the folder's name. */
+    public String title;
     /**
      * The code every new {@code LynApp} for this project runs once ({@code lynj serve} included), for sessions,
      * middleware, the database, auth checker, live allowlist: a .java file ("app/AppSetup.java") or the name of a class
@@ -81,6 +81,17 @@ public final class LynConfig {
     /** Hosts Page.redirect(...) may send users to besides this app's own (e.g. "accounts.example.com"). */
     public List<String> redirectHosts = new ArrayList<>();
 
+    /** A name from a folder's: "my-shop" is "My Shop". */
+    public static String titleOf(Path folder) {
+        StringBuilder name = new StringBuilder();
+        for (String word : String.valueOf(folder.toAbsolutePath().normalize().getFileName()).split("[-_. ]+")) {
+            if (word.isEmpty()) continue;
+            if (name.length() > 0) name.append(' ');
+            name.append(word.substring(0, 1).toUpperCase(Locale.ROOT)).append(word.substring(1));
+        }
+        return name.length() == 0 ? "Lyn App" : name.toString();
+    }
+
     private static volatile boolean forcedProduction = false;
 
     /** Marks this process as production (lynj serve --prod): no dev secret, no dev mode defaults. */
@@ -92,6 +103,8 @@ public final class LynConfig {
         this.publicDir = this.root.resolve("public");
         this.cacheDir = this.root.resolve(".lyn-cache");
         this.migrationsDir = this.root.resolve("database/migrations");
+        String called = LynEnv.get("APP_NAME");
+        this.title = called != null && !called.trim().isEmpty() ? called.trim() : titleOf(this.root);
         if (isProductionEnv()) {
             this.dev = false;
             this.studio = false;
