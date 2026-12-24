@@ -36,6 +36,7 @@ public final class AlignTest {
         assertions = 0;
         runIsolated(AlignTest::rpcServesOnlyWhatBrowserCodeCalls);
         runIsolated(AlignTest::oneNamePerServerFunctionAndComponent);
+        runIsolated(AlignTest::commentsInMarkup);
         runIsolated(AlignTest::packageInEveryFile);
         runIsolated(AlignTest::browserHelpersBringWhatTheyUse);
         runIsolated(AlignTest::sqliteCliBindsValues);
@@ -52,6 +53,7 @@ public final class AlignTest {
         runIsolated(AlignTest::perRouteMiddleware);
         runIsolated(AlignTest::makeGenerators);
         runIsolated(AlignTest::queryBuilderJoinsGroupsAndUpserts);
+        runIsolated(AlignTest::softDeletedRowsStayAway);
         runIsolated(AlignTest::sqlPerDialect);
         runIsolated(AlignTest::schemaAndMigrateCommands);
         runIsolated(AlignTest::modelRelationsHiddenAndSoftDeletes);
@@ -142,6 +144,16 @@ public final class AlignTest {
     private static LynErrors.CompileError compileError(String source) {
         try { dev.lyn.compiler.FileCompiler.compileSource(source, "a.lynj", "A"); } catch (LynErrors.CompileError e) { return e; }
         throw new AssertionError("AlignTest: compiled, but should not: " + source);
+    }
+
+    /** {/* a note *&#47;} is left out: it was code that javac refused. */
+    private static void commentsInMarkup() throws Exception {
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", "public LynNode Home() {\n    int n = state(1);\n    return (\n        <div>\n            {/* it's a note */}{/* say \"one */}{/* } */}\n"
+            + "            {\n                // a line that isn't code\n            }\n            <b title=\"{/* text */}\">{n /* the number's value */}</b>\n"
+            + "            <button onClick={() -> { n = n + 1; }}>+</button>\n        </div>\n    );\n}\n"));
+        String html = new String(app.handle(new LynRequest("GET", "/", "", new HashMap<>(), new byte[0], "127.0.0.1")).bodyBytes, StandardCharsets.UTF_8);
+        ok(html.contains("title=\"{/* text */}\"") && html.contains("1<!--"), "the page renders: " + html);
+        ok(!html.contains("a note") && !html.contains("say ") && !html.contains("isn't code"), "without the comments");
     }
 
     /** The browser and other files know a server function or component by its name: an open one must not replace a guarded one. */
@@ -1000,8 +1012,48 @@ public final class AlignTest {
             throwsWith("Invalid SQL identifier", () -> LynDb.table("notes").orderBy(bad, "ASC").get(), "orderBy refuses " + bad);
         }
         throwsWith("Invalid join operator", () -> LynDb.table("notes").join("users", "users.id", "= 1 OR 1 =", "notes.id"), "join checks its operator");
-        throwsWith("one table", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("users.name", "Bob").delete(), "delete() refuses a join instead of dropping it");
+        Map<String, java.util.function.Supplier<LynDb.Query>> parts = new java.util.LinkedHashMap<>();
+        parts.put("limit()", () -> LynDb.table("notes").where("id", ">", 0).limit(1));
+        parts.put("offset()", () -> LynDb.table("notes").where("id", ">", 0).offset(1));
+        parts.put("join()", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("notes.id", ">", 0));
+        parts.put("groupBy()", () -> LynDb.table("notes").where("id", ">", 0).groupBy("user_id"));
+        parts.put("having()", () -> LynDb.table("notes").where("id", ">", 0).having("count(*)", ">", 0));
+        List<Map<String, Object>> before = LynDb.table("notes").orderBy("id", "ASC").get();
+        parts.forEach((part, query) -> {
+            throwsWith("update() can't follow " + part, () -> query.get().update(row("title", "x")), "update() refuses " + part);
+            throwsWith("updateCount() can't follow " + part, () -> query.get().updateCount(row("title", "x")), "updateCount() refuses " + part);
+            throwsWith("delete() can't follow " + part, () -> query.get().delete(), "delete() refuses " + part);
+            throwsWith("deleteCount() can't follow " + part, () -> query.get().deleteCount(), "deleteCount() refuses " + part);
+            eq(before, LynDb.table("notes").orderBy("id", "ASC").get(), "Nothing was changed after " + part);
+        });
+        // first() leaves no limit behind: the same query can be used for a change
+        LynDb.Query again = LynDb.table("notes").where("id", ">", 0);
+        again.first();
+        eq(5, again.get().size(), "first() leaves the query's own limit");
+        eq(5, again.updateCount(row("user_id", null)), "a query that was read with first() can update");
+        for (Map<String, Object> n : before) LynDb.table("notes").where("id", n.get("id")).update(row("user_id", n.get("user_id")));
+
+        throwsWith("can't follow join()", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("users.name", "Bob").delete(), "delete() refuses a join instead of dropping it");
         eq(5, LynDb.table("notes").count(), "Nothing was deleted");
+    }
+
+    /** orWhere() widens what was asked for, not which rows there are. */
+    static void softDeletedRowsStayAway() throws Exception {
+        LynDb.Conn db = LynDb.connect(Files.createTempDirectory("lynj-align-soft-").resolve("app.db").toString());
+        db.execute("CREATE TABLE cups (id INTEGER PRIMARY KEY, a INT, b INT, deleted_at TEXT)");
+        for (Object[] c : new Object[][] { { 1, 0, null }, { 0, 2, null }, { 0, 2, "2026-01-01" }, { 1, 0, "2026-01-01" }, { 9, 9, null } }) {
+            LynDb.table("cups").insert(row("a", c[0], "b", c[1], "deleted_at", c[2]));
+        }
+        LynDb.Model cups = new LynDb.Model("cups", null).softDeletes();
+        java.util.function.Supplier<LynDb.Query> either = () -> cups.query().where("a", 1).orWhere("b", 2);
+        eq("[1, 2]", String.valueOf(either.get().orderBy("id", "ASC").pluck("id")), "an OR brings no deleted row back");
+        eq("[2]", String.valueOf(cups.query().orWhere("b", 2).pluck("id")), "also when it comes first");
+        eq(2, either.get().count(), "nor counts one");
+        eq(3, cups.query().count(), "query() alone");
+        either.get().update(row("a", 7));
+        eq("[0, 1, 7, 7, 9]", String.valueOf(LynDb.table("cups").orderBy("a", "ASC").pluck("a")), "an update leaves the deleted rows alone");
+        cups.query().where("a", 7).orWhere("b", 2).delete();
+        eq("[3, 4, 5]", String.valueOf(LynDb.table("cups").orderBy("id", "ASC").pluck("id")), "and so does a delete");
     }
 
     /** A JDBC connection that records its SQL and says which product it is. */

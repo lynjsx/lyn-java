@@ -319,7 +319,8 @@ public final class JsxParser {
                 int exprEnd = findMatchingBrace(i, end);
                 if (exprEnd < 0) throw new CompileError("Unclosed '{' in JSX expression", file, exprLine, 1);
                 String inner = scanJava(i + 1, exprEnd, false).trim();
-                if (!inner.isEmpty()) {
+                // {/* a note */} shows nothing: only a comment isn't a value
+                if (!JavaToJs.stripComments(inner).trim().isEmpty()) {
                     children.add(new Expr(inner, codeLine(i + 1)));
                 }
                 i = exprEnd + 1;

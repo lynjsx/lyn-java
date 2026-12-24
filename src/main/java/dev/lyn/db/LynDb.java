@@ -1263,6 +1263,7 @@ public final class LynDb {
         private final String table;
         private List<String> cols = Java8.listOf("*");
         private final List<String> joins = new ArrayList<>();
+        private String always; // what holds for every row whatever where() and orWhere() say: a model's soft deletes
         private final List<String> wheres = new ArrayList<>();
         private final List<Object> params = new ArrayList<>();
         private final List<String> groups = new ArrayList<>();
@@ -1344,7 +1345,12 @@ public final class LynDb {
             return g.wheres.isEmpty() ? this : cond("AND", "(" + String.join(" ", g.wheres) + ")", g.params);
         }
 
-        private String whereSql() { return wheres.isEmpty() ? "" : " WHERE " + String.join(" ", wheres); }
+        private String whereSql() {
+            String own = String.join(" ", wheres);
+            if (always == null) return wheres.isEmpty() ? "" : " WHERE " + own;
+            // (in brackets, or an orWhere() would be beside what always holds)
+            return " WHERE " + always + (wheres.isEmpty() ? "" : wheres.size() == 1 ? " AND " + own : " AND (" + own + ")");
+        }
 
         // ---- Grouping, order, paging ----
 
@@ -1407,8 +1413,14 @@ public final class LynDb {
 
         public List<Map<String, Object>> get() { return conn.query(buildSelectSql(), selectParams()); }
         public Map<String, Object> first() {
-            List<Map<String, Object>> rows = limit(1).get();
-            return rows.isEmpty() ? null : rows.get(0);
+            Integer own = limitVal;
+            limitVal = 1;
+            try {
+                List<Map<String, Object>> rows = get();
+                return rows.isEmpty() ? null : rows.get(0);
+            } finally {
+                limitVal = own; // the query may be used again, for an update() for example
+            }
         }
 
         /** One column's values, in row order: {@code table("notes").where("done", true).pluck("title")}. */
@@ -1490,9 +1502,11 @@ public final class LynDb {
             return names.stream().map(conn::quoteIdent).collect(Collectors.joining(", "));
         }
 
-        /** update() and delete() would leave these out of the SQL, and change rows the query doesn't mean. */
+        /** update() and delete() would leave these out of the SQL, and change every row that the conditions match. */
         private void plainOnly(String what) {
-            if (!joins.isEmpty() || !groups.isEmpty()) throw new IllegalStateException(what + " works on one table: drop join()/groupBy(), or select the ids first and use whereIn()");
+            String part = !joins.isEmpty() ? "join()" : !groups.isEmpty() ? "groupBy()" : !havings.isEmpty() ? "having()"
+                : limitVal != null ? "limit()" : offsetVal != null ? "offset()" : null;
+            if (part != null) throw new IllegalStateException(what + " can't follow " + part + ", which it would ignore: read the ids of the rows first, then use whereIn(\"id\", ids)");
         }
 
         /** The new row's id; null when the database made none, or a trigger left the row out. */
@@ -1598,10 +1612,11 @@ public final class LynDb {
         public Model hasOne(String name, Model other, String foreignKey) { return relate(name, new Relation(other, "id", foreignKey, false)); }
         private Model relate(String name, Relation r) { relations.put(name, r); return this; }
 
-        /** Rows of the table (without soft-deleted ones). Its get() answers plain rows: {@link #load} hides and relates. */
+        /** Rows of the table (without soft-deleted ones, whatever orWhere() says). Its get() answers plain rows: {@link #load} hides and relates. */
         public Query query() {
             Query q = LynDb.table(tableName);
-            return softDeletes ? q.whereNull("deleted_at") : q;
+            if (softDeletes) q.always = q.conn.quoteColumn("deleted_at") + " IS NULL";
+            return q;
         }
         /** With soft-deleted rows. */
         public Query withTrashed() { return LynDb.table(tableName); }
