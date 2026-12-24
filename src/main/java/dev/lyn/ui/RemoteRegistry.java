@@ -129,7 +129,7 @@ public final class RemoteRegistry {
         Map<String, Object> result = read(repo, branch);
         if (cache != null) {
             try {
-                Files.createDirectories(cacheDir);
+                if (!Files.isDirectory(cacheDir)) Files.createDirectories(cacheDir); // (Java 8 fails on a link to a folder)
                 Java8.writePrivate(cache, LynJson.stringify(result));
             } catch (IOException e) { /* the next call asks GitHub again */ }
         }

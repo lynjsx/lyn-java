@@ -1399,7 +1399,7 @@ public final class LynProject {
 
     public int writeCache() {
         try {
-            Files.createDirectories(config.cacheDir);
+            if (!Files.isDirectory(config.cacheDir)) Files.createDirectories(config.cacheDir); // (Java 8 fails on a link to a folder)
             int n = 0;
             for (CompiledFile cf : compiledFiles.values()) {
                 Java8.writeString(config.cacheDir.resolve(cf.className() + ".java"), cf.javaCode());

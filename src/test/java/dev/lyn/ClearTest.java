@@ -65,7 +65,7 @@ public final class ClearTest {
     }
 
     private static void write(Path file, String text) throws IOException {
-        Files.createDirectories(file.getParent());
+        if (!Files.isDirectory(file.getParent())) Files.createDirectories(file.getParent()); // (Java 8 fails on a link to a folder)
         Java8.writeString(file, text);
     }
 

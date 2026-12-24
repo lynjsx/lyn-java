@@ -484,7 +484,7 @@ public final class Activity {
 
     /** The store's folder, or one in it, that only this user can open, made if needed; null when there can't be one. */
     private Path folder(String name) throws IOException {
-        Files.createDirectories(dir.getParent());
+        if (!Files.isDirectory(dir.getParent())) Files.createDirectories(dir.getParent()); // (Java 8 fails on a link to a folder)
         for (Path d : name == null ? new Path[] { dir } : new Path[] { dir, dir.resolve(name) }) {
             if (!Files.exists(d, LinkOption.NOFOLLOW_LINKS)) {
                 try { Files.createDirectory(d, only("rwx------")); } catch (FileAlreadyExistsException another) { /* made it just now */ }
