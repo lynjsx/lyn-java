@@ -47,7 +47,7 @@ const CASES = {
   // (a handler's n++ comes first, so word is the one for the new n)
   SdHandler: each(['-', 'guest1', 'guest2'], ['-', 'TOPSECRET1', 'TOPSECRET2']),
   SdPage: each(['denied 0', 'denied 1', 'denied 2'], ['TOPSECRET 0', 'TOPSECRET 1', 'TOPSECRET 2'],
-    Array(3).fill('Lyn Java App'), ['TOPSECRET 0', 'TOPSECRET 1', 'TOPSECRET 2']),
+    Array(3).fill('Conditions'), ['TOPSECRET 0', 'TOPSECRET 1', 'TOPSECRET 2']),
   SdTitle: same(['low', 'low', 'high', 'low'], ['none', 'one', 'none', 'none']), // (no Page.title while high: the page's own),
   SdState: each(['guest 0', 'guest 1'], ['TOPSECRET', 'TOPSECRET1']),
   SeLocal: each(['hidden 0', 'hidden 1', 'hidden 2'], ['hidden 0', 'TOPSECRET 1', 'TOPSECRET 2']),

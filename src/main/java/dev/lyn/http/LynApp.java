@@ -789,6 +789,15 @@ public final class LynApp {
         return names;
     }
 
+    /**
+     * Where a page sends visitors who aren't signed in: lyn.json's "login_path", else the app's page /login when it has
+     * one. Null: they get a 401 ("login_path": "" says so for an app with such a page).
+     */
+    public String loginPath() {
+        if (config.loginPath != null) return config.loginPath.isEmpty() ? null : config.loginPath;
+        return project.hasPage("/login") ? "/login" : null;
+    }
+
     private LynResponse checkComponentAuth(String comp, LynRequest req, Object activeUser) {
         CompEntry ce = project.components().get(comp);
         if (ce == null) return null;
@@ -810,14 +819,15 @@ public final class LynApp {
             }
         }
         if (status == 0) return null;
-        boolean onLoginPage = config.loginPath != null && config.loginPath.split("\\?", 2)[0].equals(req.path);
-        if (status == 401 && config.loginPath != null && !config.loginPath.isEmpty() && !onLoginPage) {
+        String login = loginPath();
+        boolean onLoginPage = login != null && login.split("\\?", 2)[0].equals(req.path);
+        if (status == 401 && login != null && !onLoginPage) {
             String next = req.path + (req.queryString.isEmpty() ? "" : "?" + req.queryString);
-            String sep = config.loginPath.contains("?") ? "&" : "?";
+            String sep = login.contains("?") ? "&" : "?";
             try {
-                return LynResponse.redirect(config.loginPath + sep + "next=" + java.net.URLEncoder.encode(next, "UTF-8"), 302);
+                return LynResponse.redirect(login + sep + "next=" + java.net.URLEncoder.encode(next, "UTF-8"), 302);
             } catch (java.io.UnsupportedEncodingException e) {
-                return LynResponse.redirect(config.loginPath, 302);
+                return LynResponse.redirect(login, 302);
             }
         }
         String title = status == 401 ? "401 Authentication required" : "403 Forbidden";
@@ -848,6 +858,10 @@ public final class LynApp {
         String ref = Long.toHexString(REF_RNG.nextLong() & 0xffffffffffffL);
         LynSourceMap.apply(err); // frames of compiled .lynj code name the .lynj file and line
         String where = LynSourceMap.location(err);
+        if (err instanceof dev.lyn.LynErrors.CompileError) { // the message names the file and the line; where Lyn noticed it helps nobody
+            System.err.println("[lyn] error ref=" + ref + " " + LogText.line(req.method) + " " + LogText.line(req.path) + "\n" + LogText.block(err.getMessage()));
+            return ref;
+        }
         System.err.println("[lyn] error ref=" + ref + " " + LogText.line(req.method) + " " + LogText.line(req.path)
             + (where != null ? " at " + LogText.line(where) : "") + "\n" + LogText.stackTrace(err));
         return ref;

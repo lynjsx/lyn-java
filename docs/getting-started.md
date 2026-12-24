@@ -4,58 +4,83 @@ Lyn Java compiles `.lynj` files directly inside the JVM using the built-in `java
 
 ## Requirements
 
-- **Any JDK 8 through latest** (OpenJDK / Oracle / Temurin / Corretto / GraalVM **8, 11, 17, 21, 25, 27+**).
-  - *Note*: A full **JDK** (not JRE-only) is required at compile time so `ToolProvider.getSystemJavaCompiler()` is available.
-- **Zero Maven/Gradle runtime dependencies**.
-- Optional: `sqlite3` CLI on `PATH` for zero-driver SQLite3, or any standard JDBC driver JAR (PostgreSQL, MySQL, MariaDB, H2, Oracle, SQL Server) via `LynDb.connectJdbc(...)`.
+A **JDK 8 or newer** (any vendor, up to the latest; not only a JRE: Lyn compiles your pages with its `javac`), and the
+`sqlite3` program for the SQLite database of a new app. With another database you need its JDBC driver instead.
+
+```bash
+sudo apt install git default-jdk-headless sqlite3     # Ubuntu, Debian
+brew install openjdk                                  # macOS, which has git and sqlite3; follow what brew says about PATH
+```
+
+Nothing else: no Maven, no Gradle, no Node.js.
 
 ## Installation
 
-Lyn Java is released on GitHub, not on Maven Central. Get the [latest release](https://github.com/lynjsx/lyn-java/releases) first:
+```bash
+git clone --branch v0.8.0 https://github.com/lynjsx/lyn-java.git ~/lyn-java
+mkdir -p ~/.local/bin && ln -s ~/lyn-java/bin/lynj ~/.local/bin/lynj
+export PATH="$HOME/.local/bin:$PATH"          # and the same line in ~/.profile or ~/.zshrc
+lynj version
+```
+
+The first `lynj` compiles Lyn itself, which takes some seconds.
+
+To update, run `git fetch --tags && git checkout v<new version>` in `~/lyn-java` and restart your servers. The
+[releases](https://github.com/lynjsx/lyn-java/releases) say what changed.
+
+## A new app
 
 ```bash
-git clone --branch v0.8.0 https://github.com/lynjsx/lyn-java.git
-cd lyn-java
+lynj new my-app
+cd my-app
+lynj migrate
+lynj serve
 ```
 
-### Option 1: Maven Dependency
+`lynj new` prints these steps too, written for your machine. Open http://127.0.0.1:8080/ for the app and
+http://127.0.0.1:8080/_lyn/studio for **Lyn Studio**. The app has a sign-up, a sign-in and a page for people who are signed in;
+`lynj new my-app --minimal` has pages only, `--api` endpoints only, and `--saas` has projects and settings too.
 
-Put it in your local Maven repository:
+Pages are files in `ui/pages/`. Put this in `ui/pages/hello.lynj` and open http://127.0.0.1:8080/hello:
+
+```java
+public String shout(String text) {          // runs on the server
+    return upper(trim(text)) + "!";
+}
+
+public LynNode Hello() {
+    String text = state("hello");
+    Page.title("Hello");
+
+    return (
+        <section>
+            <h1>{text}</h1>
+            <input value={text} onInput={e -> { text = e.target.value; }} />
+            <button onClick={() -> { text = shout(text); }}>Shout</button>
+        </section>
+    );
+}
+```
+
+Save a change while `lynj serve` runs: the page follows. Then a page with a table behind it:
 
 ```bash
-mvn install -DskipTests
-# Also produces target/lyn-java-0.8.0.jar (Java 8 bytecode, includes runtime/dist/*)
+lynj make:crud Book --fields=title:string,price:float
+lynj migrate
 ```
 
-Then add it to your app's `pom.xml`:
-
-```xml
-<dependency>
-    <groupId>io.lynjsx</groupId>
-    <artifactId>lyn-java</artifactId>
-    <version>0.8.0</version>
-</dependency>
-```
-
-To update, do the same with the number of the new release, and restart your servers.
-
-### Option 2: Direct CLI Launcher (`bin/lynj`)
-
-```bash
-./bin/lynj version
-./bin/lynj new my-app
-./bin/lynj serve my-app          # http://127.0.0.1:8080/
-```
+`/books` lists, adds, changes and deletes the rows, for people who are signed in; the command says so, and how to open it to
+everybody. See [Generating a CRUD page](ui-components.md#generating-a-crud-page).
 
 ## Project Layout
 
 ```text
 my-app/
 ├── lyn.json                  # The project's settings
-├── .env                      # APP_KEY and other secrets, never committed
+├── .env                      # APP_KEY and other secrets, never committed; only you can read it
 ├── app/                      # Server code in Java, compiled with .lynj
 │   ├── AppSetup.java         # Runs at start: sessions, middleware, database (see "App Setup")
-│   └── AppStore.java
+│   └── Accounts.java         # Sign-up and sign-in (not with --minimal and --api)
 ├── database/
 │   ├── app.sqlite            # The default database, created on first use
 │   └── migrations/           # lynj make:migration, lynj migrate
@@ -63,17 +88,18 @@ my-app/
 │   └── style.css             # Static files served directly at /style.css
 └── ui/
     ├── api/
-    │   └── endpoints.lynj    # @Route JSON & multipart endpoints
+    │   └── account.lynj      # @Route endpoints: here, where the forms are sent
     ├── components/
-    │   └── Badge.lynj        # Reusable components
+    │   └── Counter.lynj      # Reusable components
     └── pages/
-        ├── layout.lynj       # Root HTML shell
+        ├── layout.lynj       # The menu and frame of every page
         ├── index.lynj        # Mapped to GET /
-        ├── about.lynj        # Mapped to GET /about (0 B JS if static)
-        ├── not_found.lynj    # Custom 404 page
-        └── users/
-            └── [id].lynj     # Mapped to GET /users/:id
+        ├── login.lynj        # /login, and register.lynj is /register
+        ├── dashboard.lynj    # /dashboard, only for people who are signed in
+        └── not_found.lynj    # Custom 404 page
 ```
+
+A page `ui/pages/users/[id].lynj` would be at `/users/5`.
 
 Every Lyn port has this layout: see [Project structure and lyn.json](project-structure.md), also for projects made before
 it (`src/`, `"title"`), which keep working.
@@ -111,14 +137,14 @@ it (`src/`, `"title"`), which keep working.
 }
 ```
 
-Set `LYN_ENV=production` (`APP_ENV=production` and the value `prod` work too, and every name other than `local`, `development`, `dev`, `test` and `testing` counts as production), or pass `--prod` to `lynj serve`, to disable hot-reload polling and ship **0 bytes JS** on static pages when `navigation` is `"mpa"`. Production mode also turns Lyn Studio off, hides versions in `/_lyn/health`, masks internal error messages, and requires `APP_KEY` or `LYN_APP_SECRET`.
+Set `LYN_ENV=production` (`APP_ENV=production` and the value `prod` work too, and every name other than `local`, `development`, `dev`, `test` and `testing` counts as production), or pass `--prod` to `lynj serve`, to disable hot-reload polling and ship **0 bytes JS** on static pages when `navigation` is `"mpa"`. Production mode also turns Lyn Studio off, hides versions in `/_lyn/health`, masks internal error messages, and needs `APP_KEY` or `LYN_APP_SECRET`: without one `lynj serve` warns, and signing or reading a session is an error.
 
 The keys up to `port` are the same in every Lyn port ([what each means](project-structure.md#lynjson)). The others are lyn-java's:
 
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `max_body_bytes` | `10485760` | Largest accepted request body; bigger requests get `413` |
-| `login_path` | none | Where guests are redirected (with `?next=`) from `@Auth` pages; without it they get `401` |
+| `login_path` | `/login` when the app has that page | Where guests are redirected (with `?next=`) from `@Auth` pages; without one they get `401`, and `""` asks for that |
 | `csrf` | `true` | Require `X-Lyn-Rpc` on RPC and refuse `Sec-Fetch-Site: cross-site` RPC/unsafe endpoint calls |
 | `studio_remote` | `false` | Serve Lyn Studio (dev only) to any client, Host and proxy, e.g. inside a dev container |
 | `studio_hosts` | `[]` | Extra `Host` names Studio answers to besides `localhost`, `*.localhost` and IP addresses |
@@ -210,6 +236,57 @@ public class Main {
 `DevServer(app, host, port, quiet)`: with `quiet` false the server prints its address (and Studio's, and a warning
 when dev mode listens beyond loopback) at start; `true` (what tests use) keeps it silent. A `main()` like this is only needed when you embed Lyn in your own program: `lynj serve` with
 `app/AppSetup.java` covers sessions and middleware.
+
+## Deploying
+
+`lynj build` compiles everything and ends with the errors, if there are any. Then copy the app's folder and Lyn's
+(`~/lyn-java`) to the server, install the JDK and `sqlite3` there as above, and give the app an `.env` of its own:
+
+```bash
+umask 077
+printf 'APP_ENV=production\nAPP_KEY=%s\n' "$(openssl rand -hex 32)" > .env
+lynj migrate
+lynj serve --prod          # 127.0.0.1:8080: put nginx or Caddy, with HTTPS, in front of it
+```
+
+`lynj serve` alone is for development. With `APP_ENV=production` in `.env` it runs in production too, as `--prod` says it does.
+Tell Lyn about the proxy with [`trusted_proxies`](#configuration-lynjson). As a service of systemd:
+
+```ini
+[Unit]
+After=network.target
+
+[Service]
+User=app
+WorkingDirectory=/srv/my-app
+ExecStart=/srv/lyn-java/bin/lynj serve --prod
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+The user `app` needs to write to `database/`, `.lyn-queue/` and `.lyn-cache/`. Run `lynj version` once as somebody who may write
+to `/srv/lyn-java`, which compiles Lyn there.
+
+## Lyn in a Maven project
+
+To call Lyn from a program of your own (see above), or from [Spring Boot or a servlet container](spring-and-servlet.md), use it
+as a library. It is released on GitHub, not on Maven Central: put it in your local repository first.
+
+```bash
+cd ~/lyn-java && mvn install -DskipTests      # also makes target/lyn-java-0.8.0.jar
+```
+
+```xml
+<dependency>
+    <groupId>io.lynjsx</groupId>
+    <artifactId>lyn-java</artifactId>
+    <version>0.8.0</version>
+</dependency>
+```
+
+To update, do the same with the number of the new release.
 
 ## Java 8 Through Latest Compatibility
 

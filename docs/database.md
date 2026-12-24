@@ -4,7 +4,7 @@
 
 ## Connecting & Lazy Registration
 
-A project made with `lynj new` has a database already: `"database": "database/app.sqlite"` in `lyn.json` is the default connection, opened on the first query, unless `app/AppSetup.java` connects another one. It needs the `sqlite3` command-line tool on the `PATH`, no driver. The rest of this section is for other databases and for several of them.
+A project made with `lynj new` has a database already: `"database": "database/app.sqlite"` in `lyn.json` is the default connection, opened on the first query, unless `app/AppSetup.java` connects another one. It needs the `sqlite3` program on the `PATH` (`sudo apt install sqlite3`; macOS has it), no driver. The rest of this section is for other databases and for several of them.
 
 ```java
 import dev.lyn.db.LynDb;
@@ -42,14 +42,14 @@ Names are quoted for the database: `` `title` `` on MySQL and MariaDB, `"title"`
 ## Migrations
 
 ```bash
-lynj make:migration create_notes   # database/migrations/M20261218120000_create_notes.java
+lynj make:migration create_notes   # database/migrations/M2026_12_18_120000_create_notes.java
 lynj migrate                       # runs what hasn't run, by name
 lynj migrate:status                # also in Lyn Studio: Database -> Migrations
 lynj migrate:rollback --step=1
 ```
 
 ```java
-public final class M20261218120000_create_notes implements LynDb.Migration {
+public final class M2026_12_18_120000_create_notes implements LynDb.Migration {
     public void up(LynDb.Conn db) {
         LynDb.Schema.create(db, "notes", t -> {
             t.id();

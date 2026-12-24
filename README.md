@@ -61,18 +61,42 @@ public LynNode TaskList() {
 
 ## Quick Start
 
+### What it needs
+
+A **JDK 8 or newer** (any vendor, up to the latest; not only a JRE: Lyn compiles your pages with its `javac`), and the
+`sqlite3` program for the SQLite database of a new app. With another database you need its JDBC driver instead.
+
 ```bash
-# Scaffold a new project
-./bin/lynj new myapp
-
-# Start standalone JDK HttpServer + Lyn Studio
-./bin/lynj serve myapp --port 8080
-
-# Or run the included zero-JS Drag-and-Drop TaskBoard showcase
-./bin/lynj serve examples/taskboard --port 8080
+sudo apt install git default-jdk-headless sqlite3     # Ubuntu, Debian
+brew install openjdk                                  # macOS, which has git and sqlite3; follow what brew says about PATH
 ```
 
-Open `http://127.0.0.1:8080/` for the app, `http://127.0.0.1:8080/_lyn/studio` for **Lyn Studio**, and `http://127.0.0.1:8080/_lyn/admin` for **Lyn Admin**.
+### Install
+
+```bash
+git clone --branch v0.8.0 https://github.com/lynjsx/lyn-java.git ~/lyn-java
+mkdir -p ~/.local/bin && ln -s ~/lyn-java/bin/lynj ~/.local/bin/lynj
+export PATH="$HOME/.local/bin:$PATH"          # and the same line in ~/.profile or ~/.zshrc
+lynj version
+```
+
+The first `lynj` compiles Lyn itself, which takes some seconds.
+
+### A new app
+
+```bash
+lynj new my-app
+cd my-app
+lynj migrate
+lynj serve
+```
+
+`lynj new` prints these steps too, written for your machine. Open http://127.0.0.1:8080/ for the app and
+http://127.0.0.1:8080/_lyn/studio for **Lyn Studio**. The app has a sign-up, a sign-in and a page for people who are signed in;
+`lynj new my-app --minimal` has pages only, `--api` endpoints only, and `--saas` has projects and settings too.
+
+**Lyn Admin** is at http://127.0.0.1:8080/_lyn/admin. To look at an example first: `lynj serve ~/lyn-java/examples/taskboard`.
+The [Getting Started](docs/getting-started.md) guide goes on from here.
 
 ## Application Admin Console (`/_lyn/admin`) & Granular RBAC
 
@@ -92,10 +116,10 @@ For AI coding assistants and LLMs, see [llms.txt](llms.txt).
 
 | Guide | Topic |
 |---|---|
-| [Getting Started](docs/getting-started.md) | Requirements (JDK 8–latest), Maven/JAR install, project layout |
+| [Getting Started](docs/getting-started.md) | Requirements (JDK 8–latest), install, the first app, project layout, deploying, Maven |
 | [Project Structure & lyn.json](docs/project-structure.md) | The folders and settings every Lyn port shares, `lynj new`, upgrading older projects |
 | [Common Snippets](docs/snippets.md) | Copy-pasteable `.lynj` & Java patterns |
-| [CLI Reference](docs/cli.md) | `lynj new`, `serve`, `check`, `list`, `compile`, `queue:work`, `lsp` |
+| [CLI Reference](docs/cli.md) | `lynj new`, `serve`, `check`, `build`, `migrate`, `make:*`, `make:crud`, `queue:work`, `lsp` |
 | [Components & State](docs/components.md) | `state()`, derived expressions, `call()`, HTML5 DnD, `zIndexNext()` |
 | [Pages, Layouts & SPA](docs/pages.md) | File routing, `[id].lynj`, `layout.lynj`, reactive `Page.*`, `navigate()` |
 | [UI Components](docs/ui-components.md) | Pre-built `DataTable`, `VirtualList`, `CrudPanel`, `Pagination`: beginner-friendly guide with use cases, saving to a database, customizing and troubleshooting; `lynj ui:add`, shareable bundles |

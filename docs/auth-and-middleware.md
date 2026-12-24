@@ -71,6 +71,8 @@ boolean valid = LynAuth.verifyCsrf(sessionCsrf, req.header("x-csrf-token"));
 
 ## Sign-in (`LynAuth.attempt`)
 
+An app made with `lynj new` (or `--saas`) has this already, with a sign-up: `app/Accounts.java`, `ui/api/account.lynj`, `ui/pages/login.lynj` and `ui/pages/register.lynj`. For an app without it:
+
 ```java
 @Route(value = "/login", methods = {"POST"})
 public LynResponse login(String email, String password, LynRequest req) {
@@ -200,7 +202,7 @@ Put guards directly above the method. A guard that could never run is a compile 
 
 Prefer guards to comparing `req.path` in middleware. If you do compare paths: `req.path` never ends with a slash (`/admin/` arrives as `/admin`), and Admin Console calls go to `/_lyn/admin/api/...`, not to the function's own address.
 
-Guests get `401`, or a redirect to `login_path` (from `lyn.json`) with `?next=` when you set one. Signed-in users without the ability get `403`. When sending users back to `next`, use `Page.redirectLocal(next)` in a page and `LynResponse.redirectLocal(next, 303)` in an endpoint: both only follow same-site paths, so they can't be an open redirect. (`LynResponse.redirect` goes wherever it is told, another site included.) (`Page.redirect` itself also refuses other sites; see [Pages](pages.md).)
+Guests of a page are sent to `/login` with `?next=` when the app has that page, or to `login_path` of `lyn.json`; without either they get `401`, as endpoints and server functions always answer. Signed-in users without the ability get `403`. When sending users back to `next`, use `Page.redirectLocal(next)` in a page and `LynResponse.redirectLocal(next, 303)` in an endpoint: both only follow same-site paths, so they can't be an open redirect. (`LynResponse.redirect` goes wherever it is told, another site included.) (`Page.redirect` itself also refuses other sites; see [Pages](pages.md).)
 
 Register a custom ability/role checker on `ServerRegistry`:
 

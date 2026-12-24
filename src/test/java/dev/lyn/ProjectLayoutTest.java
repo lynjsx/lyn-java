@@ -140,9 +140,13 @@ public final class ProjectLayoutTest {
     private static void newApp() throws Exception {
         Path root = temp(), dir = root.resolve("my-shop");
         Ran made = done(cli("new", dir), "lynj new");
-        ok(made.out.contains("Created Lyn Java app in " + dir) && made.out.contains("http://127.0.0.1:8080/"), "says where and how to start it: " + made);
+        ok(made.out.contains("Created a new Lyn Java app in " + dir) && made.out.contains("http://127.0.0.1:8080/"), "says where and how to start it: " + made);
+        eq(Java8.listOf(".env", ".gitignore", "app/Accounts.java", "app/AppSetup.java", "database/migrations/.gitkeep", "database/migrations/M2026_01_01_000001_create_users.java", "lyn.json",
+            "public/style.css", "ui/api/account.lynj", "ui/components/Counter.lynj", "ui/pages/dashboard.lynj", "ui/pages/index.lynj", "ui/pages/layout.lynj", "ui/pages/login.lynj",
+            "ui/pages/not_found.lynj", "ui/pages/register.lynj"), filesOf(dir), "exactly the standard layout");
+        done(cli("new", root.resolve("small"), "--minimal"), "a small one");
         eq(Java8.listOf(".env", ".gitignore", "app/AppSetup.java", "database/migrations/.gitkeep", "lyn.json", "public/style.css", "ui/components/Counter.lynj",
-            "ui/pages/index.lynj", "ui/pages/layout.lynj", "ui/pages/not_found.lynj"), filesOf(dir), "exactly the standard layout");
+            "ui/pages/index.lynj", "ui/pages/layout.lynj", "ui/pages/not_found.lynj"), filesOf(root.resolve("small")), "--minimal has no accounts");
 
         Map<String, Object> json = LynJson.parseObject(Java8.readString(dir.resolve("lyn.json")));
         eq("{\"name\":\"My Shop\",\"sources\":{\"ui\":\"\"},\"pages\":\"ui/pages\",\"components\":\"ui/components\",\"extension\":\"lynj\",\"public\":\"public\",\"cache\":\".lyn-cache\","
@@ -194,7 +198,7 @@ public final class ProjectLayoutTest {
             eq(n[1], LynEnv.get("APP_NAME"), "APP_NAME of " + n[0]);
             LynEnv.clear();
             Ran check = done(cli("check", dir), "the pages of " + n[0]);
-            ok(check.out.contains("4 source files compiled cleanly"), n[0] + ": " + check);
+            ok(check.out.contains("8 source files compiled cleanly"), n[0] + ": " + check);
             LynAppTester t = LynAppTester.fromDir(dir);
             String shown = n[1].replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;").replace("{", "&#123;").replace("}", "&#125;");
             t.get("/").assertOk().assertSee("Welcome to " + shown.replaceAll("\\s+", " "));
@@ -205,24 +209,18 @@ public final class ProjectLayoutTest {
 
     private static void newInAFolderWithFiles() throws Exception {
         Path dir = project("lyn.json", "{\"name\":\"Mine\",\"port\":9999}", ".env", "APP_KEY=mine\n", "ui/pages/index.lynj", PAGE);
-        Ran r = done(cli("new", dir), "lynj new in a folder with files");
-        for (String kept : new String[] { "lyn.json", ".env", "ui/pages/index.lynj" }) ok(r.out.contains("Kept existing " + dir.resolve(kept)), "says it kept " + kept + ": " + r);
-        eq("{\"name\":\"Mine\",\"port\":9999}", Java8.readString(dir.resolve("lyn.json")), "lyn.json as it was");
-        eq("APP_KEY=mine\n", Java8.readString(dir.resolve(".env")), ".env as it was");
-        ok(Files.exists(dir.resolve("app/AppSetup.java")), "the missing files are added");
-        eq(10, filesOf(dir).size(), "and only those");
         List<String> before = filesOf(dir);
-        done(cli("new", dir), "a second time");
+        failed(cli("new", dir), "There are files in " + dir + " already", "lynj new in a folder with files");
         eq(before, filesOf(dir), "changes nothing");
-        // A link in the way is kept too, never written through
+        // A link counts too, also one that leads nowhere: it is never written through
         Path outside = temp().resolve("outside.txt"), linked = temp();
         Files.createSymbolicLink(linked.resolve(".gitignore"), outside);
-        done(cli("new", linked), "lynj new with a dangling link in the folder");
+        failed(cli("new", linked), "There are files in", "lynj new with a dangling link in the folder");
         ok(!Files.exists(outside), "nothing is written through the link");
 
         failed(cli("new"), "Usage: lynj new", "lynj new without a name");
         failed(cli("new", ""), "Usage: lynj new", "lynj new with an empty name");
-        failed(cli("new", "--help"), "Usage: lynj new", "lynj new --help");
+        ok(done(cli("new", "--help"), "lynj new --help").out.contains("Usage: lynj new"), "lynj new --help");
         ok(!Files.exists(Paths.get("--help")), "makes no folder of that name");
         Path file = project("a-file", "x").resolve("a-file");
         failed(cli("new", file), "is a file, not a folder", "lynj new where a file is");
@@ -239,7 +237,7 @@ public final class ProjectLayoutTest {
     private static void standardKeys() throws Exception {
         LynConfig none = LynConfig.load(temp());
         eq(null, none.name, "no name");
-        eq("Lyn Java App", none.title, "a page's title without one");
+        eq(LynConfig.titleOf(none.root), none.title, "a page's title without one is the folder's name");
         eq(none.root.resolve("ui"), none.uiDir, "sources");
         eq(none.root.resolve("ui/pages"), none.pagesDir(), "pages");
         eq(none.root.resolve("ui/components"), none.componentsDir(), "components");
@@ -579,14 +577,14 @@ public final class ProjectLayoutTest {
         }
         for (String name : new String[] { "create_notes", "add_done_to_notes", "tidy_up" }) done(cli("make:migration", name, "--dir", dir), "make:migration " + name);
         try (Stream<Path> s = Files.list(dir.resolve("db/changes"))) {
-            for (Path p : s.collect(Collectors.toList())) ok(p.getFileName().toString().matches("M\\d{14}_(create_notes|add_done_to_notes|tidy_up)\\.java"), "in the migrations folder: " + p.getFileName());
+            for (Path p : s.collect(Collectors.toList())) ok(p.getFileName().toString().matches("M\\d{4}_\\d\\d_\\d\\d_\\d{6}_(create_notes|add_done_to_notes|tidy_up)\\.java"), "in the migrations folder: " + p.getFileName());
         }
         for (String[] bad : new String[][] { { "make:page", "../x" }, { "make:page", "/" }, { "make:component", "lower" }, { "make:component", "../X" }, { "make:endpoint", "a/b" }, { "make:job", "x.y" },
             { "make:migration", "Drop Table" }, { "make:middleware", "" } }) {
             eq(1, cli(bad[0], bad[1], "--dir", dir).code, String.join(" ", bad) + " is refused");
         }
         failed(cli("make:page"), "Usage: lynj make:", "make:page without a name");
-        failed(cli("make:nothing", "X"), "Unknown generator make:nothing", "an unknown generator");
+        failed(cli("make:nothing", "X"), "Unknown command make:nothing", "an unknown generator");
         done(cli("check", dir), "everything generated compiles");
         reset();
     }
@@ -628,7 +626,7 @@ public final class ProjectLayoutTest {
         db.execute("INSERT INTO users (id, name, email, password_hash, role, remember_token, api_key, salt, otp, permissions) VALUES (1, 'Ada', 'ada@example.com', 'HIDDEN-1', 'HIDDEN-2', 'HIDDEN-3', 'HIDDEN-4', 'HIDDEN-5', 'HIDDEN-6', 'HIDDEN-7');");
         Path file = dir.resolve("ui/pages/users.lynj");
         for (String how : new String[] { "", "--virtual" }) {
-            Ran made = done(how.isEmpty() ? cli("ui:crud", "User", dir) : cli("ui:crud", "User", dir, how, "--force"), "ui:crud users " + how);
+            Ran made = done(how.isEmpty() ? cli("ui:crud", "User", dir, "--public") : cli("ui:crud", "User", dir, how, "--public", "--force"), "ui:crud users " + how);
             ok(made.out.contains("(name, email, author, age, team)"), "the columns: " + made.out);
             String source = Java8.readString(file);
             TestKit.has(source, "// Left out, as they hold secrets or rights: password_hash (can't be empty), role, is_admin, remember_token, api_key, salt, otp, permissions.\n", "named in the page");
@@ -654,7 +652,7 @@ public final class ProjectLayoutTest {
         TestKit.hasNot(added, "HIDDEN", "still not answered");
         t.app().project().close();
 
-        done(cli("ui:crud", "User", dir, "--fields=name:string,role:string", "--force"), "columns the developer names");
+        done(cli("ui:crud", "User", dir, "--fields=name:string,role:string", "--public", "--force"), "columns the developer names");
         TestKit.hasNot(Java8.readString(file), "Left out", "nothing is left out then");
         t = LynAppTester.fromDir(dir);
         TestKit.has(t.rpc("listUsers").assertOk().body(), "HIDDEN-2", "theirs to show");
@@ -667,7 +665,7 @@ public final class ProjectLayoutTest {
         TestKit.hasNot(Java8.readString(dir.resolve("ui/pages/plains.lynj")), "Left out", "author and keyboard are none");
         failed(cli("ui:crud", "Vault", dir), "(secret, odd token_x___)", "a table of secrets alone");
         ok(!Files.exists(dir.resolve("ui/pages/vaults.lynj")), "no page written");
-        done(cli("ui:crud", "Odd", dir), "a column's name can't end the comment");
+        done(cli("ui:crud", "Odd", dir, "--public"), "a column's name can't end the comment");
         TestKit.has(Java8.readString(dir.resolve("ui/pages/odds.lynj")), "rights: a token_x___.\n", "made harmless");
         t = LynAppTester.fromDir(dir);
         t.rpc("saveOdd", Java8.linkedMap("amount", 5)).assertOk();
@@ -683,7 +681,7 @@ public final class ProjectLayoutTest {
         db.execute("CREATE TRIGGER coins_kept BEFORE DELETE ON coins WHEN old.name = 'kept' BEGIN SELECT RAISE(IGNORE); END;");
         db.execute("CREATE TRIGGER coins_same BEFORE UPDATE ON coins WHEN new.name = 'no' BEGIN SELECT RAISE(IGNORE); END;");
         db.execute("CREATE TRIGGER coins_out BEFORE INSERT ON coins WHEN new.name = 'no' BEGIN SELECT RAISE(IGNORE); END;");
-        done(cli("ui:crud", "Coin", dir), "ui:crud coins");
+        done(cli("ui:crud", "Coin", dir, "--public"), "ui:crud coins");
         LynAppTester t = LynAppTester.fromDir(dir);
         String page = t.get("/coins").assertOk().body(), rows = t.rpc("listCoins").assertOk().body();
         for (String sent : new String[] { page, rows }) {
@@ -732,10 +730,10 @@ public final class ProjectLayoutTest {
 
     private static void crudAndOnlineComponents() throws Exception {
         Path dir = project("lyn.json", "{\"database\":\"database/app.sqlite\"}");
-        failed(cli("ui:crud"), "Usage: lynj ui:crud", "ui:crud without a model");
+        failed(cli("ui:crud"), "Usage: lynj make:crud", "ui:crud without a model");
         Ran r = done(cli("ui:crud", "Book", dir, "--fields=title:string,price:float,mail:email,copies:int:nullable"), "ui:crud");
         ok(r.out.contains("ui/pages/books.lynj".replace('/', File.separatorChar)) && r.out.contains("/books: Paginated DataTable over the table \"books\" (title, price, mail, copies)"), "says what it wrote: " + r);
-        ok(r.out.contains("_create_books.java") && r.out.contains("make it with lynj migrate " + dir), "and the migration of the table: " + r);
+        ok(r.out.contains("_create_books.java") && r.out.contains(" migrate '" + dir + "'"), "and the migration of the table: " + r);
         ok(done(cli("migrate", dir), "lynj migrate").out.contains("_create_books"), "which lynj migrate runs");
         eq(Arrays.asList("id", "title", "price", "mail", "copies", "created_at", "updated_at"), LynDb.connection().columns("books"), "makes the table");
         failed(cli("ui:crud", "Book", dir), "already exists", "ui:crud twice");
@@ -746,7 +744,7 @@ public final class ProjectLayoutTest {
         Files.delete(dir.resolve("ui/pages/xcats.lynj"));
         // With the table there and no --fields: a field per column, but the key and the times
         LynDb.connection().execute("CREATE TABLE stories (id INTEGER PRIMARY KEY, title VARCHAR(80) NOT NULL, words INTEGER, price DECIMAL(8,2), live BOOLEAN NOT NULL, \"odd name\" TEXT, created_at TEXT, updated_at TEXT);");
-        ok(done(cli("ui:crud", "Story", dir), "ui:crud from the table").out.contains("(title, words, price, live)"), "the table's columns");
+        ok(done(cli("ui:crud", "Story", dir, "--public"), "ui:crud from the table").out.contains("(title, words, price, live)"), "the table's columns");
         LynAppTester t = LynAppTester.fromDir(dir);
         t.rpc("saveStory", Java8.linkedMap("title", "Ünï ☕ </script>", "words", 9, "price", 1.5, "live", true)).assertOk().assertJsonPath("result.title", "Ünï ☕ </script>");
         t.rpc("saveStory", Java8.linkedMap("title", "x", "words", "many", "live", true)).assertStatus(422);
