@@ -501,7 +501,9 @@
         if (m === 'toString') return String(r);
         if (m === 'compareTo') return r === a[0] ? 0 : (r ? 1 : -1);
       }
-      if (out !== undefined || (typeof r !== 'string' && (Array.isArray(r) || isPlainMap(r)) && ['add', 'clear', 'sort', 'forEach', 'putAll'].includes(m))) {
+      // (the methods of a list or a map that give nothing back; a map has no add: that is the error below)
+      const nothing = Array.isArray(r) ? ['add', 'clear', 'sort', 'forEach'] : isPlainMap(r) ? ['clear', 'forEach', 'putAll'] : [];
+      if (out !== undefined || nothing.includes(m)) {
         return out === undefined ? null : out;
       }
       const f = r[m];

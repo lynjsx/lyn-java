@@ -2,7 +2,8 @@
 # Builds Lyn Java from scratch and runs the full test suite (dev.lyn.LynJavaTestSuite), which also runs the
 # browser-runtime tests in Node. Uses $JAVA_HOME when set, else java/javac on PATH. Needs node and sqlite3 on PATH.
 #
-#   bin/test
+#   bin/test                                       # everything
+#   bin/test dev.lyn.studio.RemoteDemoTest ...     # only these classes
 #
 # Main sources compile to Java 8 bytecode (--release 8; -source/-target 8 on a JDK 8 javac). Output goes to
 # build/test-run/, which is recreated every run, so a class deleted from src/ can't linger.
@@ -47,6 +48,14 @@ find src/test/java -name '*.java' > "$OUT/test-sources.txt"
 # shellcheck disable=SC2086
 "$JAVAC_BIN" $RELEASE -encoding UTF-8 -nowarn -Xlint:-options -cp "$CLASSES" -d "$TEST_CLASSES" @"$OUT/test-sources.txt"
 
+# One folder for the temporary files of the whole run, tests' servers and other programs included. It is removed however
+# this ends (Java takes no notice of TMPDIR on macOS). A server that is just stopping may still write: try again then.
+RUN_TMP="$(mktemp -d "${TMPDIR:-/tmp}/lyn-java-test.XXXXXX")"
+trap 'rm -rf "$RUN_TMP" 2>/dev/null || { sleep 2; rm -rf "$RUN_TMP"; }' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export TMPDIR="$RUN_TMP"
+
 # LYN_TEST_JAVA_OPTS: more options for the JVM that runs the tests (bin/coverage adds its agent)
 # shellcheck disable=SC2086
-exec "$JAVA_BIN" ${LYN_TEST_JAVA_OPTS:-} -cp "$CLASSES:$TEST_CLASSES" dev.lyn.LynJavaTestSuite "$@"
+"$JAVA_BIN" ${LYN_TEST_JAVA_OPTS:-} "-Djava.io.tmpdir=$RUN_TMP" -cp "$CLASSES:$TEST_CLASSES" dev.lyn.LynJavaTestSuite "$@"

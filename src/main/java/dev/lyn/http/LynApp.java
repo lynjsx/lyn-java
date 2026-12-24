@@ -7,8 +7,12 @@ import dev.lyn.admin.AdminPanel;
 import dev.lyn.auth.LynAuth;
 import dev.lyn.compiler.Analyzer.Param;
 import dev.lyn.compiler.Analyzer.PermissionAnn;
+import dev.lyn.db.LynDb;
 import dev.lyn.json.LynJson;
 import dev.lyn.runtime.*;
+import dev.lyn.studio.Impersonation;
+import dev.lyn.studio.Mask;
+import dev.lyn.studio.Profiler;
 import dev.lyn.util.Java8;
 import dev.lyn.util.LogText;
 
@@ -48,8 +52,10 @@ public final class LynApp {
 
     private final LynConfig config;
     private final LynProject project;
-    private final LynStudio.RequestProfiler profiler = new LynStudio.RequestProfiler();
+    private final Profiler profiler = new Profiler();
     private final LynStudio studio;
+    /** app.studio(guard) turned Studio on, whatever the environment. */
+    private volatile boolean studioOpened;
     private volatile AdminPanel adminPanel;
     private final List<Middleware> middlewares = new ArrayList<>();
 
@@ -60,19 +66,33 @@ public final class LynApp {
     public LynApp(LynConfig config, LynProject project) {
         this.config = config;
         this.project = project;
-        this.studio = new LynStudio(project, profiler);
+        profiler.recordCompile(project.lastBuildMs(), project.compiledFiles().size(), project.compiledFiles().size());
+        this.studio = new LynStudio(project, profiler).app(this::middlewareNames, this::effectiveUser);
         if (config.dev && !LynConfig.isProductionEnv()) {
             this.adminPanel = new AdminPanel(project, AdminPanel.config()
-                .title("Lyn Admin")
+                .defaultTitle(adminTitle())
                 .allowLoopbackDev(true)
                 .rpcPath(config.rpcPath)
-                .studioUrl(() -> config.studioEnabled() ? "/_lyn/studio" : null)
+                .studioUrl(() -> studioOn() ? LynStudio.PREFIX : null)
+                .middleware(this::withRouteMiddleware)
             );
         }
         runBootstrap();
+        connectProjectDatabase();
     }
 
-    /** The class lyn.json's "bootstrap" names, or src/AppSetup.java (package dev.lyn.compiled) by convention. */
+    /**
+     * lyn.json's "database", when the bootstrap connected none: the SQLite file becomes LynDb's default connection,
+     * opened on the first query (it runs the sqlite3 command-line program, or a SQLite JDBC driver on the classpath).
+     */
+    private void connectProjectDatabase() {
+        if (config.database != null && !LynDb.hasConnection() && LynDb.sqliteAvailable()) {
+            final Path file = config.database;
+            LynDb.register("default", LynDb.Dialect.SQLITE, () -> LynDb.openSqlite(file.toString()));
+        }
+    }
+
+    /** The class lyn.json's "bootstrap" names, or app/AppSetup.java (package dev.lyn.compiled) by convention. */
     public static final String DEFAULT_BOOTSTRAP = "dev.lyn.compiled.AppSetup";
 
     /**
@@ -81,12 +101,12 @@ public final class LynApp {
      * lyn.json names but that can't be found or run stops startup; the default name is optional.
      */
     private void runBootstrap() {
-        String name = config.bootstrap != null && !config.bootstrap.trim().isEmpty() ? config.bootstrap.trim() : null;
+        String name = project.bootstrapClass();
         Class<?> cls = project.projectClass(name != null ? name : DEFAULT_BOOTSTRAP);
         if (cls == null) {
             if (name == null) return;
             throw new IllegalStateException("lyn.json \"bootstrap\": no class " + name
-                + " in src/ (put it in src/ with its package, e.g. src/AppSetup.java with package dev.lyn.compiled;)");
+                + " in app/ (put it in app/ with its package, e.g. app/AppSetup.java with package dev.lyn.compiled;)");
         }
         java.lang.reflect.Method configure;
         try {
@@ -116,6 +136,26 @@ public final class LynApp {
     public LynConfig config() { return config; }
     public LynProject project() { return project; }
     public LynStudio studio() { return studio; }
+
+    /**
+     * Opens Lyn Studio at {@code /_lyn/studio} to the requests {@code guard} returns true for, wherever they come from
+     * and in production too. Studio runs SQL, signs in as other users and writes files, so the guard must ask for more
+     * than a signed-in user: {@code app.studio(req -> LynAuth.can("studio"))}. With {@code allowedHosts}, it answers
+     * only at those host names.
+     */
+    public LynApp studio(java.util.function.Predicate<LynRequest> guard, String... allowedHosts) {
+        if (guard == null) throw new IllegalArgumentException("app.studio(guard) needs a guard: it opens Studio to other computers");
+        studio.guard(guard).allowedHosts(Arrays.asList(allowedHosts));
+        studioOpened = true;
+        return this;
+    }
+
+    private boolean studioOn() { return studioOpened || config.studioEnabled(); }
+
+    private static boolean isStudio(String path) { return path.equals(LynStudio.PREFIX) || path.startsWith(LynStudio.PREFIX + "/"); }
+
+    /** "<name> Admin" when lyn.json names the app. */
+    private String adminTitle() { return config.name == null || config.name.trim().isEmpty() ? "Lyn Admin" : config.name.trim() + " Admin"; }
     public AdminPanel adminPanel() { return adminPanel; }
 
     /**
@@ -143,7 +183,9 @@ public final class LynApp {
             c.allowLoopbackDev(true);
         }
         c.rpcPath(config.rpcPath);
-        c.studioUrl(() -> config.studioEnabled() ? "/_lyn/studio" : null);
+        c.studioUrl(() -> studioOn() ? LynStudio.PREFIX : null);
+        c.defaultTitle(adminTitle());
+        c.middleware(this::withRouteMiddleware);
         this.adminPanel = new AdminPanel(project, c);
         return this;
     }
@@ -171,7 +213,7 @@ public final class LynApp {
         return this;
     }
 
-    /** A @Middleware entry: a registered name, or "AuditLog.class" (a class from src/ implementing Middleware). */
+    /** A @Middleware entry: a registered name, or "AuditLog.class" (a class from app/ implementing Middleware). */
     private Middleware resolveMiddleware(String name) {
         Middleware mw = namedMiddleware.get(name);
         if (mw != null) return mw;
@@ -193,7 +235,7 @@ public final class LynApp {
                 }
                 return mw;
             }
-            throw new IllegalStateException("@Middleware(" + name + "): no class " + cn + " in src/ that implements LynApp.Middleware");
+            throw new IllegalStateException("@Middleware(" + name + "): no class " + cn + " in app/ that implements LynApp.Middleware");
         }
         // Fail closed: a route that names a middleware nobody registered must not run without it
         throw new IllegalStateException("@Middleware(\"" + name + "\"): no middleware has this name; register it in AppSetup with app.middleware(\"" + name + "\", (req, next) -> ...)");
@@ -230,26 +272,63 @@ public final class LynApp {
         return box[0];
     }
 
-    public static Middleware sessionMiddleware(String cookieName) {
-        String cn = cookieName == null ? "lyn_session" : cookieName;
-        Pattern pat = Pattern.compile("(?:^|;\\s*)" + Pattern.quote(cn) + "=([^;]+)");
-        return (req, next) -> {
+    /**
+     * Signs in the user of the session cookie ({@code null}: the one LynAuth.startSession sets), or of an
+     * {@code Authorization: Bearer} token from LynAuth.issueApiToken.
+     */
+    public static Middleware sessionMiddleware(String cookieName) { return new SessionMiddleware(cookieName); }
+
+    private static final class SessionMiddleware implements Middleware {
+        private final String cookieName;
+        private final Pattern cookie;
+
+        SessionMiddleware(String cookieName) {
+            this.cookieName = cookieName;
+            this.cookie = Pattern.compile("(?:^|;\\s*)" + Pattern.quote(cookieName == null ? LynAuth.SESSION_COOKIE : cookieName) + "=([^;]+)");
+        }
+
+        @Override
+        public LynResponse apply(LynRequest req, Function<LynRequest, LynResponse> next) {
             String hdr = req.header("cookie");
             if (hdr != null) {
-                Matcher m = pat.matcher(hdr);
+                Matcher m = cookie.matcher(hdr);
                 if (m.find()) {
                     Map<String, Object> data = LynAuth.decodeSession(m.group(1));
-                    if (data != null) req.user = data;
+                    if (data != null) signIn(req, data);
                 }
             }
             String authz = req.header("authorization");
             if (req.user == null && authz != null && authz.regionMatches(true, 0, "Bearer ", 0, 7)) {
                 // API clients: a token from LynAuth.issueApiToken (no cookie, so no CSRF to fear)
                 Map<String, Object> data = LynAuth.verifyToken(LynAuth.PURPOSE_API, authz.substring(7).trim());
-                if (data != null) req.user = data;
+                if (data != null) signIn(req, data);
             }
             return next.apply(req);
-        };
+        }
+
+        /** While Studio's "sign in as" is on, the session's user is the one behind it. */
+        private static void signIn(LynRequest req, Map<String, Object> user) {
+            if (req.impersonated != null) req.impersonator = user;
+            else req.user = user;
+        }
+
+        @Override public String toString() { return cookieName == null ? "LynApp.sessionMiddleware" : "LynApp.sessionMiddleware(\"" + cookieName + "\")"; }
+    }
+
+    /** What Studio calls the middlewares of use(): their class, or their own toString. */
+    private List<String> middlewareNames() {
+        List<String> out = new ArrayList<>();
+        for (Middleware mw : middlewares) {
+            String cls = mw.getClass().getName(), own = String.valueOf(mw);
+            if (!own.startsWith(cls + "@")) {
+                out.add(own);
+                continue;
+            }
+            int lambda = cls.indexOf("$$Lambda");
+            String name = (lambda >= 0 ? cls.substring(0, lambda) : cls).replaceFirst("\\Adev\\.lyn\\.compiled\\.", "").replace('$', '.');
+            out.add(lambda >= 0 ? name + " (lambda)" : name);
+        }
+        return out;
     }
 
     public LynResponse handle(LynRequest req) {
@@ -277,6 +356,18 @@ public final class LynApp {
         long t0 = System.nanoTime();
         resolveClient(req, config.trustedProxies);
 
+        boolean studioPath = isStudio(req.path), on = studioOn();
+        // Studio's "sign in as": the user it chose, before the app's middleware looks for one
+        if (on) Impersonation.apply(req);
+        boolean recorded = on && !studioPath && !req.path.startsWith("/_lyn/admin")
+            && !req.path.startsWith("/_lyn/assets") && !req.path.equals("/_lyn/hmr");
+        Runnable stopRecording = null;
+        if (recorded) {
+            req.trace = new Profiler.Details();
+            req.trace.queries = new ArrayList<>();
+            stopRecording = LynDb.recordQueries(req.trace.queries);
+        }
+
         LynResponse res;
         try {
             if (req.path.equals("/_lyn/hmr")) {
@@ -291,8 +382,9 @@ public final class LynApp {
                 if (limit > 0 && req.rawBytes.length > limit) {
                     res = LynResponse.json(Java8.linkedMap("ok", false, "error", "Request body too large"), 413);
                 } else {
-                    if (config.hmrEnabled() && !req.path.startsWith("/_lyn/assets/")) {
-                        project.reloadIfChanged();
+                    // Studio compiles by itself: its page and Diagnostics must open while a file doesn't compile
+                    if (config.hmrEnabled() && !req.path.startsWith("/_lyn/assets/") && !(on && studioPath) && project.reloadIfChanged()) {
+                        profiler.recordCompile(project.lastBuildMs(), project.compiledFiles().size(), project.compiledFiles().size());
                     }
                     Function<LynRequest, LynResponse> chain = this::dispatch;
                     for (int i = middlewares.size() - 1; i >= 0; i--) {
@@ -304,7 +396,10 @@ public final class LynApp {
                 }
             }
         } catch (Throwable err) {
+            traceError(req, err);
             res = handleError(err, req);
+        } finally {
+            if (stopRecording != null) stopRecording.run();
         }
         res = hardenResponse(res, req);
         if (config.hstsMaxAge > 0 && req.secure) {
@@ -312,11 +407,23 @@ public final class LynApp {
         }
 
         double ms = (System.nanoTime() - t0) / 1_000_000.0;
-        if (!req.path.startsWith("/_lyn/studio") && !req.path.startsWith("/_lyn/admin")
-            && !req.path.startsWith("/_lyn/assets") && !req.path.equals("/_lyn/hmr")) {
-            profiler.record(req.method, req.path, res.status, ms);
-        }
+        if (recorded) profiler.record(req, res, ms, req.trace, project.serverRegistry());
         return res;
+    }
+
+    /** Notes an unexpected error for the profiler; a 404 or a failed validation is an answer, not an error. */
+    private static void traceError(LynRequest req, Throwable err) {
+        if (req.trace == null || err instanceof ValidationError || (err instanceof HttpError && ((HttpError) err).status < 500)) return;
+        req.trace.error = err.getMessage() != null ? err.getMessage() : err.toString();
+    }
+
+    private static void traceRoute(LynRequest req, String kind, String pattern, String handler, Map<String, String> params) {
+        if (req.trace != null) req.trace.route = Java8.linkedMap("kind", kind, "pattern", pattern, "handler", handler,
+            "params", params == null ? new LinkedHashMap<String, String>() : params);
+    }
+
+    private static void traceContext(LynRequest req, ComponentContext ctx) {
+        if (req.trace != null && ctx != null) req.trace.context = ctx.contextStore().all();
     }
 
     /** Default security headers (never overriding the app's own) and CRLF-safe header values. */
@@ -504,29 +611,6 @@ public final class LynApp {
     }
 
     /**
-     * Studio answers only a local developer: dev mode, a visitor at this computer ({@link LocalVisitor}) and a local
-     * Host name (DNS rebinding sends the attacker's name). {@code studio_remote} lifts both.
-     */
-    private boolean studioAllowed(LynRequest req) {
-        if (!config.studioEnabled()) return false;
-        if (config.studioRemote) return true;
-        if (!LocalVisitor.isLocal(req)) return false;
-        // Another site's page (a link, an <img>, a form, a script tag) never reaches Studio, GET included
-        String site = req.header("sec-fetch-site");
-        if (site != null && site.trim().equalsIgnoreCase("cross-site")) return false;
-        String origin = req.header("origin");
-        if (origin != null) {
-            try {
-                java.net.URI o = new java.net.URI(origin.trim());
-                if (o.getHost() == null || !isLocalHostHeader(o.getHost(), config.studioHosts)) return false;
-            } catch (java.net.URISyntaxException e) {
-                return false;
-            }
-        }
-        return isLocalHostHeader(req.header("host"), config.studioHosts);
-    }
-
-    /**
      * HMR answers only a local developer in dev mode (never in production): dev enabled, non-production
      * environment, a visitor at this computer, local Host header, and no cross-site Origin / Sec-Fetch-Site.
      */
@@ -556,6 +640,13 @@ public final class LynApp {
     private LynResponse dispatch(LynRequest req) {
         String path = req.path;
         String method = req.method;
+        if (req.impersonated != null) {
+            // An app's own middleware may have put its user in place of the one chosen in Studio
+            if (req.user != req.impersonated) req.impersonator = req.user;
+            else if (req.impersonator == null) req.impersonator = LynAuth.user(); // ...or signed it in with LynAuth.login()
+            req.user = req.impersonated;
+            LynAuth.login(req.impersonated);
+        }
 
         if (path.equals("/_lyn/health")) {
             Map<String, Object> h = new LinkedHashMap<>();
@@ -577,14 +668,7 @@ public final class LynApp {
             return serveSignedFile(req);
         }
 
-        if ((path.equals("/_lyn/studio") || path.startsWith("/_lyn/studio/")) && studioAllowed(req)) {
-            if (!isSafeMethod(method)) {
-                if (isCrossSite(req) || !"1".equals(req.header("x-lyn-studio"))) {
-                    return forbidden("Studio actions require the X-Lyn-Studio header from the same site");
-                }
-            }
-            return studio.handle(req);
-        }
+        if (studioOn() && isStudio(path)) return studio.handle(req); // its own checks: see LynStudio.refusal
 
         Matcher am = ASSET_RE.matcher(path);
         if (method.equals("GET") && am.matches()) {
@@ -617,6 +701,7 @@ public final class LynApp {
         if (epMatch != null) {
             if (!isSafeMethod(method) && isCrossSite(req)) return forbidden("Cross-site request refused");
             req.routeParams = epMatch.params();
+            traceRoute(req, "endpoint", epMatch.route().pattern(), epMatch.route().name(), epMatch.params());
             return handleEndpoint(epMatch.route(), epMatch.params(), req, effectiveUser(req));
         }
 
@@ -628,11 +713,13 @@ public final class LynApp {
         if (method.equals("GET") || method.equals("HEAD")) {
             Match<PageRoute> pm = project.matchPage(path);
             if (pm != null) {
+                traceRoute(req, "page", pm.route().pattern(), pm.route().comp(), pm.params());
                 Object activeUser = effectiveUser(req);
                 LynResponse denied = checkPageAuth(pm.route(), req, activeUser);
                 if (denied != null) return denied;
                 return withRouteMiddleware(pageMiddleware(pm.route()), req, r -> {
                     RenderResult out = project.renderPage(pm.route(), pm.params(), path, r.query(), activeUser);
+                    traceContext(req, out.ctx());
                     if (out.redirectUrl() != null) {
                         String loc = out.redirectUrl();
                         if (!out.redirectExternal() && !isAllowedRedirect(loc, r)) {
@@ -661,6 +748,15 @@ public final class LynApp {
     }
 
     private Object effectiveUser(LynRequest req) {
+        Object user = findUser(req);
+        if (req.trace != null) {
+            req.trace.user = user;
+            req.trace.impersonating = req.impersonated != null;
+        }
+        return user;
+    }
+
+    private Object findUser(LynRequest req) {
         if (req.user != null) return req.user;
         if (adminPanel != null) {
             Map<String, Object> adminUser = adminPanel.resolveAdminSessionUser(req);
@@ -729,11 +825,17 @@ public final class LynApp {
             Java8.mapOf("Cache-Control", "no-store"));
     }
 
-    /** Error text safe to show a client: HTTP/validation messages always, anything else only in dev. */
-    private String publicErrorMessage(Throwable err) {
+    /** Error text for this visitor: what the app raises for its visitors always, anything else only for the developer. */
+    private String publicErrorMessage(Throwable err, LynRequest req) {
         if (err instanceof HttpError || err instanceof ValidationError) return String.valueOf(err.getMessage());
-        if (config.dev) return err.getMessage() != null ? err.getMessage() : err.toString();
+        if (LocalVisitor.seesErrors(req, config)) return errorDetails(err);
         return "Internal server error";
+    }
+
+    /** What an error tells the developer: its message (its class without one) and where it is, without passwords and keys. */
+    private static String errorDetails(Throwable err) {
+        String msg = err.getMessage() != null ? err.getMessage() : err.toString(), where = LynSourceMap.location(err);
+        return Mask.secrets(Mask.start(where == null ? msg : msg + "\n    at " + where, 64 << 10));
     }
 
     private static final java.security.SecureRandom REF_RNG = new java.security.SecureRandom();
@@ -812,6 +914,7 @@ public final class LynApp {
             if (batch.size() > MAX_BATCH) {
                 return LynResponse.json(Java8.linkedMap("ok", false, "error", "Batch too large (max " + MAX_BATCH + ")"), 413);
             }
+            traceRoute(req, "rpc", config.rpcPath, "batch of " + batch.size(), null);
             List<Map<String, Object>> results = new ArrayList<>();
             for (Object item : batch) {
                 if (!(item instanceof Map<?, ?>)) continue;
@@ -827,7 +930,8 @@ public final class LynApp {
                 } catch (MiddlewareAnswer answered) {
                     results.add(Java8.linkedMap("ok", false, "error", "Refused by middleware", "status", answered.response.status));
                 } catch (Throwable err) {
-                    Map<String, Object> fail = Java8.linkedMap("ok", false, "error", publicErrorMessage(err));
+                    Map<String, Object> fail = Java8.linkedMap("ok", false, "error", publicErrorMessage(err, req));
+                    traceError(req, err);
                     if (!(err instanceof HttpError) && !(err instanceof ValidationError)) fail.put("ref", logUnexpected(err, req));
                     if (err instanceof HttpError) fail.put("status", ((HttpError) err).status);
                     if (err instanceof ValidationError) {
@@ -838,16 +942,20 @@ public final class LynApp {
                     results.add(fail);
                 }
             }
+            traceContext(req, ctx);
             return LynResponse.json(Java8.linkedMap("ok", true, "results", results));
         }
 
         String fn = String.valueOf(payload.get("fn"));
         Object rawArgs = payload.get("args");
+        traceRoute(req, "rpc", config.rpcPath, fn, null);
         Object result;
         try {
             result = ComponentContext.withContext(ctx, () -> invokeRpcPayload(fn, rawArgs, activeUser, req));
         } catch (MiddlewareAnswer answered) {
             return answered.response;
+        } finally {
+            traceContext(req, ctx);
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", true);
@@ -918,8 +1026,8 @@ public final class LynApp {
 
         String accept = req.header("accept");
         if ("1".equals(req.query("stream")) || (accept != null && accept.toLowerCase(Locale.ROOT).contains("text/event-stream"))) {
-            List<Map<String, Object>> events = hub.since(cursor, channels);
-            String data = LynJson.stringify(Java8.linkedMap("cursor", hub.cursor(), "events", events));
+            LiveHub.News news = hub.news(cursor, channels);
+            String data = LynJson.stringify(Java8.linkedMap("cursor", news.cursor, "events", news.events));
             String sse = "event: batch\ndata: " + data + "\n\n";
             return new LynResponse(200, Java8.mapOf(
                 "Content-Type", "text/event-stream; charset=utf-8",
@@ -927,17 +1035,14 @@ public final class LynApp {
             ), sse.getBytes(StandardCharsets.UTF_8));
         }
 
-        String etag = hub.etagFor(channels);
-        String inm = req.header("if-none-match");
-        if (etag.equals(inm) && cursor >= hub.cursor()) {
+        LiveHub.News news = hub.news(cursor, channels);
+        String etag = LiveHub.etagFor(channels, news.cursor);
+        if (etag.equals(req.header("if-none-match")) && cursor >= news.cursor) {
             return new LynResponse(304, Java8.mapOf("ETag", etag, "Cache-Control", "private, no-cache"), new byte[0]);
         }
 
-        // The cursor first: an event that comes between the two reads is in the next answer too, not lost
-        long upTo = hub.cursor();
-        List<Map<String, Object>> events = hub.since(cursor, channels);
         return LynResponse.json(
-            Java8.linkedMap("cursor", upTo, "events", events),
+            Java8.linkedMap("cursor", news.cursor, "events", news.events),
             200,
             Java8.mapOf("ETag", etag, "Cache-Control", "private, no-cache")
         );
@@ -992,6 +1097,7 @@ public final class LynApp {
             }
         });
 
+        traceContext(req, ctx);
         if (res instanceof LynResponse) return (LynResponse) res;
         return LynResponse.json(res);
     }
@@ -1022,7 +1128,7 @@ public final class LynApp {
     }
 
     private LynResponse serveStatic(String path) {
-        if (!Files.isDirectory(config.publicDir) || path.contains("..") || path.indexOf('\0') >= 0 || path.contains("\\")) return null;
+        if (path.contains("..") || path.indexOf('\0') >= 0 || path.contains("\\")) return null;
         // //private/a.txt must not be another name for /private/a.txt, which a middleware may guard
         if (path.contains("//")) return null;
         String rel = path.startsWith("/") ? path.substring(1) : path;
@@ -1038,6 +1144,7 @@ public final class LynApp {
         } catch (InvalidPathException e) {
             return null; // a name this file system can't have
         }
+        // The one look at the disk that every page costs: a file in public/ goes before it, also one that is new
         if (!full.startsWith(pub) || !Files.isRegularFile(full)) return null;
         try {
             // Symlinks must not lead outside public/
@@ -1070,19 +1177,19 @@ public final class LynApp {
             HttpError he = (HttpError) err;
             return LynResponse.json(Java8.linkedMap("ok", false, "error", he.getMessage()), he.status);
         }
-        String msg = err.getMessage() != null ? err.getMessage() : err.toString();
         String ref = logUnexpected(err, req);
-        String where = config.dev ? LynSourceMap.location(err) : null;
-        if (where != null) msg = msg + "\n    at " + where;
+        boolean sees = LocalVisitor.seesErrors(req, config);
         String accept = req.header("accept");
         boolean isApi = req.path.startsWith("/_lyn/") || (accept != null && accept.toLowerCase(Locale.ROOT).contains("json"));
         if (isApi) {
-            return LynResponse.json(Java8.linkedMap("ok", false, "error", config.dev ? msg : "Internal server error", "ref", ref), 500);
+            return LynResponse.json(Java8.linkedMap("ok", false, "error", sees ? errorDetails(err) : "Internal server error", "ref", ref), 500);
         }
-        String safe = LynProject.escHtml(config.dev ? msg : ("Internal server error (ref " + ref + ")"));
+        String text = sees ? errorDetails(err) : "Internal server error (ref " + ref + ")"
+            + (config.dev && !LynConfig.isProductionEnv() ? "\n\nThe details are in the terminal of the development server, and in a browser on the developer's own computer." : "");
+        // (runtime/hmr.js shows the <pre> of a page with this title over the page that is open)
         return LynResponse.html(
             "<!doctype html><html><head><title>Lyn error</title></head><body style=\"font-family:system-ui;padding:32px;background:#1e1e1e;color:#f4f4f4\">"
-            + "<h1>500 Error</h1><pre style=\"background:#111;padding:16px;border-radius:6px;overflow:auto\">" + safe + "</pre></body></html>",
+            + "<h1>500 Error</h1><pre style=\"background:#111;padding:16px;border-radius:6px;overflow:auto;white-space:pre-wrap\">" + LynProject.escHtml(text) + "</pre></body></html>",
             500, Java8.mapOf("Cache-Control", "no-store")
         );
     }

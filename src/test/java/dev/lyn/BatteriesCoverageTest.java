@@ -320,6 +320,22 @@ public final class BatteriesCoverageTest {
                             } else if ("DEL".equals(op)) {
                                 kv.remove(cmd.get(1));
                                 out.write(":1\r\n".getBytes(StandardCharsets.UTF_8));
+                            } else if ("SCAN".equals(op)) {
+                                // SCAN 0 MATCH <prefix>* COUNT n: everything on the first page
+                                StringBuilder page = new StringBuilder();
+                                int found = 0;
+                                String prefix = cmd.get(3).substring(0, cmd.get(3).length() - 1);
+                                for (String k : kv.keySet()) {
+                                    if (!k.startsWith(prefix)) continue;
+                                    found++;
+                                    page.append("$").append(k.length()).append("\r\n").append(k).append("\r\n");
+                                }
+                                out.write(("*2\r\n$1\r\n0\r\n*" + found + "\r\n" + page).getBytes(StandardCharsets.UTF_8));
+                            } else if ("STRLEN".equals(op)) {
+                                String v = kv.get(cmd.get(1));
+                                out.write((":" + (v == null ? 0 : v.length()) + "\r\n").getBytes(StandardCharsets.UTF_8));
+                            } else if ("TTL".equals(op)) {
+                                out.write((":" + (cmd.get(1).endsWith("hits") ? 60 : -1) + "\r\n").getBytes(StandardCharsets.UTF_8));
                             } else if ("RAWBULK".equals(op)) {
                                 kv.put("lyn:raw", "not-json{");
                                 out.write("+OK\r\n".getBytes(StandardCharsets.UTF_8));
@@ -362,7 +378,16 @@ public final class BatteriesCoverageTest {
 
                 redis.forget("k2");
                 eq(null, redis.get("k2"), "Redis DEL");
-                redis.flush(); // no-op covered
+
+                List<LynCache.Listed> listed = redis.entries(10);
+                eq(3, listed.size(), "Redis entries: raw, hits and k");
+                eq("hits", listed.get(0).key, "Redis entries without the prefix, by name");
+                ok(listed.get(0).expiresAt > System.currentTimeMillis() / 1000L, "Redis TTL as a Unix time");
+                eq(null, listed.get(1).expiresAt, "Redis entry without an expiry");
+                redis.command("SET", "other:app", "1");
+                redis.flush();
+                eq(0, redis.entries(10).size(), "Redis flush removes this store's keys");
+                eq("1", redis.command("GET", "other:app"), "Redis flush leaves other applications' keys");
 
                 // Extra RESP2 types: array, null array, error, default prefix, EOF
                 Object arr = redis.command("ARR");
@@ -630,6 +655,15 @@ public final class BatteriesCoverageTest {
                     "refuse plaintext AUTH to non-loopback");
             });
 
+            // The server has the message once it answered 250 to it: what goes wrong at the goodbye is no error, or the queue would send it again
+            for (String goodbye : new String[] { "eof-quit", "error-quit" }) runMockSmtp(goodbye, (port) -> {
+                List<LynMail.Message> failed = new ArrayList<>();
+                try {
+                    new LynMail.SmtpDriver("127.0.0.1", port, "lyn.test").deliver(new LynMail.Message("to@example.com", "from@example.com", "Hi", null, "x"));
+                } catch (RuntimeException e) { failed.add(null); }
+                eq(0, failed.size(), goodbye + ": delivered");
+            });
+
             // 4) EOF during EHLO (cmdLines line 152)
             runMockSmtp("eof-ehlo", (port) -> {
                 LynMail.SmtpDriver smtp = new LynMail.SmtpDriver("127.0.0.1", port, "lyn.test");
@@ -684,7 +718,8 @@ public final class BatteriesCoverageTest {
                         }
                         writeSmtp(out, "250 Queued\r\n");
                     } else if (line.equals("QUIT")) {
-                        writeSmtp(out, "221 Bye\r\n");
+                        if ("eof-quit".equals(mode)) return;
+                        writeSmtp(out, "error-quit".equals(mode) ? "421 Too late\r\n" : "221 Bye\r\n");
                         break;
                     }
                 }
@@ -848,9 +883,10 @@ public final class BatteriesCoverageTest {
             List<Map<String, Object>> emptyIn = LynDb.table("items").where("name", "IN", Collections.emptyList()).get();
             eq(0, emptyIn.size(), "where IN empty list returns 0 rows");
 
-            // Bad sqlite path (a directory) -> hasTable catches RuntimeException and returns false
+            // A database that can't be read isn't one without the table
             LynDb.Conn badPathConn = new LynDb.Conn(tmp.toString(), false, null);
-            ok(!badPathConn.hasTable("items"), "hasTable catches sqlite3 failure on bad path");
+            expectThrows(RuntimeException.class, () -> badPathConn.hasTable("items"), "hasTable on a path that is a directory");
+            expectThrows(RuntimeException.class, () -> badPathConn.columns("items"), "and columns");
 
             // Pure Java 8 Proxy JDBC Connection to cover all JDBC paths in LynDb.Conn + LynDb.connectJdbc + Query.insert
             final AtomicBoolean failExecute = new AtomicBoolean(false);
@@ -942,12 +978,12 @@ public final class BatteriesCoverageTest {
             failMeta.set(true);
             ok(jc.hasTable("users"), "JDBC hasTable fallback SELECT succeeds");
             failQuery.set(true);
-            ok(!jc.hasTable("users"), "JDBC hasTable fallback SELECT fails -> false");
+            expectThrows(RuntimeException.class, () -> jc.hasTable("users"), "JDBC hasTable when the fallback SELECT fails too");
             expectThrows(RuntimeException.class, () -> jc.query("SELECT 1"), "JDBC query SQLException");
             failExecute.set(true);
             expectThrows(RuntimeException.class, () -> jc.execute("UPDATE t SET x=1"), "JDBC execute SQLException");
             failCols.set(true);
-            eq(Collections.emptyList(), jc.columns("users"), "JDBC columns SQLException -> empty");
+            expectThrows(RuntimeException.class, () -> jc.columns("users"), "JDBC columns SQLException");
             failInsert.set(true);
             expectThrows(RuntimeException.class, () -> jc.insertJdbc("INSERT INTO t VALUES (1)", null), "JDBC insertJdbc SQLException");
         } finally {

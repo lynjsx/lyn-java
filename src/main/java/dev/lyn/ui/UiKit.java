@@ -1,5 +1,7 @@
 package dev.lyn.ui;
 
+import dev.lyn.compiler.SourceFile;
+import dev.lyn.LynProject;
 import dev.lyn.compiler.Analyzer.CompDef;
 import dev.lyn.compiler.FileCompiler;
 import dev.lyn.compiler.FileCompiler.CompiledFile;
@@ -10,9 +12,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.*;
 
 /**
@@ -100,18 +105,21 @@ public final class UiKit {
         return uiDir.resolve("components");
     }
 
-    /** Copies a built-in component into destDir as {@code <Name>.lynj} and returns its path. */
-    public static Path add(String component, Path destDir, boolean overwrite) {
+    /** Copies a built-in component into destDir and returns its path. */
+    public static Path add(String component, Path destDir, boolean overwrite) { return add(component, destDir, overwrite, null); }
+
+    /** The same after checking that {@code project} builds with it (null: no check). */
+    public static Path add(String component, Path destDir, boolean overwrite, LynProject project) {
         Entry e = find(component);
         if (e == null) {
             throw new IllegalArgumentException("Unknown UI component '" + component + "'. Available: "
                 + String.join(", ", CATALOG.keySet()));
         }
-        return writeComponent(e.name, e.source(), destDir, overwrite);
+        return writeComponent(e.name, e.source(), destDir, overwrite, project);
     }
 
     /**
-     * Packages a .lynj file as a shareable bundle after checking that it compiles and defines a component. Writes it
+     * Packages a component's file as a shareable bundle after checking that it compiles and defines a component. Writes it
      * to outFile unless that is null. meta may set name, version, description, author, license and tags.
      */
     public static Map<String, Object> export(Path lynjFile, Path outFile, Map<String, Object> meta) {
@@ -122,7 +130,7 @@ public final class UiKit {
         if (components.isEmpty()) {
             throw new IllegalArgumentException("No components found in " + lynjFile + " (a component is a Capitalized method returning JSX)");
         }
-        String base = lynjFile.getFileName().toString().replaceFirst("\\.lynj$", "");
+        String base = SourceFile.withoutExtension(lynjFile.getFileName().toString());
         String name = sanitizeName(m.get("name") != null ? String.valueOf(m.get("name")) : base);
 
         Map<String, Object> bundle = new LinkedHashMap<>();
@@ -151,7 +159,10 @@ public final class UiKit {
     }
 
     /** Installs a bundle (a file path or the JSON itself) into destDir after checking it compiles. */
-    public static Path install(String pathOrJson, Path destDir, boolean overwrite) {
+    public static Path install(String pathOrJson, Path destDir, boolean overwrite) { return install(pathOrJson, destDir, overwrite, null); }
+
+    /** The same after checking that {@code project} builds with it (null: only the component by itself). */
+    public static Path install(String pathOrJson, Path destDir, boolean overwrite, LynProject project) {
         String raw = pathOrJson;
         try {
             Path p = Paths.get(pathOrJson);
@@ -159,6 +170,14 @@ public final class UiKit {
         } catch (RuntimeException notAPath) {
             // JSON text is not a valid path on every platform
         }
+        return installText(raw, destDir, overwrite, project);
+    }
+
+    /** {@link #install} for the bundle's JSON itself: what comes from a browser or GitHub is never taken for a path. */
+    public static Path installText(String raw, Path destDir, boolean overwrite) { return installText(raw, destDir, overwrite, null); }
+
+    /** The same after checking that {@code project} builds with it (null: only the component by itself). */
+    public static Path installText(String raw, Path destDir, boolean overwrite, LynProject project) {
         Object parsed;
         try {
             parsed = LynJson.parse(raw);
@@ -180,10 +199,17 @@ public final class UiKit {
         if (componentNames((String) src, name + ".lynj").isEmpty()) {
             throw new IllegalArgumentException("UI bundle '" + name + "' defines no component");
         }
-        return writeComponent(name, (String) src, destDir, overwrite);
+        return writeComponent(name, (String) src, destDir, overwrite, project);
     }
 
-    /** Component names a .lynj source defines; throws the compiler's error when it does not compile. */
+    /** Writes a component's source to destDir after checking that it compiles. */
+    static Path installSource(String name, String source, Path destDir, boolean overwrite, LynProject project) {
+        String safe = sanitizeName(name);
+        if (componentNames(source, safe + ".lynj").isEmpty()) throw new IllegalArgumentException(safe + " defines no component");
+        return writeComponent(safe, source, destDir, overwrite, project);
+    }
+
+    /** Component names a source defines; throws the compiler's error when it does not compile. */
     public static List<String> componentNames(String source, String fileName) {
         CompiledFile cf = FileCompiler.compileSource(source, fileName, "UiKitCheck");
         List<String> names = new ArrayList<>();
@@ -191,19 +217,32 @@ public final class UiKit {
         return names;
     }
 
-    private static Path writeComponent(String name, String source, Path destDir, boolean overwrite) {
+    private static Path writeComponent(String name, String source, Path destDir, boolean overwrite, LynProject project) {
         String safe = sanitizeName(name);
+        Path path = SourceFile.target(destDir, safe, project == null ? SourceFile.DEFAULT : project.config().extension);
         try {
-            Files.createDirectories(destDir);
-            Path path = destDir.resolve(safe + ".lynj");
-            if (Files.exists(path) && !overwrite) {
-                throw new IllegalStateException("Component already exists: " + path + " (pass --force to overwrite)");
-            }
-            Java8.writeString(path, source);
+            if (!overwrite && Files.exists(path, LinkOption.NOFOLLOW_LINKS)) throw new FileAlreadyExistsException(path.toString());
+            write(path, source, overwrite, project);
             return path;
+        } catch (FileAlreadyExistsException e) {
+            throw new IllegalStateException("Component already exists: " + path + " (pass --force to overwrite)");
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /**
+     * Writes a source file for {@code project}, unless the project wouldn't build with it: one component or page with a
+     * mistake, or with the name of another, would take every page of the app down. Never through a symbolic link, which
+     * would change a file outside the folder it goes to.
+     */
+    static void write(Path path, String source, boolean overwrite, LynProject project) throws IOException {
+        if (Files.isSymbolicLink(path)) throw new IllegalStateException(path + " is a symbolic link; not writing through it");
+        String problem = project == null ? null : project.problemWith(path, source);
+        if (problem != null) throw new IllegalArgumentException("Not written, because the app would no longer build: " + problem);
+        if (path.getParent() != null) Files.createDirectories(path.getParent());
+        if (overwrite) Java8.writeString(path, source);
+        else Files.write(path, source.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE); // also of two at once only one
     }
 
     /** A component name usable as a file name: letters, digits and underscores, starting with a letter. */

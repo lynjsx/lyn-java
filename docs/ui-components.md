@@ -98,7 +98,7 @@ public LynNode Home() {
 lynj serve .
 ```
 
-Open <http://localhost:8084>. Type in the search box, click a column header to sort, tick a checkbox. All of that works without any code from you.
+Open <http://localhost:8080>. Type in the search box, click a column header to sort, tick a checkbox. All of that works without any code from you.
 
 > **Tip:** Run `lynj check .` at any time. It compiles every `.lynj` file and reports mistakes with file and line numbers, without starting the server: Java errors, a component you use but have not added, and Java that cannot run in the browser.
 
@@ -170,30 +170,29 @@ public LynNode DashboardPage() {
 
 > **Why `private`?** In a `.lynj` file, a `public` method whose name starts with a lowercase letter is a **server function**: once a button calls it, anyone on the internet can call it with a POST request. `private` (or `protected`) methods are just ordinary Java helpers that browser code can never call. Make a method public only when the browser really needs to call it, and then check its input (see [Saving CrudPanel changes](#saving-crudpanel-changes-to-a-database)).
 
-### 3. From a database, through a class in `src/`
+### 3. From a database, through a class in `app/`
 
-For real data, keep the database code in a plain Java class in your project's `src/` folder. Put it in the package `dev.lyn.compiled`: then every `.lynj` file can use the class without an `import`.
+For real data, keep the database code in a plain Java class in your project's `app/` folder. Put it in the package `dev.lyn.compiled`: then every `.lynj` file can use the class without an `import`.
 
 ```text
 my-app/
-├── src/
+├── app/
 │   └── ProductStore.java       <- plain Java, compiled with your pages
 └── ui/pages/
     └── catalog.lynj
 ```
 
 ```java
-package dev.lyn.compiled; // classes in src/ use this package so every .lynj file can use them without an import
+package dev.lyn.compiled; // classes in app/ use this package so every .lynj file can use them without an import
 
 import dev.lyn.db.LynDb;
 import dev.lyn.util.Java8;
 
 import java.util.*;
 
-/** Products kept in a SQLite file (shop.sqlite, created next to where you run lynj serve). */
+/** Products kept in a SQLite file (lyn.json's "database": database/app.sqlite, created on first use). */
 public final class ProductStore {
     static {
-        LynDb.connect("shop.sqlite");
         Map<String, String> migrations = new LinkedHashMap<>();
         migrations.put("001_create_products",
             "CREATE TABLE products (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, "
@@ -242,7 +241,7 @@ public final class ProductStore {
 }
 ```
 
-The `static { ... }` block runs once, the first time a page uses `ProductStore`: it opens the database, creates the table if it does not exist yet (`Migrator` remembers which migrations already ran), and adds sample rows to an empty table. See [Database](database.md) for everything `LynDb` can do, including PostgreSQL and MySQL.
+The `static { ... }` block runs once, the first time a page uses `ProductStore`: it opens the project's database, creates the table if it does not exist yet (`Migrator` remembers which migrations already ran), and adds sample rows to an empty table. See [Database](database.md) for everything `LynDb` can do, including PostgreSQL and MySQL.
 
 The page then turns the database rows into what the table should display:
 
@@ -287,7 +286,7 @@ All of this happens in the browser on the rows you passed, so it is instant, and
 **Use cases**
 
 - **A simple list**: the [quick start](#quick-start-your-first-table-in-five-minutes).
-- **Database rows with formatted values**: the [catalog page](#3-from-a-database-through-a-class-in-src).
+- **Database rows with formatted values**: the [catalog page](#3-from-a-database-through-a-class-in-app).
 - **Several tables on one page**: each `<DataTable>` keeps its own search, sort and page, so you can put as many as you like on a page (see the [dashboard page](#2-from-a-private-helper-method-on-the-page)).
 - **Doing something with the ticked rows**: see [Adding a button for the selected rows](#adding-a-button-for-the-selected-rows).
 - **Colored or custom cells**: see [Changing how a cell looks](#changing-how-a-cell-looks).
@@ -348,7 +347,7 @@ Pagination draws page links: "Showing 11–20 of 60", **Prev**, the first and la
 | `perPage` | `int` | `20` | Records per page (used for "Showing 11–20") |
 | `baseUrl` | `String` | `"?page="` | Each link is `baseUrl` followed by the page number |
 
-**A search page with server-side paging**, using the `ProductStore` from [above](#3-from-a-database-through-a-class-in-src):
+**A search page with server-side paging**, using the `ProductStore` from [above](#3-from-a-database-through-a-class-in-app):
 
 ```java
 // Makes text safe inside a URL: "desk & lamp" becomes "desk+%26+lamp"
@@ -430,7 +429,7 @@ A new record gets the next free id (one more than the highest).
 
 This walkthrough turns CrudPanel into a **ContactsPanel** that saves contacts in SQLite. There are three parts: a class that talks to the database, a copy of CrudPanel whose buttons call the server, and a page.
 
-**Part 1: the database class**, `src/ContactStore.java`:
+**Part 1: the database class**, `app/ContactStore.java`:
 
 ```java
 package dev.lyn.compiled;
@@ -443,7 +442,6 @@ import java.util.*;
 /** Contacts saved in SQLite, for the CrudPanel that saves its changes. */
 public final class ContactStore {
     static {
-        LynDb.connect("shop.sqlite");
         Map<String, String> migrations = new LinkedHashMap<>();
         migrations.put("002_create_contacts",
             "CREATE TABLE contacts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL DEFAULT '')");
@@ -652,14 +650,14 @@ And after the "*N* selected" badge:
 
 ## Testing pages that use components
 
-`LynAppTester` runs your app in memory, with no server or browser, so you can check pages and server functions in a fraction of a second. Put a test like this in `test/ShopPagesTest.java`:
+`LynAppTester` runs your app in memory, with no server or browser, so you can check pages and server functions in a fraction of a second. Put a test like this in `tests/ShopPagesTest.java`:
 
 ```java
 import dev.lyn.testing.LynAppTester;
 import dev.lyn.util.Java8;
 import java.nio.file.Paths;
 
-/** Run from the project folder; it uses (and adds a contact to) shop.sqlite there. */
+/** Run from the project folder; it uses (and adds a contact to) the project's database. */
 public class ShopPagesTest {
     public static void main(String[] args) {
         LynAppTester app = LynAppTester.fromDir(Paths.get("."));
@@ -691,8 +689,8 @@ public class ShopPagesTest {
 Compile and run it from the project folder, with the lyn-java jar on the classpath:
 
 ```bash
-javac -cp lyn-java-0.7.4.jar -d build/test test/ShopPagesTest.java
-java -cp lyn-java-0.7.4.jar:build/test ShopPagesTest      # on Windows use ; instead of :
+javac -cp lyn-java-0.7.3.jar -d build/test tests/ShopPagesTest.java
+java -cp lyn-java-0.7.3.jar:build/test ShopPagesTest      # on Windows use ; instead of :
 ```
 
 JUnit works the same way: call the same methods inside a `@Test` method. More in [Studio, LSP & Testing](studio-lsp-testing.md#testing-with-lynapptester).
@@ -706,7 +704,7 @@ The component is not in your project yet. For the built-in ones the message tell
 The column's `"key"` does not match the field name in the rows. Keys are case-sensitive: `mapOf("key", "Name", ...)` shows nothing when rows have `"name"`. Look at the row maps (or the database column names) and copy the name exactly.
 
 **Numbers show as `499.0`.**
-Database `REAL` columns and Java `double` values print with `.0`. Format them before passing the rows: `withKey(row, "price", String.format(Locale.ROOT, "%.2f", num(get(row, "price"))))`, as the [catalog page](#3-from-a-database-through-a-class-in-src) does. `Locale.ROOT` makes sure the decimal separator is always a dot.
+Database `REAL` columns and Java `double` values print with `.0`. Format them before passing the rows: `withKey(row, "price", String.format(Locale.ROOT, "%.2f", num(get(row, "price"))))`, as the [catalog page](#3-from-a-database-through-a-class-in-app) does. `Locale.ROOT` makes sure the decimal separator is always a dot.
 
 **A column sorts in the wrong order (`$100` before `$20`).**
 Values with a currency sign or other text are not numbers, so they sort alphabetically. Keep the value a plain number (`"100.00"`) and put the unit in the label (`"Price (USD)"`).
@@ -724,10 +722,10 @@ That is expected: CrudPanel keeps changes in the browser. Follow [Saving CrudPan
 Code inside `onClick={() -> { ... }}` is turned into JavaScript, and only part of Java can be. `new ArrayList<>()`, `new HashMap<>()`, `new HashSet<>()` (and their copies, like `new ArrayList<>(rows)`) and `throw new IllegalStateException("...")` work; other classes do not. Use the helpers listed in [Browser Stdlib](browser-stdlib.md), or do the work in a server function and call it from the handler.
 
 **"Cannot run program sqlite3".**
-`LynDb.connect("file.sqlite")` uses the `sqlite3` program. macOS has it already; on Debian or Ubuntu run `sudo apt install sqlite3`; on Windows download the command-line tools from sqlite.org and put them on your `PATH`.
+lyn.json's `"database"` and `LynDb.connect("file.sqlite")` use the `sqlite3` program. macOS has it already; on Debian or Ubuntu run `sudo apt install sqlite3`; on Windows download the command-line tools from sqlite.org and put them on your `PATH`.
 
 **There are two database files, or the data seems to vanish.**
-`LynDb.connect("shop.sqlite")` creates the file in the folder you started `lynj serve` from, not necessarily the project folder. Always start the server from inside the project (`cd my-app`, then `lynj serve .`), or use an absolute path.
+A path in lyn.json's `"database"` starts at the project folder. One in `LynDb.connect("shop.sqlite")` starts at the folder you ran `lynj serve` from, which may be another. Use lyn.json's `"database"`, or an absolute path.
 
 **`/products?page=99` shows an empty page.**
 Clamp the page number between 1 and `lastPage` before you query, as step 3 of the [Pagination example](#pagination) does.
@@ -746,8 +744,33 @@ lynj ui:export ui/components/OrdersTable.lynj --version=1.0.0 --author="Ada" --t
 lynj ui:install path/to/OrdersTable.lyn-ui.json      # -> ui/components/OrdersTable.lynj
 ```
 
-A bundle (schema `lyn-ui/v1`, `"language": "lynj"`) holds the component's source and some metadata. Export and install both check that the source compiles and defines a component. Bundles from Lyn for PHP hold PHP source and are refused. **Read a bundle's `source` before installing it**: it becomes code that runs in your app, with the same access as your own code.
+A bundle (schema `lyn-ui/v1`, `"language": "lynj"`) holds the component's source and some metadata. Export and install both check that the source compiles and defines a component. Whatever adds a file to your project (`ui:add`, `ui:install`, `ui:crud` and Studio's UI & Generator tab) also checks that the project still builds with it, and otherwise writes nothing and says why: a component that needs another one you don't have, or that has the name of one you do, would take every page down. Bundles from Lyn for PHP hold PHP source and are refused. **Read a bundle's `source` before installing it**: it becomes code that runs in your app, with the same access as your own code.
 
-More ready-made components, each with a demo, docs and FAQ, are in [lynjsx/java-components](https://github.com/lynjsx/java-components).
+### Components from GitHub
+
+More ready-made components, each with a demo, docs and FAQ, are in [lynjsx/java-components](https://github.com/lynjsx/java-components). Lyn Studio's **UI & Generator** tab lists them with a preview of the source and installs one with a click. From the command line, name the repository and the file:
+
+```bash
+lynj ui:add lynjsx/java-components:components/Data/DataTable/component/DataTable.lynj     # also --branch=name, --force
+```
+
+It installs the file of one exact commit and writes the commit and the file's SHA-256 to `lyn-ui.lock.json`: commit that file with your code.
+
+## Generating a CRUD page
+
+`lynj ui:crud` (and Studio's **CRUD Generator**) writes a page that lists, searches, adds, edits and deletes the rows of a table:
+
+```bash
+lynj ui:crud Book --fields=title:string,price:float,in_stock:bool     # ui/pages/books.lynj at /books
+lynj ui:crud Book --virtual      # one scrolling list of up to 500 rows instead of pages
+lynj ui:crud Book --auth         # the page and its functions need a signed-in user (@Auth)
+```
+
+- **The table is there already:** without `--fields` the form gets an input per column. Columns that hold secrets by their names (`password_hash`, `api_key`, `remember_token`, `salt` ...) or decide who may do what (`role`, `is_admin`, `permissions` ...) are left out: a comment in the page names them, and says which ones a new row needs. The page's functions ask the database only for the columns the page shows. To show such a column all the same, name the columns with `--fields`. The table needs a number column called `id`.
+- **It isn't:** a migration for it is written too, to `database/migrations/` (lyn.json's `migrations`). Read it, then run `lynj migrate`; until then `/books` shows an error, because there is no table to read. In Studio, run it under **Database**.
+
+Numbers that a browser would round (whole ones past 9007199254740991, for example) are texts in the page: an id like that is still the row's own, and a form saves them as they were. When the database keeps a row or leaves one out, or the row is gone, the page says so.
+
+Without `--auth` anyone who can open the app can change the rows.
 
 From Java, the same operations are `dev.lyn.ui.UiKit.add(...)`, `export(...)` and `install(...)`.

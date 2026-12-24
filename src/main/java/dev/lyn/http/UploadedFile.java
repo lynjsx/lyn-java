@@ -51,7 +51,9 @@ public final class UploadedFile implements LynJson.ToJson {
         if (out.length() > 200) {
             int dot = out.lastIndexOf('.');
             String ext = dot > 0 && out.length() - dot <= 16 ? out.substring(dot) : "";
-            out = out.substring(0, 200 - ext.length()) + ext;
+            int end = 200 - ext.length();
+            if (Character.isHighSurrogate(out.charAt(end - 1))) end--;
+            out = out.substring(0, end) + ext;
         }
         return out.isEmpty() ? "upload.bin" : out;
     }

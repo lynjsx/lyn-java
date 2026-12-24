@@ -33,6 +33,7 @@ public final class LspHostCheckTest {
             jsxAndGeneratedCode(app);
             serverPublishesJavacErrors(app);
             examplesAndFixturesStayClean();
+            standardLayout();
         } finally {
             deleteTree(app);
         }
@@ -231,6 +232,30 @@ public final class LspHostCheckTest {
         for (Path f : files) {
             List<Map<String, Object>> ds = LspServer.diagnosticsFor(f.toString(), Java8.readString(f));
             eq(Collections.emptyList(), ds, "no diagnostics for " + f);
+        }
+    }
+
+    /** The project format's folders: the server code is in app/, and lyn.json says where pages and components are. */
+    private static void standardLayout() throws IOException {
+        Path root = Files.createTempDirectory("lyn-lsp-layout-");
+        try {
+            for (String dir : new String[] { "app", "web/pages", "shared/components", "database/migrations" }) Files.createDirectories(root.resolve(dir));
+            Java8.writeString(root.resolve("lyn.json"), "{\"name\": \"Shop\", \"sources\": {\"web\": \"\"}, \"components\": \"shared/components\"}\n");
+            Java8.writeString(root.resolve("app/Shop.java"), "package dev.lyn.compiled;\npublic final class Shop { public static String greeting() { return \"hi\"; } }\n");
+            Java8.writeString(root.resolve("shared/components/Price.lynj"), "public String price(int cents) { return \"$\" + cents; }\npublic LynNode Price(int cents) { return (<b>{price(cents)}</b>); }\n");
+            String page = "public LynNode Home() {\n    String shown = state(\"\");\n    return (<p>{Shop.greeting()} {shown} <button onClick={() -> { shown = price(5); }}>x</button></p>);\n}\n";
+            String path = root.resolve("web/pages/index.lynj").toString();
+            Java8.writeString(root.resolve("web/pages/index.lynj"), page);
+            ok(new LynProject(LynConfig.load(root)).checkAll().ok(), "the project builds");
+            eq(Collections.emptyList(), LspServer.diagnosticsFor(path, page), "the editor finds app/, and the functions of the components folder");
+            Map<String, Object> d = only(LspServer.diagnosticsFor(path, page.replace("greeting()", "greting()")), "a misspelled method of app/");
+            eq(3, line(d), "at its line");
+            // A lyn.json that stops the build is what the page says too
+            Java8.writeString(root.resolve("lyn.json"), "{\"sources\": ");
+            d = only(LspServer.diagnosticsFor(path, page), "a broken lyn.json");
+            ok(String.valueOf(d.get("message")).contains("lyn.json can't be read"), "which file is broken: " + d.get("message"));
+        } finally {
+            deleteTree(root);
         }
     }
 

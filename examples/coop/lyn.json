@@ -1,9 +1,13 @@
 {
-  "title": "BayaniCoop — Member & Treasury Portal · Lyn Java",
-  "ui": "ui",
+  "name": "BayaniCoop",
+  "sources": {
+    "ui": ""
+  },
+  "pages": "ui/pages",
+  "components": "ui/components",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
-  "dev": true,
-  "studio": true
+  "migrations": "database/migrations",
+  "port": 8080
 }

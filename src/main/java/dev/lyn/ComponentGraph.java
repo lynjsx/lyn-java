@@ -17,8 +17,6 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * The component graph Lyn Studio draws (GET /_lyn/studio/api/graph): every component with its props, the components
@@ -61,7 +59,7 @@ final class ComponentGraph {
         Map<String, String> routes = new HashMap<>();
         Map<String, List<String>> layoutsOf = new HashMap<>();
         Set<String> layouts = new HashSet<>();
-        Path pagesDir = project.config().uiDir.resolve("pages").normalize();
+        Path pagesDir = project.config().pagesDir();
         java.util.function.Function<Path, List<CompDef>> componentsOf = lf -> {
             Analysis a = analyses.get(lf);
             return a == null ? null : a.components();
@@ -76,9 +74,9 @@ final class ComponentGraph {
                 routes.put(cd.name, cd.route.path());
                 layoutsOf.put(cd.name, project.layoutsForFile(p, componentsOf));
             }
-            if (cds.isEmpty() || !p.startsWith(pagesDir)) continue;
+            if (cds.isEmpty() || pagesDir == null || !p.startsWith(pagesDir)) continue;
             String base = p.getFileName().toString();
-            base = base.substring(0, base.length() - 5);
+            base = dev.lyn.compiler.SourceFile.withoutExtension(base);
             CompDef last = cds.get(cds.size() - 1);
             if (base.equals("layout")) {
                 layouts.add(last.name);
@@ -147,11 +145,8 @@ final class ComponentGraph {
             }
         }
 
-        // What the app's Java code (src/AppSetup and other helper classes) sets or reads for every request
-        Set<Path> helpers = new TreeSet<>();
-        collectJava(project.config().root.resolve("src"), helpers);
-        collectJava(project.config().uiDir, helpers);
-        for (Path h : helpers) {
+        // What the app's Java code (app/AppSetup and other helper classes) sets or reads for every request
+        for (Path h : project.helperFiles()) {
             try {
                 for (String[] use : serverContextUses(Java8.readString(h))) {
                     useContext(contexts, "server", use[0], project.displayPath(h), use[1], null);
@@ -247,14 +242,5 @@ final class ComponentGraph {
             out.put(m.group(2) + "|" + access, new String[] { m.group(2), access });
         }
         return new ArrayList<>(out.values());
-    }
-
-    private static void collectJava(Path dir, Set<Path> out) {
-        if (!Files.isDirectory(dir)) return;
-        try (Stream<Path> s = Files.walk(dir)) {
-            out.addAll(s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".java")).collect(Collectors.toList()));
-        } catch (IOException | RuntimeException ignored) {
-            // a folder that can't be read adds nothing
-        }
     }
 }

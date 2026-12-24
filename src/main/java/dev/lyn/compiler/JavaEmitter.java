@@ -142,6 +142,55 @@ public final class JavaEmitter {
         marks.add(new int[] { g, sourceLine, linear ? 1 : 0 });
     }
 
+    private static final String CODE_AT = "\u0001\u0002", CODE_END = "\u0001\u0003";
+    private static final Pattern CODE_LINE = Pattern.compile("\u0001(?:\u0003|\u0002(\\d+)([+=]))");
+
+    /** Code inside other code that stands at this line of the source: put() gives it lines of its own, so that an error in it names its line. */
+    private static String at(int line, boolean linear, String code) {
+        return line <= 0 ? code : CODE_AT + line + (linear ? "+" : "=") + code + CODE_END;
+    }
+
+    /** An attribute's expression. */
+    private String value(Attr a) { return at(a.line(), true, replaceStaticJsx(a.value())); }
+
+    /** Appends code from line {@code line} of the source, and writes down where each part of it comes from. */
+    private void put(StringBuilder sb, int line, boolean linear, String code) {
+        mark(sb, line, linear);
+        Matcher m = CODE_LINE.matcher(code);
+        Deque<int[]> outer = new ArrayDeque<>();
+        int[] now = { line, linear ? 1 : 0, 0 }; // the line, whether it goes on with each new one, whether it goes on in the line before it
+        int from = 0;
+        while (m.find()) {
+            String part = code.substring(from, m.start());
+            sb.append(part);
+            if (now[1] == 1) for (int i = 0; i < part.length(); i++) if (part.charAt(i) == '\n') now[0]++;
+            from = m.end();
+            boolean same;
+            if (m.group(1) != null) {
+                int at = Integer.parseInt(m.group(1));
+                same = at == now[0] && isOneLine(code, from);
+                outer.push(now);
+                now = new int[] { at, same ? now[1] : m.group(2).equals("+") ? 1 : 0, same ? 1 : 0 };
+            } else {
+                same = now[2] == 1;
+                now = outer.pop();
+            }
+            if (same) continue;
+            sb.append('\n');
+            mark(sb, now[0], now[1] == 1);
+        }
+        sb.append(code, from, code.length());
+    }
+
+    /** Whether the code from here to its CODE_END needs no lines of its own: it has one line, without a comment that would take in what follows. */
+    private static boolean isOneLine(String code, int from) {
+        Matcher m = CODE_LINE.matcher(code);
+        int open = 1;
+        for (int at = from; open > 0 && m.find(at); at = m.end()) open += m.group(1) != null ? 1 : -1;
+        String part = code.substring(from, m.start());
+        return part.indexOf('\n') < 0 && !part.contains("//");
+    }
+
     public EmitResult emit() {
         StringBuilder sb = new StringBuilder();
         mark(sb, 0, false);
@@ -202,11 +251,11 @@ public final class JavaEmitter {
         sb.append("    public ").append(fn.returnType).append(' ').append(fn.name)
           .append("(").append(String.join(", ", sigs)).append(") {\n");
         // The body is copied as written (JSX placeholders keep their newlines), so its lines map one to one
-        mark(sb, fn.bodyLine, true);
-        sb.append(body).append('\n');
+        put(sb, fn.bodyLine, true, body);
+        sb.append('\n');
         // The closing brace is on the line the body ends on (not the line after it)
         int closing = fn.bodyLine;
-        for (int i = 0; i < body.length(); i++) if (body.charAt(i) == '\n') closing++;
+        for (int i = 0; i < fn.body.length(); i++) if (fn.body.charAt(i) == '\n') closing++;
         mark(sb, closing, false);
         sb.append("    }\n");
     }
@@ -367,16 +416,16 @@ public final class JavaEmitter {
         private void source(int pos, String code) {
             if (Java8.isBlank(code)) return;
             newline();
-            mark(sb, flow.line(pos), true);
-            sb.append(code).append('\n');
+            put(sb, flow.line(pos), true, code);
+            sb.append('\n');
         }
 
         /** Code of the compiler's own, for what stands at pos. */
         private void added(int pos, String code) {
             if (code == null || code.isEmpty()) return;
             newline();
-            mark(sb, flow.line(pos), false);
-            sb.append(code).append('\n');
+            put(sb, flow.line(pos), false, code);
+            sb.append('\n');
         }
 
         private void stmt(Flow.Stmt s) {
@@ -468,17 +517,23 @@ public final class JavaEmitter {
             return true;
         }
 
+        /** The code of one argument of a statement's call, from the line it is on. */
+        private String argument(Flow.Stmt s, String code) {
+            int from = src.indexOf(code, s.exprFrom);
+            return at(from < 0 ? 0 : flow.line(from), true, replaceStaticJsx(code));
+        }
+
         /** state(...), context(...), live(...) and call(...). */
         private boolean reactive(Flow.Stmt s) {
             if (s.parent != null) return false;
             String vn = s.names.get(0), rhs = s.inits.get(0).trim(), declType = s.type;
             boolean var = declType.equals("var");
             if (Analyzer.isWholeCall(rhs, "state")) {
-                String init = replaceStaticJsx(Analyzer.extractCallArgs(rhs));
+                String init = Analyzer.extractCallArgs(rhs);
                 if (init.isEmpty()) init = "null";
                 String type = var ? inferJava8Type(init) : declType;
                 types.put(vn, type);
-                added(s.from, type + " " + vn + " = (" + init + ");");
+                added(s.from, type + " " + vn + " = (" + argument(s, init) + ");");
                 return true;
             }
             if (Analyzer.isWholeCall(rhs, "context")) {
@@ -486,7 +541,7 @@ public final class JavaEmitter {
                 String def = args.size() > 1 ? args.get(1) : "null";
                 String type = var ? inferJava8Type(def) : declType;
                 types.put(vn, type);
-                added(s.from, type + " " + vn + " = _contextGet(" + args.get(0) + ", " + def + ", " + LynJson.quote(comp.name) + ");");
+                added(s.from, type + " " + vn + " = _contextGet(" + args.get(0) + ", " + argument(s, def) + ", " + LynJson.quote(comp.name) + ");");
                 return true;
             }
             if (Analyzer.isWholeCall(rhs, "live")) {
@@ -499,7 +554,7 @@ public final class JavaEmitter {
                 String argsList = (rpcInfo[1] != null && !Java8.isBlank(rpcInfo[1])) ? ("Java8.listOf(" + rpcInfo[1] + ")") : "Collections.emptyList()";
                 String type = var ? inferJava8LiveType(initCode, rpcInfo[0]) : declType;
                 types.put(vn, type);
-                added(s.from, type + " " + vn + " = (" + initCode + ");");
+                added(s.from, type + " " + vn + " = (" + argument(s, initCode) + ");");
                 if (returns != null) {
                     added(s.from, (flow.trimmed() ? "__lynLiveSpecs" : "__lynLive") + ".put(" + LynJson.quote(vn) + ", _liveSpec(" + chExpr + ", " + rpcLit
                         + ", " + argsList + "));");
@@ -516,8 +571,7 @@ public final class JavaEmitter {
         private void returns(Flow.Stmt s) {
             if (returns == null || s.result == null) {
                 String code = src.substring(s.exprFrom, s.exprTo).trim();
-                added(s.exprTo > s.exprFrom ? Analyzer.skipWsAndComments(src, s.exprFrom) : s.from,
-                    "return rawHtml(_renderChild(" + (code.isEmpty() ? "null" : replaceStaticJsx(code)) + "));");
+                added(s.from, "return rawHtml(_renderChild(" + (code.isEmpty() ? "null" : argument(s, code)) + "));");
                 return;
             }
             added(s.from, "{");
@@ -538,6 +592,7 @@ public final class JavaEmitter {
             Flow.Unit u = n.unit;
             int at = n.from;
             String html = returns.html.get(n);
+            if (html != null) html = at(flow.line(at), true, html);
             if (u == null || html == null) { // no way leads here
                 added(at, "return rawHtml(\"\");");
                 return;
@@ -685,7 +740,7 @@ public final class JavaEmitter {
             return "rawHtml(" + LynJson.quote(escapeStaticText(((Text) node).text())) + ")";
         }
         if (node instanceof Expr) {
-            return "_renderChild(" + replaceStaticJsx(rawChildren(((Expr) node).code())) + ")";
+            return "_renderChild(" + at(((Expr) node).line(), true, replaceStaticJsx(rawChildren(((Expr) node).code()))) + ")";
         }
         if (node instanceof Fragment) {
             Fragment fr = (Fragment) node;
@@ -699,20 +754,20 @@ public final class JavaEmitter {
             List<String> parts = new ArrayList<>();
             parts.add(LynJson.quote("<" + el.tag()));
             String htmlAttr = null;
-            String textareaValue = null;
+            String fieldValue = null;
             for (Attr a : el.attrs()) {
                 if (a.name().matches("on[A-Z].*")) continue;
                 if (a.name().equals("permission")) {
                     if (a.kind().equals("string")) permExpr = LynJson.quote(a.value());
-                    else if (a.kind().equals("expr")) permExpr = replaceStaticJsx(a.value());
+                    else if (a.kind().equals("expr")) permExpr = value(a);
                     continue;
                 }
-                if (isTextareaValue(el, a)) {
-                    textareaValue = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
+                if (isFieldValue(el, a)) {
+                    fieldValue = a.kind().equals("string") ? LynJson.quote(a.value()) : value(a);
                     continue;
                 }
                 if (a.name().equals("html")) {
-                    htmlAttr = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
+                    htmlAttr = a.kind().equals("string") ? LynJson.quote(a.value()) : value(a);
                     parts.add(HTML_MARK);
                     continue;
                 }
@@ -721,18 +776,15 @@ public final class JavaEmitter {
                 } else if (a.kind().equals("string")) {
                     parts.add(LynJson.quote(" " + mapAttrName(a.name()) + "=\"" + escapeAttrStatic(a.value()) + "\""));
                 } else {
-                    parts.add("_renderAttr(" + LynJson.quote(a.name()) + ", " + replaceStaticJsx(a.value()) + ")");
+                    parts.add("_renderAttr(" + LynJson.quote(a.name()) + ", " + value(a) + ")");
                 }
             }
             parts.add(LynJson.quote(">"));
             if (!VOID_TAGS.contains(el.tag().toLowerCase(Locale.ROOT))) {
-                if (textareaValue != null) {
-                    parts.add("_textareaValue(" + textareaValue + ")");
-                } else if (htmlAttr != null) {
-                    parts.add("str(" + htmlAttr + ")");
-                } else {
-                    for (JsxNode c : el.children()) parts.add(emitStaticJsx(c));
-                }
+                List<String> inner = new ArrayList<>();
+                if (htmlAttr != null) inner.add("str(" + htmlAttr + ")");
+                else if (fieldValue == null || !el.tag().equalsIgnoreCase("textarea")) for (JsxNode c : el.children()) inner.add(emitStaticJsx(c));
+                addContent(parts, el, fieldValue, inner);
                 parts.add(LynJson.quote("</" + el.tag() + ">"));
             }
             String rendered = "rawHtml(" + String.join(" + ", parts) + ")";
@@ -760,16 +812,16 @@ public final class JavaEmitter {
             if ((live && flow.node(code, env)) || flow.events(code, env)) {
                 int bid = ++plan.blockSeq;
                 plan.blocks.add(new BlockBind(bid, flow.use(unit, code, env, false)));
-                return "rawHtml(" + LynJson.quote("<!--pe:b:" + bid + "-->") + " + _renderChild(" + replaceStaticJsx(code) + ") + " + LynJson.quote("<!--/pe:b:" + bid + "-->") + ")";
+                return "rawHtml(" + LynJson.quote("<!--pe:b:" + bid + "-->") + " + _renderChild(" + at(((Expr) node).line(), true, replaceStaticJsx(code)) + ") + " + LynJson.quote("<!--/pe:b:" + bid + "-->") + ")";
             }
             if (live) {
                 int tid = ++plan.textSeq;
                 plan.texts.add(new TextBind(tid, flow.use(unit, code, env, false)));
                 // The end marker keeps the value its own text node: text right after it ("{n} total") is not overwritten
-                return "rawHtml(" + LynJson.quote("<!--pe:t:" + tid + "-->") + " + _renderChild(" + replaceStaticJsx(code) + ") + "
+                return "rawHtml(" + LynJson.quote("<!--pe:t:" + tid + "-->") + " + _renderChild(" + at(((Expr) node).line(), true, replaceStaticJsx(code)) + ") + "
                     + LynJson.quote("<!--/pe:t:" + tid + "-->") + ")";
             }
-            return "_renderChild(" + replaceJsx(code, plan, false) + ")";
+            return "_renderChild(" + at(((Expr) node).line(), true, replaceJsx(code, plan, false)) + ")";
         }
         if (node instanceof Element) {
             Element el = (Element) node;
@@ -777,7 +829,7 @@ public final class JavaEmitter {
             for (Attr a : el.attrs()) {
                 if (a.name().equals("permission")) {
                     if (a.kind().equals("string")) permExpr = LynJson.quote(a.value());
-                    else if (a.kind().equals("expr")) permExpr = replaceStaticJsx(a.value());
+                    else if (a.kind().equals("expr")) permExpr = value(a);
                 }
             }
             List<String> parts = new ArrayList<>();
@@ -807,16 +859,16 @@ public final class JavaEmitter {
             }
 
             String htmlAttr = null;
-            String textareaValue = null;
+            String fieldValue = null;
             for (Attr a : el.attrs()) {
                 if (a.name().equals("permission")) continue;
                 if (a.name().matches("on[A-Z].*")) continue;
-                if (isTextareaValue(el, a)) {
-                    textareaValue = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
+                if (isFieldValue(el, a)) {
+                    fieldValue = a.kind().equals("string") ? LynJson.quote(a.value()) : value(a);
                     continue;
                 }
                 if (a.name().equals("html")) {
-                    htmlAttr = a.kind().equals("string") ? LynJson.quote(a.value()) : replaceStaticJsx(a.value());
+                    htmlAttr = a.kind().equals("string") ? LynJson.quote(a.value()) : value(a);
                     parts.add(HTML_MARK);
                     continue;
                 }
@@ -825,18 +877,15 @@ public final class JavaEmitter {
                 } else if (a.kind().equals("string")) {
                     parts.add(LynJson.quote(" " + mapAttrName(a.name()) + "=\"" + escapeAttrStatic(a.value()) + "\""));
                 } else {
-                    parts.add("_renderAttr(" + LynJson.quote(a.name()) + ", " + replaceStaticJsx(a.value()) + ")");
+                    parts.add("_renderAttr(" + LynJson.quote(a.name()) + ", " + value(a) + ")");
                 }
             }
             parts.add(LynJson.quote(">"));
             if (!VOID_TAGS.contains(el.tag().toLowerCase(Locale.ROOT))) {
-                if (textareaValue != null) {
-                    parts.add("_textareaValue(" + textareaValue + ")");
-                } else if (htmlAttr != null) {
-                    parts.add("str(" + htmlAttr + ")");
-                } else {
-                    for (JsxNode c : el.children()) parts.add(emitInteractiveJsx(c, plan, false));
-                }
+                List<String> inner = new ArrayList<>();
+                if (htmlAttr != null) inner.add("str(" + htmlAttr + ")");
+                else if (fieldValue == null || !el.tag().equalsIgnoreCase("textarea")) for (JsxNode c : el.children()) inner.add(emitInteractiveJsx(c, plan, false));
+                addContent(parts, el, fieldValue, inner);
                 parts.add(LynJson.quote("</" + el.tag() + ">"));
             }
             String rendered = "rawHtml(" + String.join(" + ", parts) + ")";
@@ -854,13 +903,13 @@ public final class JavaEmitter {
         for (Attr a : cp.attrs()) {
             if (a.name().equals("permission")) {
                 if (a.kind().equals("string")) permExpr = LynJson.quote(a.value());
-                else if (a.kind().equals("expr")) permExpr = replaceStaticJsx(a.value());
+                else if (a.kind().equals("expr")) permExpr = value(a);
                 continue;
             }
             String k = LynJson.quote(a.name());
             String v = a.kind().equals("bool") ? "Boolean.TRUE"
                 : a.kind().equals("string") ? LynJson.quote(a.value())
-                : replaceStaticJsx(a.value());
+                : value(a);
             kv.add(k + ", " + v);
         }
         if (!cp.children().isEmpty()) {
@@ -871,7 +920,7 @@ public final class JavaEmitter {
             // "" + first: the parts are LynNodes and Strings, which only + of a String joins
             kv.add("\"children\", rawHtml(\"\" + " + String.join(" + ", kids) + ")");
         }
-        String rendered = "renderComponent(" + LynJson.quote(cp.name()) + ", _mapOf(" + String.join(", ", kv) + "))";
+        String rendered = at(cp.line(), false, "renderComponent(" + LynJson.quote(cp.name()) + ", _mapOf(" + String.join(", ", kv) + "))");
         return permExpr != null ? ("(isAllowed(str(" + permExpr + ")) ? " + rendered + " : rawHtml(\"\"))") : rendered;
     }
 
@@ -883,9 +932,16 @@ public final class JavaEmitter {
         return new String[] { null, null };
     }
 
-    /** A textarea shows its content, not a value attribute: <textarea value={x}> renders x between its tags. */
-    private static boolean isTextareaValue(Element el, Attr a) {
-        return el.tag().equalsIgnoreCase("textarea") && (a.name().equals("value") || a.name().equals("defaultValue"))
+    /** What is between an element's tags. A field's value goes there too: a textarea's text, the option a select marks. */
+    private static void addContent(List<String> parts, Element el, String fieldValue, List<String> inner) {
+        if (fieldValue == null) parts.addAll(inner);
+        else if (el.tag().equalsIgnoreCase("textarea")) parts.add("_textareaValue(" + fieldValue + ")");
+        else parts.add("_selectOptions(" + fieldValue + ", \"\" + " + (inner.isEmpty() ? "\"\"" : String.join(" + ", inner)) + ")");
+    }
+
+    /** HTML has a value only on input, button and the like. */
+    private static boolean isFieldValue(Element el, Attr a) {
+        return (el.tag().equalsIgnoreCase("textarea") || el.tag().equalsIgnoreCase("select")) && (a.name().equals("value") || a.name().equals("defaultValue"))
             && !a.kind().equals("bool");
     }
 

@@ -497,18 +497,29 @@ public final class HardeningRound2Test {
         LynAuth.setSecret(SECRET32);
         LynAuth.registerUsers(Arrays.asList(user(1, "mia", "member", "pw"), user(2, "ann", "admin", "pw")));
         LynApp app = LynApp.fromDir(project("{\"dev\":true,\"studio\":false}", "ui/pages/index.lynj", HOME));
-        LynResponse mia = admin(app, "POST", "login", null, "{\"email\":\"mia@acme.test\",\"password\":\"pw\"}", "203.0.113.1");
+        LynResponse mia = admin(app, "POST", "login", null, "{\"email\":\"mia@acme.test\",\"password\":\"pw\"}", "127.0.0.1");
         eq(403, mia.status, "A member's password doesn't open the Admin Console: " + mia.body());
-        String ann = cookieOf(admin(app, "POST", "login", null, "{\"email\":\"ann@acme.test\",\"password\":\"pw\"}", "203.0.113.1"));
-        eq(200, admin(app, "GET", "schema", ann, null, "203.0.113.1").status, "An admin's does");
+        String ann = cookieOf(admin(app, "POST", "login", null, "{\"email\":\"ann@acme.test\",\"password\":\"pw\"}", "127.0.0.1"));
+        eq(200, admin(app, "GET", "schema", ann, null, "127.0.0.1").status, "An admin's does");
+        // With nothing configured a dev server's console is this computer's: nobody else on the network gets to guess passwords
+        for (String path : new String[] { "login", "dev-login", "logout" }) {
+            eq(403, admin(app, "POST", path, null, "{\"email\":\"ann@acme.test\",\"password\":\"pw\",\"id\":2}", "203.0.113.1").status, path + " from another computer");
+        }
+        eq(403, admin(app, "GET", "schema", ann, null, "203.0.113.1").status, "Nor does an admin's session work there");
+        eq(403, app.handle(req("GET", "/_lyn/admin/login", "", ADMIN_JSON, null, "203.0.113.1")).status, "Nor is the sign-in page shown");
+        app.admin(AdminPanel.config().ability("admin.access"));
+        LynAuth.defineGate("admin.access", u -> true);
+        eq(200, admin(app, "POST", "login", null, "{\"email\":\"ann@acme.test\",\"password\":\"pw\"}", "203.0.113.1").status, "With an ability configured they can sign in");
     }
 
     private static void adminDevPickerIsLocalOnly() throws Exception {
         Path dir = project("{\"dev\":true,\"studio\":false}", "ui/pages/index.lynj", HOME);
         LynAuth.registerUsers(Arrays.asList(user(1, "ann", "admin", "pw")));
-        withEnv("LYN_ADMIN_HOSTS=demo.tunnel.example,rebind.evil.example\n", () -> {
+        String pick = "{\"id\":\"1\"}";
+        // A tunnel's name in the allowed hosts opens the console's sign-in page to it, not the console
+        for (String env : new String[] { "LYN_ADMIN_PASSWORD=dev-admin-pass\n", "LYN_ADMIN_PASSWORD=dev-admin-pass\nLYN_ADMIN_HOSTS=demo.tunnel.example,rebind.evil.example\n",
+            "LYN_ADMIN_HOSTS=demo.tunnel.example,rebind.evil.example\n", "" }) withEnv(env, () -> {
             LynApp app = LynApp.fromDir(dir);
-            String pick = "{\"id\":\"1\"}";
             LynResponse tunnel = app.handle(req("POST", "/_lyn/admin/api/dev-login", "",
                 headers("X-Lyn-Admin", "1", "Content-Type", "application/json", "Host", "demo.tunnel.example", "X-Forwarded-For", "198.51.100.4"), pick, "127.0.0.1"));
             eq(403, tunnel.status, "The quick picker doesn't sign visitors in through a proxy or tunnel on this machine");
@@ -517,8 +528,35 @@ public final class HardeningRound2Test {
             eq(403, rebind.status, "...nor a page that rebound its own name to 127.0.0.1");
             LynResponse page = app.handle(req("GET", "/_lyn/admin/login", "", headers("Host", "demo.tunnel.example", "X-Forwarded-For", "198.51.100.4"), null, "127.0.0.1"));
             ok(!page.body().contains("ann@acme.test"), "...nor lists the admin accounts there");
-            eq(200, app.handle(req("POST", "/_lyn/admin/api/dev-login", "", ADMIN_JSON, pick, "127.0.0.1")).status, "It still works on localhost");
+            for (String proxy : new String[] { "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP" }) {
+                Map<String, String> h = new LinkedHashMap<>(ADMIN_JSON);
+                h.put(proxy, "198.51.100.4");
+                eq(403, app.handle(req("POST", "/_lyn/admin/api/dev-login", "", h, pick, "127.0.0.1")).status, "...nor a request with " + proxy + ", whatever its Host says");
+            }
+            LynResponse local = app.handle(req("POST", "/_lyn/admin/api/dev-login", "", ADMIN_JSON, pick, "127.0.0.1"));
+            boolean password = env.contains("PASSWORD");
+            eq(password ? 403 : 200, local.status, "On localhost it works while there is no admin password (" + env + "): " + local.body());
+            LynResponse foreign = app.handle(req("GET", "/_lyn/admin/api/schema", "", headers("X-Lyn-Admin", "1", "Host", "elsewhere.example"), null, "127.0.0.1"));
+            eq(403, foreign.status, "A name that isn't allowed gets no answer, with an admin password or without");
+            ok(foreign.body().contains("does not answer to Host 'elsewhere.example'"), foreign.body());
         });
+        // Whatever else says who may come in switches it off too
+        for (AdminPanel.Config c : new AdminPanel.Config[] { AdminPanel.config().guard(r -> true), AdminPanel.config().ability("admin"), AdminPanel.config().authenticate((id, pw, r) -> null) }) {
+            LynApp app = LynApp.fromDir(dir);
+            app.admin(c.allowLoopbackDev(true));
+            eq(403, app.handle(req("POST", "/_lyn/admin/api/dev-login", "", ADMIN_JSON, pick, "127.0.0.1")).status, "No quick sign-in next to a guard, ability or authenticator");
+        }
+        // A quick sign-in is worth what the account is worth now
+        LynApp app = LynApp.fromDir(dir);
+        String cookie = cookieOf(app.handle(req("POST", "/_lyn/admin/api/dev-login", "", ADMIN_JSON, pick, "127.0.0.1")));
+        Map<String, String> h = new LinkedHashMap<>(ADMIN_JSON);
+        h.put("Cookie", cookie);
+        eq(200, app.handle(req("GET", "/_lyn/admin/api/schema", "", h, null, "127.0.0.1")).status, "signed in");
+        eq(403, app.handle(req("GET", "/_lyn/admin/api/schema", "", h, null, "203.0.113.7")).status, "but not from another computer");
+        LynAuth.registerUsers(Arrays.asList(user(1, "ann", "member", "pw")));
+        eq(401, app.handle(req("GET", "/_lyn/admin/api/schema", "", h, null, "127.0.0.1")).status, "nor after the account was demoted");
+        LynAuth.registerUsers(Arrays.asList(user(2, "bea", "admin", "pw")));
+        eq(401, app.handle(req("GET", "/_lyn/admin/api/schema", "", h, null, "127.0.0.1")).status, "or deleted");
     }
 
     private static void adminSessionsFollowTheAccount() throws Exception {
@@ -532,16 +570,16 @@ public final class HardeningRound2Test {
         LynApp app = LynApp.fromDir(dir);
         Map<String, String> c = new LinkedHashMap<>();
         for (String n : new String[] { "ann", "bea", "cat" }) {
-            c.put(n, cookieOf(admin(app, "POST", "login", null, "{\"email\":\"" + n + "@acme.test\",\"password\":\"pw\"}", "203.0.113.1")));
-            eq(200, admin(app, "GET", "schema", c.get(n), null, "203.0.113.1").status, n + " is signed in");
+            c.put(n, cookieOf(admin(app, "POST", "login", null, "{\"email\":\"" + n + "@acme.test\",\"password\":\"pw\"}", "127.0.0.1")));
+            eq(200, admin(app, "GET", "schema", c.get(n), null, "127.0.0.1").status, n + " is signed in");
         }
         LynDb.table("users").where("email", "ann@acme.test").update(Java8.linkedMap("password", LynAuth.hashPassword("new", 1_000)));
-        eq(401, admin(app, "GET", "schema", c.get("ann"), null, "203.0.113.1").status, "Changing the password ends the admin sessions made with the old one");
+        eq(401, admin(app, "GET", "schema", c.get("ann"), null, "127.0.0.1").status, "Changing the password ends the admin sessions made with the old one");
         LynDb.table("users").where("email", "bea@acme.test").update(Java8.linkedMap("role", "member"));
-        int bea = admin(app, "GET", "schema", c.get("bea"), null, "203.0.113.1").status;
+        int bea = admin(app, "GET", "schema", c.get("bea"), null, "127.0.0.1").status;
         ok(bea == 401 || bea == 403, "A demoted admin loses the console at once, not 8 hours later (got " + bea + ")");
         LynDb.table("users").where("email", "cat@acme.test").delete();
-        eq(401, admin(app, "GET", "schema", c.get("cat"), null, "203.0.113.1").status, "So does a deleted account");
+        eq(401, admin(app, "GET", "schema", c.get("cat"), null, "127.0.0.1").status, "So does a deleted account");
     }
 
     /** revokeUserTokens: every token of one user, on every node that shares the store; later tokens work. */
@@ -564,6 +602,31 @@ public final class HardeningRound2Test {
             LynAuth.revokeToken(fresh);
             eq(null, LynAuth.decodeSession(fresh), "Single tokens are revoked as before");
         }
+        // A file of the list that is damaged, or that this user may not read, doesn't make a token good again
+        Path dir = Files.createTempDirectory("lynj-hard2-rev-");
+        LynAuth.useRevocationStore(new LynAuth.CacheRevocationStore(new LynCache.FileStore(dir)));
+        String one = LynAuth.encodeSession(Java8.linkedMap("id", 7), 600), all = LynAuth.encodeSession(Java8.linkedMap("id", 8), 600);
+        String other = LynAuth.encodeSession(Java8.linkedMap("id", 9), 600);
+        LynAuth.revokeToken(one);
+        LynAuth.revokeUserTokens(8, 600);
+        List<Path> files = new ArrayList<>();
+        try (DirectoryStream<Path> found = Files.newDirectoryStream(dir, "*.cache")) { for (Path p : found) files.add(p); }
+        eq(2, files.size(), "One file for each");
+        for (String damage : new String[] { "", "{", "[]", "{\"exp\":null}", "{\"val\":\"x\"}", null }) {
+            for (Path p : files) {
+                if (damage != null) Files.write(p, damage.getBytes(StandardCharsets.UTF_8));
+                else ok(p.toFile().setReadable(false), "(whoever runs as root can read it all the same)");
+            }
+            ok(LynAuth.decodeSession(one) == null && LynAuth.decodeSession(all) == null, "Taken back, with a file that can't be read: " + damage);
+            ok(LynAuth.decodeSession(other) != null, "Of whom nothing was taken back: " + damage);
+        }
+        // An entry that has expired refuses nobody, also where its file can't be deleted
+        new LynCache.FileStore(dir).put("lyn:revoked-sub:9", Long.MAX_VALUE, -1);
+        boolean locked = dir.toFile().setWritable(false);
+        ok(LynAuth.decodeSession(other) != null, "An expired entry");
+        if (locked) dir.toFile().setWritable(true);
+        LynAuth.revokeUserTokens(8, 600);
+        ok(LynAuth.decodeSession(LynAuth.encodeSession(Java8.linkedMap("id", 8), 600)) != null, "Taken back anew, the file is whole again");
         LynAuth.useRevocationStore(new LynAuth.RevocationStore() {
             @Override public void revoke(String jti, long exp) {}
             @Override public boolean isRevoked(String jti) { return false; }
@@ -734,6 +797,13 @@ public final class HardeningRound2Test {
             }
             String fine = rawHttp(port, "POST /api/echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n", 3_000);
             ok(fine.contains("{\"len\":5}"), "A chunked body is read: " + fine);
+            // The visitor went away in the middle: half a request is not the request (JDK 8 to 11's own server passes it on)
+            try (Socket s = new Socket("127.0.0.1", port)) {
+                s.setSoTimeout(10_000);
+                s.getOutputStream().write("POST /api/echo HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\nConnection: close\r\n\r\namount=1".getBytes(StandardCharsets.ISO_8859_1));
+                s.shutdownOutput();
+                eq(-1, s.getInputStream().read(), "8 of 10 bytes of a body are no request");
+            }
         } finally {
             server.stop();
         }
@@ -932,7 +1002,8 @@ public final class HardeningRound2Test {
         });
         String id = q.dispatch("sync", null, 0);
         q.workNext();
-        ok(String.valueOf(q.progress(id)).contains("db-7.internal"), "Outside production the text is there");
+        ok(!String.valueOf(q.progress(id)).contains("db-7.internal"), "nor in development, where a tunnel brings other visitors");
+        ok(String.valueOf(q.failedJobs()).contains("db-7.internal"), "where failedJobs() has it too");
     }
 
     /** One JDBC connection serves every request: a write by another thread must not join (and roll back with) a transaction. */
@@ -1421,20 +1492,21 @@ public final class HardeningRound2Test {
     }
 
     private static void csvExportIsNeutralised() throws Exception {
-        String html;
-        try (InputStream in = AdminPanel.class.getResourceAsStream("/dev/lyn/admin/admin.html")) {
-            html = new String(Java8.readAllBytes(in), StandardCharsets.UTF_8);
+        String html = dev.lyn.studio.SharedUi.file("admin.html");
+        // exportCsv() of the shared page escapes each cell with these two
+        StringBuilder fn = new StringBuilder();
+        for (String line : html.split("\n")) {
+            String l = line.trim();
+            if (l.startsWith("const csvText = ") || l.startsWith("const escCsv = ")) fn.append(l).append('\n');
         }
-        int at = html.indexOf("function csvCell(");
-        ok(at > 0, "admin.html has a csvCell() helper for exports");
-        String fn = html.substring(at, html.indexOf("\n}", at) + 2);
-        String js = fn + "\nconsole.log(JSON.stringify(['=1+1','+1','-cmd','@x','\\tx','\\r=x','  =1','-5','-5.25','+49 170','1e3',-7,null,'a\"b','ok'].map(csvCell)));";
+        ok(fn.indexOf("csvText = ") > 0 && fn.indexOf("escCsv = ") > 0, "admin.html has csvText and escCsv for exports");
+        String js = fn + "console.log(JSON.stringify(['=1+1','+1+1','-cmd','@x','\\tx','\\r=x','  =1','-5','-5.25','+49 170','1e3',-7,null,'a\"b','ok'].map(escCsv)));";
         Process p = new ProcessBuilder("node", "-e", js).redirectErrorStream(true).start();
         p.getOutputStream().close();
         String out = new String(Java8.readAllBytes(p.getInputStream()), StandardCharsets.UTF_8).trim();
         eq(0, p.waitFor(), "node ran: " + out);
-        eq("[\"\\\"'=1+1\\\"\",\"\\\"'+1\\\"\",\"\\\"'-cmd\\\"\",\"\\\"'@x\\\"\",\"\\\"'\\tx\\\"\",\"\\\"'\\r=x\\\"\",\"\\\"'  =1\\\"\",\"\\\"-5\\\"\",\"\\\"-5.25\\\"\",\"\\\"'+49 170\\\"\",\"\\\"1e3\\\"\",\"\\\"-7\\\"\",\"\\\"\\\"\",\"\\\"a\\\"\\\"b\\\"\",\"\\\"ok\\\"\"]",
+        eq("[\"\\\"'=1+1\\\"\",\"\\\"'+1+1\\\"\",\"\\\"'-cmd\\\"\",\"\\\"'@x\\\"\",\"\\\"'\\tx\\\"\",\"\\\"'\\r=x\\\"\",\"\\\"'  =1\\\"\",\"\\\"-5\\\"\",\"\\\"-5.25\\\"\",\"\\\"'+49 170\\\"\",\"\\\"1e3\\\"\",\"\\\"-7\\\"\",\"\\\"\\\"\",\"\\\"a\\\"\\\"b\\\"\",\"\\\"ok\\\"\"]",
             out, "Formula-like cells get a leading apostrophe, negative numbers don't");
-        ok(html.contains("rows.map(r => cols.map(c => csvCell("), "exportCsv() uses it for every cell");
+        ok(html.contains("cols.map(escCsv)") && html.contains("rows.map(r => cols.map(c => escCsv("), "exportCsv() uses it for every cell");
     }
 }

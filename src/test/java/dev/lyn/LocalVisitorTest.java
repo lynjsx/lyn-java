@@ -39,6 +39,8 @@ public final class LocalVisitorTest {
             quickSessionsStayHere();
             quickSessionsFindAccountsByTheirIdColumn();
             aPasswordKeepsTheHostCheck();
+            theSignInPageIsHereToo();
+            aHostIsReadWhole();
             realRequests();
         } finally {
             reset();
@@ -105,6 +107,21 @@ public final class LocalVisitorTest {
         { "Host", "localhost", "Forwarded", "for=\",\"" },
         { "Host", "localhost", "X-Forwarded-Host", NAME },
         { "Host", "localhost", "X-Forwarded-Host", "localhost, " + NAME },
+        { "Host", "localhost", "X-Forwarded-Host", "localhost:80@" + NAME },
+        { "Host", "localhost", "X-Forwarded-Host", "[::1]." + NAME },
+        { "Host", "localhost", "X-Forwarded-Host", "\"localhost" },
+        // Forwarded, read from end to end
+        { "Host", "localhost", "Forwarded", "for=127.0.0.1;host=" + NAME },
+        { "Host", "localhost", "Forwarded", "proto=https;HOST=\"" + NAME + ":443\"" },
+        { "Host", "localhost", "Forwarded", "for=127.0.0.1;host=\"localhost:80@" + NAME + "\"" },
+        { "Host", "localhost", "Forwarded", "for=127.0.0.1 x" },
+        { "Host", "localhost", "Forwarded", "for=127.0.0.1;proto" },
+        { "Host", "localhost", "Forwarded", "proto=https for=203.0.113.9" },
+        { "Host", "localhost", "Forwarded", "proto=https for=127.0.0.1" },
+        { "Host", "localhost", "Forwarded", "by=\"a\\\", for=203.0.113.9" },
+        { "Host", "localhost", "Forwarded", "for=\"\"" },
+        { "Host", "localhost", "Forwarded", "for=" },
+        { "Host", "localhost", "Forwarded", "nonsense" },
     };
 
     private static final String[][] HERE = {
@@ -118,6 +135,8 @@ public final class LocalVisitorTest {
         { "Host", "localhost", "Forwarded", "for = \"127.0.0.1\" ; proto=http , For=127.0.0.1 ;by=\"203.0.113.1\"" },
         { "Host", "localhost", "X-Forwarded-For", "127.0.0.1, , ::1, ::ffff:127.0.0.1", "X-Forwarded-Host", " , localhost" },
         { "Host", "localhost", "X-Forwarded-For", "", "X-Real-IP", " " },
+        { "Host", "localhost:8080", "Forwarded", "for=127.0.0.1;host=localhost:8080;proto=http" },
+        { "Host", "localhost", "Forwarded", ";, for=\"\\127.0.0.1\";host=\"[::1]:80\";ext=\"a;b, c\" ;" },
         // Headers that tell nobody's address
         { "Host", "localhost", "Referer", "http://203.0.113.9/", "X-Requested-With", "203.0.113.9" },
     };
@@ -161,7 +180,7 @@ public final class LocalVisitorTest {
         for (String host : new String[] { "localhost", "LOCALHOST:8080", "localhost.", "a.localhost", "127.0.0.1:80", "[::1]", "[::1]:80", "::1" }) {
             ok(LocalVisitor.isLocalHost(host) && LynApp.isLocalHostHeader(host, null), host + " names this computer");
         }
-        for (String host : new String[] { "", ":80", "[]", "[::1", "[::1]evil.test", "evil.test", "localhost.evil.test", "evillocalhost", "localhost@evil.test",
+        for (String host : new String[] { "", ":80", "[]", "[::1", "[::1]evil.test", "[::1].evil.test", "[localhost]", "localhost:80@evil.test", "localhost:80:80", "evil.test", "localhost.evil.test", "evillocalhost", "localhost@evil.test",
             "127.0.0.1:80@evil.test", "evil.test, a.localhost", "192.168.1.5", "0.0.0.0", "[2001:db8::1]", "127.0.0.1.evil.test", "127.evil.example", "127.1", "0177.0.0.1" }) {
             ok(!LocalVisitor.isLocalHost(host) && !LynApp.isLocalHostHeader(host, null), "'" + host + "' doesn't");
         }
@@ -178,6 +197,7 @@ public final class LocalVisitorTest {
             }
         }
         // The app's own name, passed on by a local proxy
+        ok(LocalVisitor.isLocal(request("/", null, "127.0.0.1", new String[] { "Host", "myapp.test", "Forwarded", "for=127.0.0.1;host=myapp.test:443" })), "in Forwarded too");
         for (String host : new String[] { "myapp.test:443", "MYAPP.test", "localhost:8080" }) {
             ok(LocalVisitor.isLocal(request("/", null, "127.0.0.1", new String[] { "Host", "myapp.test", "X-Forwarded-Host", host })), host);
         }
@@ -203,9 +223,9 @@ public final class LocalVisitorTest {
             LynApp to = app(allowed ? "{\"studio_hosts\":[\"" + NAME + "\",\"myapp.test\"]}" : "{}");
             if (allowed) LynEnv.set("LYN_ADMIN_HOSTS", NAME + ",myapp.test");
             for (String[] headers : TUNNELS) {
-                for (String path : new String[] { STUDIO, "/_lyn/studio", HMR }) eq(404, status(to, path, headers), path + " for " + Arrays.toString(headers));
+                for (String path : new String[] { STUDIO, "/_lyn/studio", HMR }) eq(path.equals(HMR) ? 404 : 403, status(to, path, headers), path + " for " + Arrays.toString(headers));
                 for (String path : new String[] { CONSOLE, "/_lyn/admin" }) eq(403, status(to, path, headers), path + " for " + Arrays.toString(headers));
-                eq(404, send(to, "/_lyn/studio/api/env/reveal", "{\"key\":\"LYN_APP_SECRET\"}", "127.0.0.1", headers).status, "secrets for " + Arrays.toString(headers));
+                eq(403, send(to, "/_lyn/studio/api/env/reveal", "{\"key\":\"LYN_APP_SECRET\"}", "127.0.0.1", headers).status, "secrets for " + Arrays.toString(headers));
             }
             if (allowed) for (String path : new String[] { STUDIO, HMR, CONSOLE }) {
                 eq(200, status(to, path, new String[] { "Host", "myapp.test" }), path + ": a name of the developer's own still works");
@@ -231,7 +251,7 @@ public final class LocalVisitorTest {
         for (String claimed : new String[] { "127.0.0.1", "::1", "127.0.0.1, 127.0.0.1" }) {
             String[] headers = { "Host", "localhost", "X-Forwarded-For", claimed, "X-Real-IP", "127.0.0.1" };
             LynRequest req = request(STUDIO, null, "192.168.1.20", headers);
-            eq(404, app.handle(req).status, "Studio for a trusted proxy that writes " + claimed);
+            eq(403, app.handle(req).status, "Studio for a trusted proxy that writes " + claimed);
             ok(LynApp.isLoopback(req.clientIp()) && req.remoteAddr.equals("192.168.1.20"), "(the client's address does come from the header)");
             eq(404, send(app, HMR, null, "192.168.1.20", headers).status, "hot reload");
             eq(403, send(app, "/_lyn/admin/api/dev-login", "{\"id\":\"1\"}", "192.168.1.20", headers).status, "quick sign-in");
@@ -245,7 +265,7 @@ public final class LocalVisitorTest {
         LynApp app = app();
         eq("", request("/", null, null, HERE[0]).remoteAddr, "nobody's address");
         for (String peer : new String[] { null, "", "unknown" }) {
-            eq(404, send(app, STUDIO, null, peer, HERE[0]).status, "Studio for '" + peer + "'");
+            eq(403, send(app, STUDIO, null, peer, HERE[0]).status, "Studio for '" + peer + "'");
             eq(404, send(app, HMR, null, peer, HERE[0]).status, "hot reload for '" + peer + "'");
             eq(403, send(app, CONSOLE, null, peer, HERE[0]).status, "the console for '" + peer + "'");
             eq(200, send(app, "/", null, peer, HERE[0]).status, "the app for '" + peer + "'");
@@ -253,7 +273,7 @@ public final class LocalVisitorTest {
         for (String peer : new String[] { null, "127.0.0.1" }) {
             FakeResponse res = new FakeResponse();
             ServletAdapter.dispatch(app, new FakeRequest(peer), res, null);
-            eq(peer == null ? 404 : 200, res.status, "through the servlet adapter, from " + peer);
+            eq(peer == null ? 403 : 200, res.status, "through the servlet adapter, from " + peer);
         }
         app.project().close();
     }
@@ -277,7 +297,7 @@ public final class LocalVisitorTest {
         public OutputStream getOutputStream() { return new ByteArrayOutputStream(); }
     }
 
-    private static final String OFFER = "Localhost Dev Quick Admin Sign-In", ELSEWHERE = "works at http://localhost";
+    private static final String OFFER = "\"devAccounts\":[{", ELSEWHERE = "\"openAtLocalhost\":true";
 
     private static String signInPage(LynApp app, String[] headers) { return send(app, "/_lyn/admin/login", null, "127.0.0.1", headers).body(); }
 
@@ -346,10 +366,10 @@ public final class LocalVisitorTest {
         for (String[] headers : HERE) eq(200, status(app, CONSOLE, headers, "Cookie", cookie), "at this computer: " + Arrays.toString(headers));
         LynEnv.set("LYN_ADMIN_HOSTS", NAME);
         for (String[] headers : TUNNELS) {
-            eq(401, status(app, CONSOLE, headers, "Cookie", cookie), "its cookie used elsewhere: " + Arrays.toString(headers));
+            eq(403, status(app, CONSOLE, headers, "Cookie", cookie), "its cookie used elsewhere: " + Arrays.toString(headers));
             eq(null, app.adminPanel().resolveAdminSessionUser(request("/", null, "127.0.0.1", headers, "Cookie", cookie)), "nor is it anybody in the app: " + Arrays.toString(headers));
         }
-        eq(401, send(app, CONSOLE, null, "192.168.1.20", HERE[0], "Cookie", cookie).status, "from the network");
+        eq(403, send(app, CONSOLE, null, "192.168.1.20", HERE[0], "Cookie", cookie).status, "from the network");
         eq(401, status(app, CONSOLE, new String[] { "Host", NAME }, "Cookie", cookie), "under another name");
         LynEnv.set("LYN_ADMIN_PASSWORD", "supersecret");
         eq(401, status(app, CONSOLE, HERE[0], "Cookie", cookie), "a password was set since");
@@ -363,7 +383,7 @@ public final class LocalVisitorTest {
         }
         // Signed in with the account's password, the same administrator may be anywhere
         String signedIn = cookieOf(send(app, "/_lyn/admin/api/login", "{\"email\":\"maya@example.com\",\"password\":\"right\"}", "127.0.0.1", HERE[0]));
-        eq(200, status(app, CONSOLE, TUNNELS[0], "Cookie", signedIn), "a password's session through a tunnel");
+        eq(403, status(app, CONSOLE, TUNNELS[0], "Cookie", signedIn), "the console of an app without a rule is this computer's, whatever the session");
         // The account is looked up again each time
         LynAuth.registerUsers(Java8.<Map<String, Object>>listOf(Java8.linkedMap("id", 1, "name", "Maya", "email", "maya@example.com", "role", "member")));
         eq(401, status(app, CONSOLE, HERE[0], "Cookie", cookie), "no administrator any more");
@@ -404,6 +424,53 @@ public final class LocalVisitorTest {
         ruled.admin(AdminPanel.config().ability("console"));
         eq(200, status(ruled, "/_lyn/admin/login", new String[] { "Host", "shop.example" }), "next to an ability");
         ruled.project().close();
+        reset();
+    }
+
+    /** What is in front of an @, or in brackets, isn't the name a browser connects to: also not a name the app allows. */
+    private static void aHostIsReadWhole() throws Exception {
+        LynApp app = app("{\"studio_hosts\":[\"myapp.test\"]}");
+        LynEnv.set("LYN_STUDIO_HOSTS", "other.test");
+        LynEnv.set("LYN_ADMIN_HOSTS", "myapp.test,other.test");
+        for (String host : new String[] { "myapp.test:80@evil.test", "[myapp.test].evil.test", "[myapp.test]", "[::1].evil.test", "localhost:80@evil.test", "evil.test, a.localhost", "evil.test:80:80", "[other.test]" }) {
+            for (String path : new String[] { STUDIO, HMR, CONSOLE, "/_lyn/admin/login" }) eq(path.equals(HMR) ? 404 : 403, status(app, path, new String[] { "Host", host }), path + " at " + host);
+        }
+        for (String host : new String[] { "myapp.test", "MyApp.test:8080", "myapp.test." }) for (String path : new String[] { STUDIO, HMR, CONSOLE }) eq(200, status(app, path, new String[] { "Host", host }), path + " at " + host);
+        for (String ip : new String[] { "192.168.1.5:8080", "[2001:db8::1]:80" }) eq(200, status(app, CONSOLE, new String[] { "Host", ip }), "an address of this computer's own, at " + ip);
+        app.project().close();
+        reset();
+    }
+
+    private static final String AT_LOCALHOST = "\"openAtLocalhost\":true";
+
+    /** While nothing says who may come in, nobody elsewhere gets the sign-in page or tries passwords, whatever accounts there are. */
+    private static void theSignInPageIsHereToo() throws Exception {
+        LynApp app = app();
+        LynEnv.set("LYN_ADMIN_HOSTS", NAME + ",myapp.test");
+        String[] named = { "Host", "myapp.test" };
+        ok(!send(app, "/_lyn/admin/login", null, "127.0.0.1", named).body().contains(AT_LOCALHOST), "without accounts there is no quick sign-in anywhere");
+        LynAuth.registerUsers(Java8.<Map<String, Object>>listOf(Java8.linkedMap("id", 2, "name", "Ben", "email", "ben@example.com", "role", "member", "password", LynAuth.hashPassword("right", 1000))));
+        ok(!send(app, "/_lyn/admin/login", null, "127.0.0.1", named).body().contains(AT_LOCALHOST), "nor without an administrator");
+        accounts();
+        String right = "{\"email\":\"maya@example.com\",\"password\":\"right\"}";
+        for (String[] headers : TUNNELS) {
+            for (String path : new String[] { "/_lyn/admin", "/_lyn/admin/login", "/_lyn/admin/api/schema" }) eq(403, send(app, path, null, "127.0.0.1", headers).status, path + " for " + Arrays.toString(headers));
+            LynResponse in = send(app, "/_lyn/admin/api/login", right, "127.0.0.1", headers);
+            ok(in.status == 403 && in.headers.get("Set-Cookie") == null, "even the right password for " + Arrays.toString(headers) + ": " + in.body());
+        }
+        for (String[] headers : HERE) {
+            String page = send(app, "/_lyn/admin/login", null, "127.0.0.1", headers).body();
+            ok(page.contains("\"devAccounts\":[{\"id\":\"1\"") && !page.contains(AT_LOCALHOST), "the list itself at " + headers[1]);
+        }
+        String page = send(app, "/_lyn/admin/login", null, "127.0.0.1", named).body();
+        ok(page.contains("{\"studioUrl\":\"/_lyn/studio\",\"devAccounts\":[]," + AT_LOCALHOST + "}") && !page.contains("maya@example.com"), "the developer at a name of their own reads where it works");
+        eq(200, send(app, "/_lyn/admin/api/login", right, "127.0.0.1", named).status, "and signs in there with the password");
+        LynEnv.set("LYN_ADMIN_PASSWORD", "supersecret");
+        for (String[] headers : new String[][] { named, TUNNELS[0] }) {
+            LynResponse asked = send(app, "/_lyn/admin/login", null, "127.0.0.1", headers);
+            ok(asked.status == 200 && !asked.body().contains(AT_LOCALHOST) && asked.body().contains("\"devAccounts\":[]"), "a password decides now: " + Arrays.toString(headers));
+        }
+        app.project().close();
         reset();
     }
 
@@ -450,21 +517,22 @@ public final class LocalVisitorTest {
         String stream = "Accept: text/event-stream", pick = "{\"id\":\"1\"}", devLogin = "POST /_lyn/admin/api/dev-login";
         try {
             eq(200, get(here, port, STUDIO), "Studio for the developer: " + said.toString("UTF-8"));
+            for (String page : new String[] { "/_lyn/studio", "/_lyn/admin" }) ok(said.toString("UTF-8").contains("http://localhost:" + port + page), page + " is shown where it is open");
             eq(200, get(here, port, HMR), "hot reload, asked for its state");
             eq(200, get(here, port, HMR, stream), "hot reload, as a stream");
             eq(200, get(here, port, STUDIO, "X-Forwarded-For: 127.0.0.1", "X-Forwarded-Host: localhost:" + port), "behind a local proxy");
             for (String line : new String[] { "X-Forwarded-For: 203.0.113.9", "X-Real-IP: 203.0.113.9", "CF-Connecting-IP: 203.0.113.9", "True-Client-IP: 203.0.113.9",
                 "X-Client-IP: 203.0.113.9", "Forwarded: for=203.0.113.9", "X-Forwarded-Host: " + NAME }) {
-                eq(404, get(here, port, STUDIO, line), "Studio with " + line);
+                eq(403, get(here, port, STUDIO, line), "Studio with " + line);
                 eq(404, get(here, port, HMR, line), "hot reload with " + line);
                 eq(404, get(here, port, HMR, stream, line), "the stream with " + line);
                 String in = raw(here, port, devLogin, pick, line);
                 ok(code(in) == 403 && !in.toLowerCase(Locale.ROOT).contains("set-cookie"), "quick sign-in with " + line + ": " + in);
             }
             for (String name : new String[] { "X_Forwarded_For", "X.Forwarded.For", "x-forwarded_for", "X-FORWARDED-FOR", "X-Forwarded-For" }) {
-                eq(404, get(here, port, STUDIO, "X-Forwarded-For: 203.0.113.9", name + ": 127.0.0.1"), name + " last");
-                eq(404, get(here, port, STUDIO, name + ": 127.0.0.1", "X-Forwarded-For: 203.0.113.9"), name + " first");
-                eq(404, get(here, port, STUDIO, "X-Forwarded-For: 127.0.0.1", name + ": 203.0.113.9"), name + " tells");
+                eq(403, get(here, port, STUDIO, "X-Forwarded-For: 203.0.113.9", name + ": 127.0.0.1"), name + " last");
+                eq(403, get(here, port, STUDIO, name + ": 127.0.0.1", "X-Forwarded-For: 203.0.113.9"), name + " first");
+                eq(403, get(here, port, STUDIO, "X-Forwarded-For: 127.0.0.1", name + ": 203.0.113.9"), name + " tells");
             }
             ok(get(here, port, STUDIO, "X-A: b", " c", "X-Forwarded-For: 203.0.113.9") != 200, "after a folded line");
             ok(get(here, port, STUDIO, "X-A", "X-Forwarded-For: 203.0.113.9") != 200, "after a line without a colon");
@@ -476,7 +544,7 @@ public final class LocalVisitorTest {
             String cookie = null;
             for (String line : in.split("\n")) if (line.toLowerCase(Locale.ROOT).startsWith("set-cookie:")) cookie = "Cookie:" + line.substring(11).split(";")[0];
             eq(200, get(here, port, CONSOLE, cookie), "the console then");
-            eq(401, get(here, port, CONSOLE, cookie, "CF-Connecting-IP: 203.0.113.9"), "its cookie through a tunnel");
+            eq(403, get(here, port, CONSOLE, cookie, "CF-Connecting-IP: 203.0.113.9"), "its cookie through a tunnel");
 
             for (NetworkInterface nic : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!nic.isUp() || nic.isLoopback() || nic.isPointToPoint()) continue;
@@ -485,7 +553,7 @@ public final class LocalVisitorTest {
                     try { get(lan, port, "/"); } catch (IOException notReachable) { continue; }
                     for (String[] claim : new String[][] { {}, { "X-Forwarded-For: 127.0.0.1", "X-Real-IP: 127.0.0.1", "Forwarded: for=127.0.0.1" } }) {
                         String from = " from the network (" + claim.length + " headers)";
-                        eq(404, get(lan, port, STUDIO, claim), "Studio" + from);
+                        eq(403, get(lan, port, STUDIO, claim), "Studio" + from);
                         eq(404, get(lan, port, HMR, claim), "hot reload" + from);
                         eq(403, code(raw(lan, port, devLogin, pick, claim)), "quick sign-in" + from);
                     }

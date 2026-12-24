@@ -22,6 +22,8 @@ public final class LynService {
 
     private static final Map<String, Target> REGISTRY = new ConcurrentHashMap<>();
 
+    private static final int TIMEOUT_MS = 10_000;
+
     private LynService() {}
 
     public static void registerService(String name, String baseUrl) {
@@ -46,6 +48,32 @@ public final class LynService {
     public static Map<String, String> services() {
         Map<String, String> out = new LinkedHashMap<>();
         for (Map.Entry<String, Target> e : REGISTRY.entrySet()) out.put(e.getKey(), e.getValue().baseUrl());
+        return out;
+    }
+
+    /** This node's own name in the mesh: LYN_SERVICE, or "app". */
+    public static String selfName() {
+        String s = dev.lyn.env.LynEnv.get("LYN_SERVICE");
+        return s == null || s.trim().isEmpty() ? "app" : s.trim();
+    }
+
+    /** The registered services as Studio lists them, by name; never their secrets. */
+    public static List<Map<String, Object>> describe() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map.Entry<String, Target> e : new TreeMap<>(REGISTRY).entrySet()) {
+            Target t = e.getValue();
+            String url = t.baseUrl() + t.rpcPath();
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", e.getKey());
+            m.put("url", url);
+            m.put("urls", Collections.singletonList(url));
+            m.put("replicas", 1);
+            m.put("prefixes", Collections.emptyList()); // functions name their service with @Service
+            m.put("timeoutSeconds", TIMEOUT_MS / 1000);
+            m.put("retries", 0);
+            m.put("signed", t.secret() != null && !t.secret().isEmpty());
+            out.add(m);
+        }
         return out;
     }
 
@@ -131,7 +159,7 @@ public final class LynService {
         payload.put("fn", fnName);
         payload.put("args", args != null ? args : Collections.emptyList());
         Java8.HttpResult res = send(serviceName, payload);
-        Map<String, Object> parsed = LynJson.parseObject(res.bodyString());
+        Map<String, Object> parsed = answer(serviceName, res);
         if (failed(res, parsed)) {
             throw new RuntimeException(parsed.get("error") != null ? String.valueOf(parsed.get("error")) : "Service RPC failed (HTTP " + res.status + ")");
         }
@@ -151,12 +179,7 @@ public final class LynService {
         payload.put("forwarded", true); // the node skips rate limits and middleware: they ran here, for the visitor
         if (user instanceof Map<?, ?>) payload.put("user", user);
         Java8.HttpResult res = send(serviceName, payload);
-        Map<String, Object> parsed;
-        try {
-            parsed = LynJson.parseObject(res.bodyString());
-        } catch (RuntimeException notJson) {
-            throw new IllegalStateException("Service '" + serviceName + "' answered HTTP " + res.status + " without JSON", notJson);
-        }
+        Map<String, Object> parsed = answer(serviceName, res);
         if (!failed(res, parsed)) return parsed.get("result");
         // HttpURLConnection gives no body with a 401
         String msg = parsed.get("error") != null ? String.valueOf(parsed.get("error")) : res.status == 401 ? "Authentication required" : "HTTP " + res.status;
@@ -167,6 +190,15 @@ public final class LynService {
         if (parsed.get("errors") instanceof Map<?, ?>) throw new dev.lyn.LynErrors.ValidationError(msg, (Map<String, Object>) parsed.get("errors"));
         if (res.status >= 400 && res.status < 500) throw new dev.lyn.LynErrors.HttpError(msg, res.status);
         throw new IllegalStateException("Service '" + serviceName + "' failed on " + fnName + "(): " + msg);
+    }
+
+    /** What a node answered. Something that isn't JSON is the mesh's fault, never the visitor's. */
+    private static Map<String, Object> answer(String serviceName, Java8.HttpResult res) {
+        try {
+            return LynJson.parseObject(res.bodyString());
+        } catch (RuntimeException notJson) {
+            throw new IllegalStateException("Service '" + serviceName + "' answered HTTP " + res.status + " without JSON", notJson);
+        }
     }
 
     /** On a node's 401 for a call it can't verify: this mesh's problem, never the visitor's. */
@@ -201,7 +233,7 @@ public final class LynService {
         }
 
         try {
-            return Java8.httpRequest("POST", t.baseUrl() + t.rpcPath(), hdrs, body.getBytes(StandardCharsets.UTF_8), 10000, MAX_RESPONSE_BYTES);
+            return Java8.httpRequest("POST", t.baseUrl() + t.rpcPath(), hdrs, body.getBytes(StandardCharsets.UTF_8), TIMEOUT_MS, MAX_RESPONSE_BYTES);
         } catch (RuntimeException re) { throw re; }
         catch (Exception e) { throw new RuntimeException(e); }
     }

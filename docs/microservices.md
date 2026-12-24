@@ -31,12 +31,12 @@ Only browser calls are sent on. Server code that calls `charge(5)` runs it where
 ## Live events between processes
 
 ```java
-// src/AppSetup.java, on every node
+// app/AppSetup.java, on every node
 LynCache.use(new LynCache.RedisStore("127.0.0.1", 6379, null, "shop:"));
 LiveHub.global().shareThrough(LynCache.store());
 ```
 
-Now `liveNotify("notes")` on one node, or in `lynj queue:work`, updates `live()` on all of them. On one machine a `FileStore` directory works too.
+Now `liveNotify("notes")` on one node, or in `lynj queue:work`, updates `live()` on all of them. On one machine a `FileStore` directory works too. When the store can't be reached, also while the app starts, each node goes on with its own events and says so on the terminal; it shares them again once the store is back.
 
 ## Registering & Calling Remote Services
 
@@ -100,7 +100,7 @@ LYN_SERVICE_SECRET=shared-secret \
 
 # Terminal 2: primary app routing billing calls to port 9001
 LYN_SERVICE_SECRET=shared-secret \
-  ./bin/lynj serve ./app --port 8084 --split=billing=http://127.0.0.1:9001
+  ./bin/lynj serve ./app --port 8080 --split=billing=http://127.0.0.1:9001
 ```
 
 ## Domain Event Bus (`LynEvents`)

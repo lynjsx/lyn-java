@@ -117,11 +117,11 @@ public final class CommonHardeningTest {
         LynApp app = LynApp.fromDir(dir);
         Map<String, String> local = Java8.mapOf("Host", "localhost:8084");
         eq(200, app.handle(get("/_lyn/studio/api/overview", "", local, "127.0.0.1")).status, "Studio serves a local same-site request");
-        eq(404, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Sec-Fetch-Site", "cross-site"), "127.0.0.1")).status,
+        eq(403, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Sec-Fetch-Site", "cross-site"), "127.0.0.1")).status,
             "Studio refuses a cross-site GET (Fetch Metadata)");
-        eq(404, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Origin", "https://evil.example"), "127.0.0.1")).status,
+        eq(403, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Origin", "https://evil.example"), "127.0.0.1")).status,
             "Studio refuses a foreign Origin");
-        eq(404, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Origin", "null"), "127.0.0.1")).status,
+        eq(403, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Origin", "null"), "127.0.0.1")).status,
             "Studio refuses an opaque Origin");
         eq(200, app.handle(get("/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "Origin", "http://localhost:8084", "Sec-Fetch-Site", "same-origin"), "127.0.0.1")).status,
             "Studio's own page still works");
@@ -265,6 +265,14 @@ public final class CommonHardeningTest {
             { "next=https://app.example.com/settings", "https://app.example.com/settings" },
             { "next=https://accounts.example.com/login", "https://accounts.example.com/login" },
             { "next=edit?id=2", "edit?id=2" },
+            // What a browser reads as another site though it doesn't start like one: it drops tabs, line ends and the
+            // spaces around an address, and takes a backslash for a slash
+            { "next=/%09/other.example", "/" }, { "next=/%0A/other.example", "/" }, { "next=/%0D/other.example", "/" }, { "next=/%00/other.example", "/" },
+            { "next=%09//other.example", "/" }, { "next=%20//other.example", "/" }, { "next=%20https://other.example/", "/" }, { "next=%20%20/x", "/" },
+            { "next=%5C%5Cother.example", "/" }, { "next=%5C/other.example", "/" }, { "next=/%5C/other.example", "/" }, { "next=x%5C..%5C..//other.example", "/" },
+            { "next=http:/other.example", "/" }, { "next=http:other.example", "/" }, { "next=https:///other.example", "/" }, { "next=HTTPS:%5C%5Cother.example", "/" },
+            { "next=https://app.example.com@other.example/", "/" }, { "next=https://app.example.com.other.example/", "/" }, { "next=https://%09other.example/", "/" },
+            { "next=java%09script:alert(1)", "/" }, { "next=data:text/html,x", "/" }, { "next=/a//other.example", "/a//other.example" },
         };
         for (String[] c : cases) {
             LynResponse r = app.handle(get("/go", c[0], h, "203.0.113.5"));
@@ -273,6 +281,11 @@ public final class CommonHardeningTest {
         }
         eq("https://partner.example/x", app.handle(get("/out", "to=https://partner.example/x", h, "203.0.113.5")).header("Location"),
             "Page.redirectExternal leaves the site on purpose");
+        for (String c : new String[] { "/%09/other.example", "/%0A/other.example", "/%00/other.example", "/%5Cother.example", "//other.example", "%20//other.example", "http:/other.example", "" }) {
+            String text = java.net.URLDecoder.decode(c, "UTF-8");
+            eq("/", dev.lyn.http.LynResponse.redirectLocal(text).header("Location"), "LynResponse.redirectLocal for " + c);
+            eq("/", app.handle(get("/out", "to=" + c, h, "203.0.113.5")).header("Location"), "Page.redirectExternal takes only whole addresses, not " + c);
+        }
         eq("/", app.handle(get("/out", "to=javascript:alert(1)", h, "203.0.113.5")).header("Location"),
             "Page.redirectExternal still refuses non-web schemes");
 

@@ -4,7 +4,7 @@ set -eu
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 ROOT_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 CLASSES_DIR="$ROOT_DIR/build/classes"
-JAR_FILE="$ROOT_DIR/target/lyn-java-0.7.4.jar"
+JAR_FILE="$ROOT_DIR/target/lyn-java-0.8.0.jar"
 
 # Prefer JAVA_HOME if set, else Homebrew OpenJDK 17, else PATH (Java 8+ supported)
 if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then

@@ -1,5 +1,6 @@
 package dev.lyn;
 
+import dev.lyn.compiler.SourceFile;
 import dev.lyn.AdminRegistry.AdminMeta;
 import dev.lyn.LynErrors.CompileError;
 import dev.lyn.LynErrors.HttpError;
@@ -10,10 +11,12 @@ import dev.lyn.compiler.JsEmitter.CompMeta;
 import dev.lyn.json.LynJson;
 import dev.lyn.runtime.*;
 import dev.lyn.util.Java8;
+import dev.lyn.util.LogText;
 
 import javax.tools.*;
 import java.io.*;
 import java.lang.reflect.*;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +26,7 @@ import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.regex.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -196,6 +200,10 @@ public final class LynProject {
         public String docSummary() { return docSummary; }
         public String file() { return file; }
         public int line() { return line; }
+        private List<String> middleware = Collections.emptyList();
+        /** {@code @Middleware} names, outermost first. */
+        public List<String> middleware() { return middleware; }
+        public AdminFnEntry middleware(List<String> names) { this.middleware = names == null ? Collections.<String>emptyList() : new ArrayList<>(names); return this; }
     }
 
     public static final class RenderResult {
@@ -303,11 +311,39 @@ public final class LynProject {
     /** The temp directory holding the classes currentLoader serves (deleted when a newer build replaces it). */
     private volatile Path currentWorkDir;
 
+    /** Set by {@link #inMemory}. */
+    private Consumer<Map<String, byte[]>> classCheck;
+
     public LynProject(LynConfig config) {
         this.config = config;
     }
 
-    /** A class compiled from this project's src/ (or .lynj files) in the current build; null when there is none. */
+    /**
+     * For code of somebody else (Studio's demos of online components): the build writes no file, runs no annotation
+     * processor, and {@code check} is given the compiled classes by name before the first of them is loaded.
+     */
+    public LynProject inMemory(Consumer<Map<String, byte[]>> check) {
+        classCheck = check;
+        return this;
+    }
+
+    /** Loads the classes of a build that is in memory. */
+    private static final class MemoryLoader extends URLClassLoader {
+        private final Map<String, byte[]> classes;
+
+        MemoryLoader(Map<String, byte[]> classes, ClassLoader parent) {
+            super(new URL[0], parent);
+            this.classes = classes;
+        }
+
+        @Override protected Class<?> findClass(String name) throws ClassNotFoundException {
+            byte[] b = classes.get(name);
+            if (b == null) throw new ClassNotFoundException(name);
+            return defineClass(name, b, 0, b.length);
+        }
+    }
+
+    /** A class compiled from this project's app/ (or .lynj files) in the current build; null when there is none. */
     public Class<?> projectClass(String name) {
         URLClassLoader loader = currentLoader;
         if (loader == null) return null;
@@ -319,21 +355,21 @@ public final class LynProject {
     }
 
     /**
-     * The classes in src/ that implement LynDb.Migration, by name: what `lynj migrate` runs. Only these are
-     * initialized; a migration needs a public no-argument constructor.
+     * The app's classes that implement LynDb.Migration, by name: what `lynj migrate` and Studio run. They are in the
+     * migrations folder (lyn.json "migrations", default database/migrations) or anywhere in app/ or src/. Only these
+     * are initialized; a migration needs a public no-argument constructor.
      */
     public synchronized Map<String, dev.lyn.db.LynDb.Migration> migrations() {
-        load();
+        if (currentLoader == null) load();
+        else reloadIfChanged();
         Map<String, dev.lyn.db.LynDb.Migration> out = new TreeMap<>();
-        Set<Path> sources = new TreeSet<>();
-        collectByExt(config.root.resolve("src"), sources, ".java");
-        for (Path p : sources) {
+        if (currentLoader == null) return out;
+        for (Path p : helperFiles()) {
             try {
-                Matcher pkg = PACKAGE_DECL.matcher(Java8.readString(p).replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " "));
-                if (!pkg.find()) continue;
-                String simple = p.getFileName().toString().replaceAll("\\.java$", "");
-                String pkgName = pkg.group().trim().replaceFirst("^package\\s+", "").replaceAll("[\\s;]+", "");
-                Class<?> cls = Class.forName(pkgName + "." + simple, false, currentLoader);
+                String name = classNameOf(p);
+                if (name == null) continue;
+                String simple = name.substring(name.lastIndexOf('.') + 1);
+                Class<?> cls = Class.forName(name, false, currentLoader);
                 if (!dev.lyn.db.LynDb.Migration.class.isAssignableFrom(cls) || cls.isInterface() || Modifier.isAbstract(cls.getModifiers())) continue;
                 if (out.put(simple, (dev.lyn.db.LynDb.Migration) cls.getDeclaredConstructor().newInstance()) != null) {
                     throw new IllegalStateException("Two migrations are called " + simple);
@@ -432,11 +468,54 @@ public final class LynProject {
 
     private String hmrCodeFingerprint() {
         Set<Path> files = new TreeSet<>();
-        collectByExt(config.uiDir, files, ".lynj", ".java");
-        collectByExt(config.root.resolve("src"), files, ".java");
+        for (Path dir : config.sourceDirs()) collectByExt(dir, files, ".lynj", ".ljava", ".java");
+        for (Path p : helperFiles()) files.add(p);
         Path lynJson = config.root.resolve("lyn.json").toAbsolutePath().normalize();
         if (Files.isRegularFile(lynJson)) files.add(lynJson);
         return digestPaths(files);
+    }
+
+    /** The app's own Java classes: app/, the migrations, src/ of older projects, .java files in ui/, and the bootstrap. */
+    Set<Path> helperFiles() { return helperFiles(config); }
+
+    /** The same for a project that isn't built: the editor's check compiles a page with them. */
+    public static Set<Path> helperFiles(LynConfig config) {
+        Set<Path> out = new TreeSet<>();
+        for (Path dir : config.javaDirs()) collectByExt(dir, out, ".java");
+        for (Path dir : config.sourceDirs()) collectByExt(dir, out, ".java");
+        Path boot = bootstrapFile(config);
+        if (boot != null && Files.isRegularFile(boot)) out.add(boot);
+        return out;
+    }
+
+    /** lyn.json's "bootstrap" when it is a file ("app/AppSetup.java"); null when it is a class name or not given. */
+    Path bootstrapFile() { return bootstrapFile(config); }
+
+    private static Path bootstrapFile(LynConfig config) {
+        String b = config.bootstrap == null ? "" : config.bootstrap.trim();
+        return b.endsWith(".java") ? config.root.resolve(b).toAbsolutePath().normalize() : null;
+    }
+
+    /** The class lyn.json's "bootstrap" names, given as a file or as a class name; null when it names none. */
+    public String bootstrapClass() {
+        Path file = bootstrapFile();
+        if (file == null) return config.bootstrap == null || config.bootstrap.trim().isEmpty() ? null : config.bootstrap.trim();
+        if (!Files.isRegularFile(file)) {
+            throw new IllegalStateException("lyn.json \"bootstrap\": no file " + displayPath(file));
+        }
+        try {
+            return classNameOf(file);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** The class a helper file declares: its package and its file name. Null when it has no package. */
+    private static String classNameOf(Path file) throws IOException {
+        Matcher pkg = PACKAGE_DECL.matcher(Java8.readString(file).replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\n]*", " "));
+        if (!pkg.find()) return null;
+        String simple = file.getFileName().toString().replaceAll("\\.java$", "");
+        return pkg.group().trim().replaceFirst("^package\\s+", "").replaceAll("[\\s;]+", "") + "." + simple;
     }
 
     private String hmrCssFingerprint() {
@@ -533,24 +612,86 @@ public final class LynProject {
         return true;
     }
 
-    /** The project's .lynj files under ui/, sorted. */
+    /** The project's .lynj files in its source folders, sorted. */
     List<Path> discoverFiles() {
-        if (!Files.isDirectory(config.uiDir)) return Collections.emptyList();
-        try (Stream<Path> s = Files.walk(config.uiDir)) {
-            return s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".lynj"))
-                    .map(p -> p.toAbsolutePath().normalize())
-                    .sorted()
-                    .collect(Collectors.toList());
-        } catch (IOException e) {
-            return Collections.emptyList();
+        List<Path> files = lynjFiles(config);
+        if (planned != null && !files.contains(planned)) {
+            files.add(planned);
+            Collections.sort(files);
+        }
+        return files;
+    }
+
+    /** A file as it would be, for {@link #problemWith}: the build reads this text in place of what is on disk. */
+    private Path planned;
+    private String plannedSource;
+
+    /**
+     * Why the project wouldn't build with {@code source} as its file {@code file}, in one line; null when it would, or
+     * when no source folder holds that file. A project that doesn't build as it is hears only of mistakes in this file.
+     * Nothing is written, and the running build stays as it is.
+     */
+    public String problemWith(Path file, String source) {
+        Path at = file.toAbsolutePath().normalize();
+        boolean read = false;
+        for (Path dir : config.sourceDirs()) read |= at.startsWith(dir);
+        if (!read) return null;
+        List<Map<String, Object>> found = buildProblems(at, source);
+        Map<String, Object> first = null;
+        for (Map<String, Object> d : found) if (first == null && at.toString().equals(d.get("file"))) first = d;
+        if (first == null && !found.isEmpty() && buildProblems(null, null).isEmpty()) first = found.get(0);
+        if (first == null) return null;
+        return displayPath(Paths.get(String.valueOf(first.get("file")))) + ":" + first.get("line") + ": " + String.valueOf(first.get("message")).replaceAll("\\s*\\n\\s*", " ");
+    }
+
+    private List<Map<String, Object>> buildProblems(Path file, String source) {
+        LynProject other = new LynProject(config);
+        other.planned = file;
+        other.plannedSource = source;
+        try {
+            return other.problems(other::rebuild);
+        } finally {
+            other.close();
         }
     }
 
+    /** The .lynj and .ljava files of a project, sorted, wherever its lyn.json says they are. */
+    public static List<Path> lynjFiles(LynConfig config) {
+        Set<Path> out = new TreeSet<>();
+        for (Path dir : config.sourceDirs()) {
+            if (!Files.isDirectory(dir)) continue;
+            try (Stream<Path> s = Files.walk(dir)) {
+                s.filter(p -> SourceFile.isSource(p) && Files.isRegularFile(p))
+                 .forEach(p -> out.add(p.toAbsolutePath().normalize()));
+            } catch (IOException e) {
+                // a folder that can't be read has no files
+            }
+        }
+        return new ArrayList<>(out);
+    }
+
+    /** The project's .lynj and .ljava files, sorted: what Studio lists. */
+    public List<Path> files() { return discoverFiles(); }
+
+    private volatile double lastBuildMs;
+
+    /** How long the last build took, in milliseconds. */
+    public double lastBuildMs() { return lastBuildMs; }
+
     public synchronized void rebuild() {
+        long t0 = System.nanoTime();
+        try {
+            build();
+        } finally {
+            lastBuildMs = (System.nanoTime() - t0) / 1_000_000.0;
+        }
+    }
+
+    private void build() {
         String codeHash = hmrCodeFingerprint();
         List<Path> paths = discoverFiles();
 
-        if (paths.isEmpty()) {
+        if (paths.isEmpty() && helperFiles().isEmpty()) {
             for (String fqcn : sourceMapped) LynSourceMap.unregister(fqcn);
             sourceMapped.clear();
             compiledFiles.clear();
@@ -569,7 +710,7 @@ public final class LynProject {
         }
 
         int buildId = BUILD_SEQ.incrementAndGet();
-        Path workDir = BuildDirs.create(buildId);
+        Path workDir = classCheck == null ? BuildDirs.create(buildId) : null; // null: in memory
         List<String> hashes = new ArrayList<>();
         Map<Path, CompiledFile> newCompiledFiles = new LinkedHashMap<>();
         Map<String, CompEntry> newComponents = new LinkedHashMap<>();
@@ -583,14 +724,17 @@ public final class LynProject {
         boolean built = false;
         try {
             List<File> javaFiles = new ArrayList<>();
+            Map<String, String> sources = new LinkedHashMap<>(); // in memory, by class name
             int seq = 0;
+
+            checkOneFileEach(paths);
 
             // Every file analyzed first: browser code may call a server function another file defines
             Map<Path, dev.lyn.compiler.Analyzer.Analysis> analyses = new LinkedHashMap<>();
             Map<String, FnDef> projectFns = new HashMap<>();
             for (Path p : paths) {
                 try {
-                    dev.lyn.compiler.Analyzer.Analysis a = FileCompiler.analyze(Java8.readString(p), p.toAbsolutePath().normalize().toString());
+                    dev.lyn.compiler.Analyzer.Analysis a = FileCompiler.analyze(p.equals(planned) ? plannedSource : Java8.readString(p), p.toAbsolutePath().normalize().toString());
                     analyses.put(p, a);
                     for (FnDef fn : a.functions()) {
                         FnDef had = projectFns.get(fn.name);
@@ -607,6 +751,10 @@ public final class LynProject {
                     CompiledFile cf = FileCompiler.compileAnalyzed(analyses.get(p), cls, projectFns);
                     newCompiledFiles.put(p, cf);
                     hashes.add(cf.hash());
+                    if (workDir == null) {
+                        sources.put(cf.fqcn(), cf.javaCode());
+                        continue;
+                    }
                     Path srcOut = workDir.resolve("dev/lyn/compiled/" + cls + ".java");
                     Java8.writeString(srcOut, cf.javaCode());
                     javaFiles.add(srcOut.toFile());
@@ -622,10 +770,7 @@ public final class LynProject {
             checkGuardsCanRun(newCompiledFiles, browserCalls);
             checkRouteFunctionsNotCalled(newCompiledFiles);
 
-            Set<Path> helperJava = new TreeSet<>();
-            collectByExt(config.root.resolve("src"), helperJava, ".java");
-            collectByExt(config.uiDir, helperJava, ".java");
-            for (Path hp : helperJava) {
+            for (Path hp : helperFiles()) {
                 checkHelperPackage(hp);
                 javaFiles.add(hp.toFile());
             }
@@ -634,10 +779,12 @@ public final class LynProject {
             for (CompiledFile cf : newCompiledFiles.values()) {
                 byClass.put(cf.className(), cf);
             }
-            compileJavaBatch(javaFiles, workDir, byClass);
+            Map<String, byte[]> classes = compileJavaBatch(javaFiles, sources, workDir, byClass);
+            if (classCheck != null) classCheck.accept(classes);
 
             try {
-                nextLoader = new URLClassLoader(new URL[] { workDir.toUri().toURL() }, LynProject.class.getClassLoader());
+                nextLoader = workDir == null ? new MemoryLoader(classes, LynProject.class.getClassLoader())
+                    : new URLClassLoader(new URL[] { workDir.toUri().toURL() }, LynProject.class.getClassLoader());
 
                 for (Map.Entry<Path, CompiledFile> e : newCompiledFiles.entrySet()) {
                     Path path = e.getKey();
@@ -678,7 +825,7 @@ public final class LynProject {
                             newAdminOnly.add(new AdminFnEntry(
                                 fn.name, instance, m, fn.params, fn.auth, fn.rateLimit,
                                 fn.permissions, fn.admin, fn.docSummary, path.toString(), fn.line
-                            ));
+                            ).middleware(fn.middleware));
                             continue;
                         }
                         // private/protected helpers stay server-only: never reachable through /_lyn/rpc
@@ -811,7 +958,7 @@ public final class LynProject {
     }
 
     static String unknownComponentMessage(String name, Set<String> defined) {
-        String msg = "Unknown component <" + name + ">: no .lynj file in this project defines it.";
+        String msg = "Unknown component <" + name + ">: no .lynj or .ljava file in this project defines it.";
         for (String d : defined) {
             if (d.equalsIgnoreCase(name)) return msg + " Did you mean <" + d + ">? Component names are case-sensitive.";
         }
@@ -824,7 +971,7 @@ public final class LynProject {
     private static final Pattern PACKAGE_DECL = Pattern.compile("(?m)^\\s*package\\s+[\\w.]+\\s*;");
 
     /**
-     * A helper class in src/ without a package is in Java's unnamed package, which code in a package (all .lynj code
+     * A helper class in app/ without a package is in Java's unnamed package, which code in a package (all .lynj code
      * compiles into dev.lyn.compiled) can't see or import: javac would only say "cannot find symbol" at the call.
      */
     static void checkHelperPackage(Path helper) {
@@ -848,20 +995,39 @@ public final class LynProject {
         return (abs.startsWith(config.root) ? config.root.relativize(abs) : abs).toString().replace('\\', '/');
     }
 
-    private void compileJavaBatch(List<File> files, Path outDir, Map<String, CompiledFile> byClass) {
+    /** Compiles files, and sources by class name, into outDir; without one the classes are returned, by name. */
+    private Map<String, byte[]> compileJavaBatch(List<File> files, Map<String, String> sources, Path outDir, Map<String, CompiledFile> byClass) {
         JavaCompiler javac = ToolProvider.getSystemJavaCompiler();
         if (javac == null) {
             throw new IllegalStateException("JDK JavaCompiler unavailable — run lyn-java with a JDK 8+ (not JRE-only)");
         }
         DiagnosticCollector<JavaFileObject> diags = new DiagnosticCollector<>();
+        Map<String, ByteArrayOutputStream> out = new LinkedHashMap<>();
         try (StandardJavaFileManager fm = javac.getStandardFileManager(diags, null, StandardCharsets.UTF_8)) {
-            Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromFiles(files);
+            List<JavaFileObject> units = new ArrayList<>();
+            for (JavaFileObject f : fm.getJavaFileObjectsFromFiles(files)) units.add(f);
+            for (Map.Entry<String, String> e : sources.entrySet()) {
+                units.add(new SimpleJavaFileObject(URI.create("mem:///" + e.getKey().replace('.', '/') + ".java"), JavaFileObject.Kind.SOURCE) {
+                    @Override public CharSequence getCharContent(boolean ignoreEncodingErrors) { return e.getValue(); }
+                });
+            }
             String cp = System.getProperty("java.class.path", "");
             // Compile for host JDK (supports Java 8 through Java 27+ natively without forcing a single version)
             // -g: local variable names too (javac's default is lines + source only), so debuggers and
             // NullPointerException messages say "s" instead of "<local3>"
-            List<String> opts = Arrays.asList("-g", "-d", outDir.toString(), "-classpath", cp);
-            boolean ok = Boolean.TRUE.equals(javac.getTask(null, fm, diags, opts, null, units).call());
+            List<String> opts = outDir != null ? Arrays.asList("-g", "-d", outDir.toString(), "-classpath", cp) : Arrays.asList("-g", "-proc:none", "-classpath", cp);
+            JavaFileManager to = outDir != null ? fm : new ForwardingJavaFileManager<JavaFileManager>(fm) {
+                @Override public JavaFileObject getJavaFileForOutput(Location location, String name, JavaFileObject.Kind kind, FileObject sibling) {
+                    return new SimpleJavaFileObject(URI.create("mem:///" + name.replace('.', '/') + kind.extension), kind) {
+                        @Override public OutputStream openOutputStream() {
+                            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                            out.put(name, bytes);
+                            return bytes;
+                        }
+                    };
+                }
+            };
+            boolean ok = Boolean.TRUE.equals(javac.getTask(null, to, diags, opts, null, units).call());
             if (!ok) {
                 // Report each javac error at the .lynj line it came from (generated files are an implementation detail)
                 List<CompileError> errors = new ArrayList<>();
@@ -890,6 +1056,9 @@ public final class LynProject {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+        Map<String, byte[]> classes = new LinkedHashMap<>();
+        for (Map.Entry<String, ByteArrayOutputStream> e : out.entrySet()) classes.put(e.getKey(), e.getValue().toByteArray());
+        return classes;
     }
 
     private static String guardsOf(AuthAnn auth, List<PermissionAnn> perms, RateLimitAnn rate) {
@@ -909,7 +1078,7 @@ public final class LynProject {
         List<CompileError> errors = new ArrayList<>();
         List<Path> files = new ArrayList<>(compiled.keySet());
         Collections.sort(files);
-        Path pagesDir = config.uiDir.resolve("pages").normalize();
+        Path pagesDir = config.pagesDir();
         Map<String, CompDef> comps = new HashMap<>();
         Map<String, String> places = new HashMap<>(); // "<Name>" or "name()" -> file:line of the first one
         Set<String> byName = new HashSet<>(browserCalls); // functions looked up by name: browsers, services, the Admin Console
@@ -925,12 +1094,12 @@ public final class LynProject {
                 CompDef cd = cds.get(i);
                 CompDef other = comps.put(cd.name, cd);
                 if (other != null && !guardsOf(other.auth, other.permissions, other.rateLimit).equals(guardsOf(cd.auth, cd.permissions, cd.rateLimit))) {
-                    errors.add(new CompileError("Two components are called " + cd.name + " and have different guards. Component names are shared by all files, so only one of them is used: rename one", cf.file(), cd.line, 1));
+                    errors.add(new CompileError("Two components are called " + cd.name + " and have different guards (the other one is at " + places.get("<" + cd.name + ">") + "). Component names are shared by all files, so only one of them is used: rename one", cf.file(), cd.line, 1));
                 } else if (other != null) {
                     errors.add(sameName("<" + cd.name + ">", "component", "", places, cf.file(), cd.line));
                 }
                 places.putIfAbsent("<" + cd.name + ">", displayPath(p) + ":" + cd.line);
-                boolean routed = cd.route != null || (p.startsWith(pagesDir) && i == cds.size() - 1 && (!anyRoute || p.endsWith("layout.lynj")));
+                boolean routed = cd.route != null || (pagesDir != null && p.startsWith(pagesDir) && i == cds.size() - 1 && (!anyRoute || SourceFile.withoutExtension(p.getFileName().toString()).equals("layout")));
                 if (!cd.middleware.isEmpty() && !routed) {
                     errors.add(new CompileError("@Middleware has no effect on " + cd.name + ", which is neither a page nor a layout: put it on the page", cf.file(), cd.line, 1));
                 }
@@ -941,7 +1110,7 @@ public final class LynProject {
             Map<String, FnDef> fns = new HashMap<>();
             for (FnDef fn : cf.analysis().functions()) {
                 String guards = guardsOf(fn.auth, fn.permissions, fn.rateLimit);
-                if (fn.isPrivate && !fn.middleware.isEmpty() && fn.route == null) {
+                if (fn.isPrivate && !fn.middleware.isEmpty() && fn.route == null && fn.admin == null) {
                     errors.add(new CompileError("@Middleware on " + fn.name + "() never runs: it is private, so only your server code calls it, and middleware runs on requests", cf.file(), fn.line, 1));
                 }
                 if (fn.isPrivate && !guards.isEmpty() && fn.route == null && fn.admin == null) {
@@ -960,6 +1129,20 @@ public final class LynProject {
         if (!errors.isEmpty()) throw errors.size() == 1 ? errors.get(0) : new LynErrors.CompileErrors(errors);
     }
 
+    /**
+     * index.lynj beside index.ljava would be two pages at one address (or two layouts, or two 404 pages) whatever their
+     * components are called, and Card.lynj beside Card.ljava is a rename that left the old file behind.
+     */
+    private void checkOneFileEach(List<Path> paths) {
+        List<CompileError> errors = new ArrayList<>();
+        Map<Path, Path> first = new HashMap<>();
+        for (Path p : paths) {
+            Path other = first.putIfAbsent(p.resolveSibling(SourceFile.withoutExtension(p.getFileName().toString())), p);
+            if (other != null) errors.add(new CompileError(displayPath(other) + " and " + displayPath(p) + " differ only in their extension, and both are read: keep one of them", p.toAbsolutePath().normalize().toString(), 1, 1));
+        }
+        if (!errors.isEmpty()) throw errors.size() == 1 ? errors.get(0) : new LynErrors.CompileErrors(errors);
+    }
+
     /** Of two with one name, the one loaded last would replace the other, with its guards (a @Permission on one, none on the other). */
     private static CompileError sameName(String what, String kind, String hint, Map<String, String> places, String file, int line) {
         return new CompileError(what + " is also defined at " + places.get(what) + ". A " + kind + " is known by its name in the whole app, so one would replace the other (and its guards). Give one of them another name" + hint, file, line, 1);
@@ -974,8 +1157,8 @@ public final class LynProject {
 
     private void buildFileRoutes(List<Path> paths, Map<Path, CompiledFile> compiled,
                                  List<PageRoute> outRoutes, PageRoute[] outNotFound) {
-        Path pagesDir = config.uiDir.resolve("pages").normalize();
-        if (!Files.isDirectory(pagesDir)) return;
+        Path pagesDir = config.pagesDir();
+        if (pagesDir == null || !Files.isDirectory(pagesDir)) return;
 
         Set<String> explicitFiles = new HashSet<>();
         for (PageRoute pr : outRoutes) if (pr.explicit()) explicitFiles.add(pr.file());
@@ -983,7 +1166,7 @@ public final class LynProject {
         for (Path p : paths) {
             if (!p.startsWith(pagesDir)) continue;
             String fileName = p.getFileName().toString();
-            String base = fileName.substring(0, fileName.length() - 5);
+            String base = SourceFile.withoutExtension(fileName);
             CompiledFile cf = compiled.get(p);
             if (cf == null || cf.analysis().components().isEmpty()) continue;
             CompDef lastComp = cf.analysis().components().get(cf.analysis().components().size() - 1);
@@ -1005,7 +1188,7 @@ public final class LynProject {
     /** The URL a page file under ui/pages answers at: index is its folder, [id] a parameter, [...rest] the rest. */
     static String fileRouteUrl(Path pagesDir, Path p) {
         String rel = pagesDir.relativize(p).toString().replace('\\', '/');
-        String url = "/" + rel.substring(0, rel.length() - 5);
+        String url = "/" + SourceFile.withoutExtension(rel);
         if (url.endsWith("/index")) url = url.substring(0, url.length() - 6);
         if (url.isEmpty()) url = "/";
         url = url.replaceAll("\\[\\.\\.\\.([A-Za-z_]\\w*)\\]", "*$1");
@@ -1019,12 +1202,12 @@ public final class LynProject {
         });
     }
 
-    /** The layouts around a page file, outermost first: the last component of each layout.lynj from ui/pages down. */
+    /** The layouts around a page file, outermost first: the last component of each layout file from ui/pages down. */
     List<String> layoutsForFile(Path file, java.util.function.Function<Path, List<CompDef>> componentsOf) {
-        Path pagesDir = config.uiDir.resolve("pages").normalize();
+        Path pagesDir = config.pagesDir();
         Path dir = file.getParent().normalize();
         List<String> out = new ArrayList<>();
-        if (!dir.startsWith(pagesDir)) return out;
+        if (pagesDir == null || !dir.startsWith(pagesDir)) return out;
 
         Path rel = pagesDir.relativize(dir);
         Path cur = pagesDir;
@@ -1037,8 +1220,10 @@ public final class LynProject {
             }
         }
         for (Path d : checkDirs) {
-            List<CompDef> cs = componentsOf.apply(d.resolve("layout.lynj").normalize());
-            if (cs != null && !cs.isEmpty()) out.add(cs.get(cs.size() - 1).name);
+            for (String ext : SourceFile.EXTENSIONS) {
+                List<CompDef> cs = componentsOf.apply(d.resolve("layout." + ext).normalize());
+                if (cs != null && !cs.isEmpty()) out.add(cs.get(cs.size() - 1).name);
+            }
         }
         return out;
     }
@@ -1144,6 +1329,28 @@ public final class LynProject {
         );
     }
 
+    private static volatile long permissionsWarnedAt;
+
+    /**
+     * What the page's own scripts show the visitor; null when the app has no permissions. While the database can't be read
+     * that is nothing: the page is still served. The server's checks don't use this list.
+     */
+    private static List<String> permissionsForBrowser(Object user) {
+        try {
+            boolean active = Permissions.isActive();
+            if (!active && user == null) return null;
+            List<String> perms = Permissions.effectivePermissions(user);
+            return active || !perms.isEmpty() ? perms : null;
+        } catch (RuntimeException e) {
+            long now = System.currentTimeMillis();
+            if (now - permissionsWarnedAt > 60_000) {
+                permissionsWarnedAt = now;
+                System.err.println("[lyn] pages are served without permissions, which can't be read: " + LogText.line(String.valueOf(e.getMessage())));
+            }
+            return Collections.emptyList();
+        }
+    }
+
     private String injectDocument(String html, ComponentContext ctx, Page.State snap, List<String> layouts) {
         boolean isFullDoc = Pattern.compile("<html\\b", Pattern.CASE_INSENSITIVE).matcher(html).find();
         boolean spa = "spa".equals(config.navigation);
@@ -1155,12 +1362,9 @@ public final class LynProject {
         if (hmr) metas.add("<meta name=\"lyn-hmr\" content=\"/_lyn/hmr\">");
         metas.add("<meta name=\"lyn-rpc\" content=\"" + escHtml(config.rpcPath) + "\">");
         if (!layouts.isEmpty()) metas.add("<meta name=\"lyn-layouts\" content=\"" + escHtml(String.join(",", layouts)) + "\">");
-        if (Permissions.isActive() || ctx.user() != null) {
-            List<String> effPerms = Permissions.effectivePermissions(ctx.user());
-            if (Permissions.isActive() || !effPerms.isEmpty()) {
-                metas.add("<meta name=\"lyn-permissions\" content=\"" + escHtml(LynJson.stringify(effPerms)) + "\">");
-            }
-        }
+        // Only for browser code that asks (is_allowed(), permission=""): making the list takes the database
+        List<String> perms = ctx.usedJv().contains("is_allowed") ? permissionsForBrowser(ctx.user()) : null;
+        if (perms != null) metas.add("<meta name=\"lyn-permissions\" content=\"" + escHtml(LynJson.stringify(perms)) + "\">");
         metas.addAll(snap.head);
         String metaHtml = String.join("\n    ", metas);
         String scripts = runtimeScriptsForCtx(ctx, null, null);
@@ -1225,11 +1429,36 @@ public final class LynProject {
         return ComponentGraph.build(this);
     }
 
-    public CheckResult checkAll() {
+    public CheckResult checkAll() { return problemsOf(this::rebuild); }
+
+    /**
+     * What {@link #checkAll} finds, for Studio: a running build that is up to date stays, because new classes would
+     * start what the app keeps in memory anew.
+     */
+    public CheckResult check() {
+        if (config.hmrEnabled()) return problemsOf(this::reloadIfChanged);
+        LynProject other = new LynProject(config);
+        try {
+            return other.checkAll();
+        } finally {
+            other.close();
+        }
+    }
+
+    private CheckResult problemsOf(Runnable build) {
         List<Path> paths = discoverFiles();
         List<Map<String, Object>> diags = new ArrayList<>();
+        String wrong = config.wrongTypesNotice();
+        if (wrong != null) diags.add(Java8.linkedMap("file", config.root.resolve("lyn.json").toString(), "line", 1, "col", 1, "severity", "error", "message", wrong));
+        diags.addAll(problems(build));
+        return new CheckResult(paths.size(), diags, diags.isEmpty());
+    }
+
+    /** What the compilers say about this build. */
+    private List<Map<String, Object>> problems(Runnable build) {
+        List<Map<String, Object>> diags = new ArrayList<>();
         try {
-            rebuild();
+            build.run();
         } catch (CompileError ce) {
             List<CompileError> all = ce instanceof LynErrors.CompileErrors ? ((LynErrors.CompileErrors) ce).errors : Collections.singletonList(ce);
             for (CompileError e : all) {
@@ -1238,7 +1467,7 @@ public final class LynProject {
         } catch (Exception ex) {
             diags.add(Java8.linkedMap("file", config.uiDir.toString(), "line", 1, "col", 1, "severity", "error", "message", String.valueOf(ex.getMessage())));
         }
-        return new CheckResult(paths.size(), diags, diags.isEmpty());
+        return diags;
     }
 
     private static CompiledPattern compilePattern(String pat) {

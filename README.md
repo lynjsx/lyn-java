@@ -40,7 +40,7 @@ public LynNode TaskList() {
 ## Why Lyn Java?
 
 - **Java 8 to Latest JDK**: Compiled to Java 8 bytecode (`major version 52`) and tested across Java 8+ APIs through OpenJDK 17 & 27. Works seamlessly in legacy Java 8 enterprise stacks, Spring Boot 2 (`javax.servlet`), Spring Boot 3 (`jakarta.servlet`), and standalone JDK `HttpServer`.
-- **Zero Runtime Dependencies**: Uses only the JDK standard library (`javax.tools.JavaCompiler`, `com.sun.net.httpserver.HttpServer`, `java.sql`, `javax.crypto`, `java.net.HttpURLConnection`). Prebuilt minified browser runtime ships inside `lyn-java-0.7.4.jar`.
+- **Zero Runtime Dependencies**: Uses only the JDK standard library (`javax.tools.JavaCompiler`, `com.sun.net.httpserver.HttpServer`, `java.sql`, `javax.crypto`, `java.net.HttpURLConnection`). Prebuilt minified browser runtime ships inside `lyn-java-0.8.0.jar`.
 - **0 Bytes JS on Static Pages**: Pure display `.lynj` components render directly to HTML strings on the JVM with zero browser JavaScript emitted.
 - **Zero `async`/`await` Boilerplate**: Calling a server method like `createTask(title)` inside an event handler automatically compiles to an awaited RPC over `POST /_lyn/rpc`.
 - **Battery-Included Full Stack**:
@@ -52,7 +52,7 @@ public LynNode TaskList() {
   - `LynStorage` (`LocalDisk` + pure-Java AWS SigV4 `S3Disk` for S3 / R2 / MinIO)
   - `LynMail` (`ArrayDriver`, `LogDriver`, pure-Java TCP `SmtpDriver`)
   - `LynAuth` (JCA `PBKDF2WithHmacSHA256`, HMAC-SHA256 signed sessions, constant-time CSRF, OAuth 2.0 PKCE `S256`, `LynAuth.can(...)` delegation to `Permissions`)
-  - `AdminPanel`, `Admin`, `Permissions` (built-in `/_lyn/admin` Application Admin Console with 9 typed renderers, CSV Import/Export, Login + Localhost Admin Picker, SVG-only icons, fixed 9-guide Docs dock, Access Control tab, and granular RBAC Permission Objects)
+  - `AdminPanel`, `Admin`, `Permissions` (built-in `/_lyn/admin` Application Admin Console with 9 typed renderers, CSV Import/Export, Login + Localhost Admin Picker, SVG-only icons, a Docs tab, Access Control tab, and granular RBAC Permission Objects)
   - `LynEvents` (synchronous domain event bus)
   - `LynService` (HMAC-SHA256 signed microservices RPC mesh, `@Service("name")` functions + `lynj serve --split`)
 - **Built-in Tooling & State-Preserving HMR**: `lynj` CLI, zero-config **Hot Module Replacement** (`/_lyn/hmr` with SSE push + JSON poll fallback, state/scroll-preserving `.lynj`/`.java` hot-swap, CSS-only hot-swap, live compile error overlay, strictly loopback-only and disabled under `--prod`), unified **Lyn Studio (`/_lyn/studio`)** with topbar `Admin` link, **Lyn Admin (`/_lyn/admin`)**, built-in **LSP 3.17** (`lynj lsp`), and fluent **`LynAppTester`**.
@@ -64,13 +64,13 @@ public LynNode TaskList() {
 ./bin/lynj new myapp
 
 # Start standalone JDK HttpServer + Lyn Studio
-./bin/lynj serve myapp --port 8084
+./bin/lynj serve myapp --port 8080
 
 # Or run the included zero-JS Drag-and-Drop TaskBoard showcase
-./bin/lynj serve examples/taskboard --port 8084
+./bin/lynj serve examples/taskboard --port 8080
 ```
 
-Open `http://127.0.0.1:8084/` for the app, `http://127.0.0.1:8084/_lyn/studio` for **Lyn Studio**, and `http://127.0.0.1:8084/_lyn/admin` for **Lyn Admin**.
+Open `http://127.0.0.1:8080/` for the app, `http://127.0.0.1:8080/_lyn/studio` for **Lyn Studio**, and `http://127.0.0.1:8080/_lyn/admin` for **Lyn Admin**.
 
 ## Application Admin Console (`/_lyn/admin`) & Granular RBAC
 
@@ -79,7 +79,7 @@ Lyn Java ships a zero-dependency **Application Admin Console** at `/_lyn/admin` 
 - **9 typed renderers**: `Admin.TABLE`, `Admin.STATS`, `Admin.CHART`, `Admin.LOG`, `Admin.DETAIL`, `Admin.FORM`, `Admin.ACTION`, `Admin.IMPORT`, and `Admin.CUSTOM` — auto-discovered by convention or configured with `@Admin` and `AdminRegistry.register(...)`.
 - **CSV Import & Export**: drag-and-drop CSV upload, Paste CSV live RFC-4180 preview, Download Template CSV, and paired Export/Import CSV toolbars.
 - **Built-in Login & Localhost Admin Picker**: rate-limited login (`/_lyn/admin/login`), HMAC-SHA256 `HttpOnly` sessions, fail-closed production enforcement, and one-click localhost dev quick sign-in for admin-role accounts.
-- **SVG-only UI & Built-in Docs**: crisp SVG-only icons (zero emojis), a fixed bottom 9-guide `Documentation` dock on every tab, and contextual `Tab Docs` panels.
+- **SVG-only UI & Built-in Docs**: crisp SVG-only icons (zero emojis), and a Docs tab with 9 guides in Java.
 - **Access Control tab & Permission Objects**: declare permissions directly in `.lynj` JSX (`<div permission="tasks.delete">`, `<BillingPanel permission="billing.view" />`), via repeatable `@Permission(...)`, or with `isAllowed("key")` / `is_allowed("key")`, then manage **Roles** and **User Groups** in `/_lyn/admin#rbac`.
 
 See the full [Admin Console (`/_lyn/admin`) & Granular RBAC](docs/admin.md) guide.
@@ -91,6 +91,7 @@ For AI coding assistants and LLMs, see [llms.txt](llms.txt).
 | Guide | Topic |
 |---|---|
 | [Getting Started](docs/getting-started.md) | Requirements (JDK 8–latest), Maven/JAR install, project layout |
+| [Project Structure & lyn.json](docs/project-structure.md) | The folders and settings every Lyn port shares, `lynj new`, upgrading older projects |
 | [Common Snippets](docs/snippets.md) | Copy-pasteable `.lynj` & Java patterns |
 | [CLI Reference](docs/cli.md) | `lynj new`, `serve`, `check`, `list`, `compile`, `queue:work`, `lsp` |
 | [Components & State](docs/components.md) | `state()`, derived expressions, `call()`, HTML5 DnD, `zIndexNext()` |
@@ -118,3 +119,5 @@ bin/test
 ```
 
 It compiles `src/main/java` to Java 8 bytecode, compiles the tests, and runs `dev.lyn.LynJavaTestSuite`, which also runs the browser runtime's tests in Node. It needs a JDK 8 or newer (`$JAVA_HOME`, else `javac` on `PATH`), `node` and `sqlite3`. CI runs it on JDK 8, 17, 25 and 27 (`.github/workflows/tests.yml`).
+
+`bin/coverage` runs the same tests with [JaCoCo](https://www.jacoco.org/jacoco/) (downloaded to `build/tools/`, only for this) and fails when fewer lines are tested than the minimums in `test/coverage.mjs`; CI runs it on JDK 17.

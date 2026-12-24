@@ -12,16 +12,21 @@ public final class JsxAst {
         private final String name;
         private final String kind; // "string", "expr", "bool"
         private final String value;
+        private final int line; // of an expression's first character; 0: not known
 
-        public Attr(String name, String kind, String value) {
+        public Attr(String name, String kind, String value) { this(name, kind, value, 0); }
+
+        public Attr(String name, String kind, String value, int line) {
             this.name = name;
             this.kind = kind;
             this.value = value;
+            this.line = line;
         }
 
         public String name() { return name; }
         public String kind() { return kind; }
         public String value() { return value; }
+        public int line() { return line; }
     }
 
     public static final class Element implements JsxNode {

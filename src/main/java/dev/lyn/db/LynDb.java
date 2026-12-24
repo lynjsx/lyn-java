@@ -21,6 +21,7 @@ import java.util.stream.Collectors;
 public final class LynDb {
     private static final Map<String, Supplier<Conn>> FACTORIES = new ConcurrentHashMap<>();
     private static final Map<String, Conn> CONNECTIONS = new ConcurrentHashMap<>();
+    private static final Map<String, Dialect> DIALECTS = new ConcurrentHashMap<>();
     /** Bumped whenever a connection is added, replaced or reset: caches of database rows compare it (see generation()). */
     private static final java.util.concurrent.atomic.AtomicLong GENERATION = new java.util.concurrent.atomic.AtomicLong();
 
@@ -35,7 +36,12 @@ public final class LynDb {
 
     public static void register(Supplier<Conn> factory) { register("default", factory); }
 
-    public static void register(String name, Supplier<Conn> factory) {
+    public static void register(String name, Supplier<Conn> factory) { register(name, null, factory); }
+
+    /** With its dialect, so that Lyn Studio can say what kind of database it is before it is opened, or when it can't be. */
+    public static void register(String name, Dialect dialect, Supplier<Conn> factory) {
+        if (dialect == null) DIALECTS.remove(name);
+        else DIALECTS.put(name, dialect);
         FACTORIES.put(name, factory);
         CONNECTIONS.remove(name);
         GENERATION.incrementAndGet();
@@ -48,6 +54,79 @@ public final class LynDb {
         CONNECTIONS.put(name, c);
         GENERATION.incrementAndGet();
         return c;
+    }
+
+    /** Whether lyn-java can open a SQLite file here: the sqlite3 program is on PATH, or a SQLite JDBC driver on the classpath. */
+    public static boolean sqliteAvailable() { return Conn.sqliteCliFound() || sqliteDriverFound(); }
+
+    private static boolean sqliteDriverFound() {
+        try {
+            Class.forName("org.sqlite.JDBC");
+            return true;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return false;
+        }
+    }
+
+    /** A connection to a SQLite file (made on first use) that isn't registered under a name: for {@link #register(Supplier)}. */
+    public static Conn openSqlite(String path) {
+        if (Conn.sqliteCliFound() || !sqliteDriverFound()) return new Conn(path, false, null);
+        try {
+            Path parent = path.startsWith("file:") ? null : Paths.get(path).toAbsolutePath().getParent();
+            if (parent != null) Files.createDirectories(parent);
+            return new Conn(":jdbc:", false, DriverManager.getConnection("jdbc:sqlite:" + path));
+        } catch (IOException | SQLException e) {
+            throw new RuntimeException("Can't open the SQLite database " + path + ": " + e.getMessage(), e);
+        }
+    }
+
+    /** One statement a request ran: what Studio's profiler shows. */
+    public static final class QueryRecord {
+        public final String sql;
+        public final List<Object> bindings;
+        /** Rows read (0 for a write). */
+        public final int rows;
+        public final double durationMs;
+        /** The connection's name. */
+        public final String connection;
+        /** When it ran: Unix seconds. */
+        public final double time;
+        QueryRecord(String connection, String sql, List<Object> bindings, int rows, double durationMs, double time) {
+            this.connection = connection; this.sql = sql; this.bindings = bindings; this.rows = rows; this.durationMs = durationMs; this.time = time;
+        }
+    }
+
+    private static final int MAX_RECORDED = 200;
+    private static final ThreadLocal<List<QueryRecord>> RECORDING = new ThreadLocal<>();
+
+    /** Notes this thread's statements (the first 200) in {@code into} until the returned action runs. */
+    public static Runnable recordQueries(List<QueryRecord> into) {
+        final List<QueryRecord> before = RECORDING.get();
+        RECORDING.set(into);
+        return () -> { if (before == null) RECORDING.remove(); else RECORDING.set(before); };
+    }
+
+    private static <T> T recorded(Conn on, String sql, List<Object> params, Supplier<T> run) {
+        List<QueryRecord> log = RECORDING.get();
+        if (log == null) return run.get();
+        long t0 = System.nanoTime();
+        double at = System.currentTimeMillis() / 1000.0;
+        int rows = 0;
+        try {
+            T result = run.get();
+            if (result instanceof List<?>) rows = ((List<?>) result).size();
+            return result;
+        } finally {
+            if (log.size() < MAX_RECORDED) {
+                List<Object> values = params == null ? new ArrayList<>() : new ArrayList<>(params);
+                log.add(new QueryRecord(nameOf(on), sql, values, rows, (System.nanoTime() - t0) / 1_000_000.0, at));
+            }
+        }
+    }
+
+    private static String nameOf(Conn conn) {
+        for (Map.Entry<String, Conn> e : CONNECTIONS.entrySet()) if (e.getValue() == conn) return e.getKey();
+        return "default"; // made with new Conn(), or replaced since
     }
 
     public static Conn connectJdbc(java.sql.Connection jdbcConn, String name) {
@@ -73,16 +152,40 @@ public final class LynDb {
 
     public static Conn connection() { return connection("default"); }
 
+    /** The connection of this name, opened by the first thread that asks for it: the others wait and get the same one. */
     public static Conn connection(String name) {
         Conn c = CONNECTIONS.get(name);
         if (c != null) return c;
-        Supplier<Conn> f = FACTORIES.get(name);
-        if (f != null) {
-            c = f.get();
-            CONNECTIONS.put(name, c);
+        synchronized (OPENING.computeIfAbsent(name, n -> new Object())) { // (each name its own: a factory may use another connection)
+            while ((c = CONNECTIONS.get(name)) == null) {
+                Supplier<Conn> f = FACTORIES.get(name);
+                if (f == null) throw new IllegalStateException("No LynDb connection registered for '" + name + "'");
+                c = f.get();
+                if (c == null) throw new IllegalStateException("The LynDb connection '" + name + "' wasn't opened: its factory returned null");
+                if (FACTORIES.get(name) == f) CONNECTIONS.putIfAbsent(name, c); // else registered anew meanwhile
+            }
             return c;
         }
-        throw new IllegalStateException("No LynDb connection registered for '" + name + "'");
+    }
+
+    private static final Map<String, Object> OPENING = new ConcurrentHashMap<>();
+
+    /** The names of all connections, "default" first, then by name. Opens none. */
+    public static List<String> connectionNames() {
+        Set<String> names = new TreeSet<>(CONNECTIONS.keySet());
+        names.addAll(FACTORIES.keySet());
+        List<String> out = new ArrayList<>(names);
+        if (out.remove("default")) out.add(0, "default");
+        return out;
+    }
+
+    /** The connection of this name if it is open, else null: asking opens nothing. */
+    public static Conn openConnection(String name) { return CONNECTIONS.get(name); }
+
+    /** What kind of database a connection is, without opening it; null when only its function knows. */
+    public static Dialect dialectOf(String name) {
+        Conn open = CONNECTIONS.get(name);
+        return open != null ? open.dialect() : DIALECTS.get(name);
     }
 
     public static Query table(String tableName) { return connection().table(tableName); }
@@ -90,6 +193,7 @@ public final class LynDb {
 
     public static void reset() {
         FACTORIES.clear();
+        DIALECTS.clear();
         CONNECTIONS.clear();
         GENERATION.incrementAndGet();
     }
@@ -132,7 +236,7 @@ public final class LynDb {
             this.path = path;
             this.wal = wal;
             this.jdbc = jdbc;
-            if (jdbc == null && !":memory:".equals(path)) {
+            if (jdbc == null && !":memory:".equals(path) && !path.startsWith("file:")) {
                 Path parent = Paths.get(path).toAbsolutePath().getParent();
                 if (parent != null) {
                     try { Files.createDirectories(parent); } catch (IOException ignored) {}
@@ -141,6 +245,25 @@ public final class LynDb {
         }
 
         public boolean isJdbc() { return jdbc != null; }
+
+        private static volatile Boolean CLI_FOUND;
+
+        /** Whether the sqlite3 program runs here. */
+        static boolean sqliteCliFound() {
+            Boolean v = CLI_FOUND;
+            if (v != null) return v;
+            boolean ok;
+            try {
+                Process p = new ProcessBuilder("sqlite3", "-version").redirectErrorStream(true).start();
+                p.getOutputStream().close();
+                Java8.readAllBytes(p.getInputStream());
+                ok = p.waitFor() == 0;
+            } catch (Exception e) {
+                ok = false;
+            }
+            CLI_FOUND = ok;
+            return ok;
+        }
 
         private static volatile Boolean SAFE_SUPPORTED;
 
@@ -160,10 +283,33 @@ public final class LynDb {
             return ok;
         }
 
+        private static volatile Boolean JSON_EXACT;
+
+        /**
+         * The sqlite3 program before 3.48 writes a BLOB in -json so that it can't be read back: a byte past 0x7f as it
+         * is (not UTF-8), or, from 3.44 on, every control character as u001b without the backslash, in a text too. Its
+         * quote mode says all of it; newer versions have an exact -json, and another quote mode.
+         */
+        static boolean sqliteJsonIsExact() {
+            Boolean v = JSON_EXACT;
+            if (v != null) return v;
+            boolean ok = true;
+            try {
+                Process p = new ProcessBuilder("sqlite3", "-json", ":memory:", "SELECT x'1bff' AS b;").redirectErrorStream(true).start();
+                String out = new String(Java8.readAllBytes(p.getInputStream()), StandardCharsets.UTF_8);
+                ok = p.waitFor() != 0 || out.contains("\"\\" + "u001b\\" + "u00ff\"");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return true;
+            } catch (IOException e) { /* no such program: what runs next says so */ }
+            JSON_EXACT = ok;
+            return ok;
+        }
+
         /** sqlite3 echoes the failing input on later lines; keep the first line only, with quoted literals masked. */
         static String redactStderr(String stderr) {
             String first = stderr.split("\\r?\\n", 2)[0].trim();
-            first = first.replaceAll("'(?:[^']|'')*'", "'…'");
+            first = first.replaceAll("'[^']*+(?:''[^']*+)*+'", "'…'");
             return first.length() > 300 ? first.substring(0, 300) + "…" : first;
         }
 
@@ -293,13 +439,15 @@ public final class LynDb {
             String script = ".timeout " + BUSY_TIMEOUT_MS + "\n" + bindScript(params, false) + sql;
             try {
                 Process p = new ProcessBuilder(cliCommand(true, asJson)).start();
+                IOException unsent = null;
                 try (OutputStream os = p.getOutputStream()) {
                     os.write((script + "\n").getBytes(StandardCharsets.UTF_8));
-                }
+                } catch (IOException ended) { unsent = ended; /* it stopped at an error: stderr says which */ }
                 String stdout = new String(Java8.readAllBytes(p.getInputStream()), StandardCharsets.UTF_8);
                 String stderr = new String(Java8.readAllBytes(p.getErrorStream()), StandardCharsets.UTF_8);
                 int code = p.waitFor();
                 if (code != 0) throw new RuntimeException("SQLite error: " + redactStderr(stderr.trim()) + " (SQL: " + template + ")");
+                if (unsent != null) throw unsent;
                 return stdout;
             } catch (RuntimeException re) {
                 throw re;
@@ -308,7 +456,25 @@ public final class LynDb {
             }
         }
 
-        public boolean execute(String sql, List<Object> params) {
+        /** Runs an INSERT, UPDATE or DELETE and says how many rows it changed (on MySQL: how many it found). */
+        int change(String sql, List<Object> params) {
+            if (jdbc == null) return ((Number) queryOne(sql + "; SELECT changes() AS n;", params).get("n")).intValue();
+            return recorded(this, sql, params, () -> {
+                lockJdbc();
+                try (PreparedStatement ps = jdbc.prepareStatement(sql)) {
+                    bindJdbc(ps, params);
+                    return ps.executeUpdate();
+                } catch (SQLException e) {
+                    throw new RuntimeException("JDBC execute error: " + e.getMessage(), e);
+                } finally {
+                    jdbcLock.unlock();
+                }
+            });
+        }
+
+        public boolean execute(String sql, List<Object> params) { return recorded(this, sql, params, () -> run(sql, params)); }
+
+        private boolean run(String sql, List<Object> params) {
             if (jdbc != null) {
                 lockJdbc();
                 try (PreparedStatement ps = jdbc.prepareStatement(sql)) {
@@ -333,21 +499,23 @@ public final class LynDb {
 
         public boolean execute(String sql) { return execute(sql, Collections.<Object>emptyList()); }
 
-        @SuppressWarnings("unchecked")
-        public List<Map<String, Object>> query(String sql, List<Object> params) {
+        public List<Map<String, Object>> query(String sql, List<Object> params) { return recorded(this, sql, params, () -> read(sql, params)); }
+
+        private static Map<String, Object> jdbcRow(ResultSet rs) throws SQLException {
+            ResultSetMetaData md = rs.getMetaData();
+            Map<String, Object> row = new LinkedHashMap<>();
+            for (int i = 1; i <= md.getColumnCount(); i++) row.put(md.getColumnLabel(i), rs.getObject(i));
+            return row;
+        }
+
+        private List<Map<String, Object>> read(String sql, List<Object> params) {
             if (jdbc != null) {
                 lockJdbc();
                 try (PreparedStatement ps = jdbc.prepareStatement(sql)) {
                     bindJdbc(ps, params);
                     try (ResultSet rs = ps.executeQuery()) {
                         List<Map<String, Object>> rows = new ArrayList<>();
-                        ResultSetMetaData md = rs.getMetaData();
-                        int cols = md.getColumnCount();
-                        while (rs.next()) {
-                            Map<String, Object> row = new LinkedHashMap<>();
-                            for (int i = 1; i <= cols; i++) row.put(md.getColumnLabel(i), rs.getObject(i));
-                            rows.add(row);
-                        }
+                        while (rs.next()) rows.add(jdbcRow(rs));
                         return rows;
                     }
                 } catch (SQLException e) {
@@ -364,11 +532,58 @@ public final class LynDb {
                 ensureWal();
                 raw = waitForOtherTransaction(() -> runSqliteCli(sql, params, sql, true)).trim();
             }
-            if (raw.isEmpty()) return new ArrayList<>();
-            List<Object> arr = LynJson.parseArray(raw);
+            return jsonRows(raw);
+        }
+
+        @SuppressWarnings("unchecked")
+        private static List<Map<String, Object>> jsonRows(String raw) {
             List<Map<String, Object>> out = new ArrayList<>();
-            for (Object item : arr) if (item instanceof Map<?, ?>) out.add((Map<String, Object>) item);
+            if (raw.isEmpty()) return out;
+            for (Object item : LynJson.parseArray(raw)) if (item instanceof Map<?, ?>) out.add((Map<String, Object>) item);
             return out;
+        }
+
+        /**
+         * The rows of sqlite3's quote mode, the column names first: 'text' with each quote doubled, X'00ff', NULL and
+         * numbers, with commas between them and a line for each row (a text has its line breaks as they are).
+         */
+        static List<Map<String, Object>> quotedRows(String raw) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            List<Object> names = null, values = new ArrayList<>();
+            int at = 0, end = raw.length();
+            while (at < end) {
+                if (raw.charAt(at) == '\'') {
+                    StringBuilder text = new StringBuilder();
+                    for (at++; at < end; at++) {
+                        if (raw.charAt(at) == '\'' && (++at >= end || raw.charAt(at) != '\'')) break;
+                        text.append(raw.charAt(at));
+                    }
+                    values.add(text.toString());
+                } else {
+                    int from = at;
+                    while (at < end && ",\r\n".indexOf(raw.charAt(at)) < 0) at++;
+                    values.add(quotedValue(raw.substring(from, at)));
+                }
+                if (at < end && raw.charAt(at) == ',') { at++; continue; }
+                while (at < end && (raw.charAt(at) == '\r' || raw.charAt(at) == '\n')) at++;
+                if (names == null) names = values;
+                else {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    for (int i = 0; i < names.size() && i < values.size(); i++) row.put(String.valueOf(names.get(i)), values.get(i));
+                    out.add(row);
+                }
+                values = new ArrayList<>();
+            }
+            return out;
+        }
+
+        private static Object quotedValue(String word) {
+            if (word.equals("NULL")) return null;
+            if (word.endsWith("Inf")) return word.startsWith("-") ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
+            if (!word.startsWith("X'") && !word.startsWith("x'")) return LynJson.parseArray("[" + word + "]").get(0); // as -json's numbers are read
+            byte[] bytes = new byte[(word.length() - 3) / 2];
+            for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) Integer.parseInt(word.substring(2 + 2 * i, 4 + 2 * i), 16);
+            return bytes;
         }
 
         public List<Map<String, Object>> query(String sql) { return query(sql, Collections.<Object>emptyList()); }
@@ -380,6 +595,10 @@ public final class LynDb {
 
         public Query table(String name) { return new Query(this, name); }
 
+        /**
+         * Whether the database has this table. Throws when it can't be read: that isn't a no, which may mean "nothing was
+         * migrated yet" or "there are no accounts" to who asks.
+         */
         public boolean hasTable(String tableName) {
             if (tableName == null || !IDENT.matcher(tableName).matches()) return false;
             if (jdbc != null) {
@@ -396,22 +615,19 @@ public final class LynDb {
                     try {
                         query("SELECT 1 FROM " + quoteIdent(tableName) + " WHERE 1=0;");
                         return true;
-                    } catch (RuntimeException ignored) {
-                        return false;
+                    } catch (RuntimeException unreadable) {
+                        throw new RuntimeException("JDBC query error: " + e.getMessage(), e);
                     }
                 }
             }
-            try {
-                Map<String, Object> row = queryOne(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;",
-                    Java8.<Object>listOf(tableName)
-                );
-                return row != null;
-            } catch (RuntimeException e) {
-                return false;
-            }
+            if (noFile()) return false;
+            return queryOne("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;", Java8.<Object>listOf(tableName)) != null;
         }
 
+        /** Whether the SQLite file isn't there yet. Reading would make an empty one: only the app's first write does. (An address, file:app.sqlite?mode=ro, is SQLite's to read.) */
+        private boolean noFile() { return jdbc == null && !":memory:".equals(path) && !path.startsWith("file:") && !Files.exists(Paths.get(path)); }
+
+        /** The table's columns; none without such a table. Throws when the database can't be read. */
         public List<String> columns(String tableName) {
             if (tableName == null || !IDENT.matcher(tableName).matches()) return Collections.emptyList();
             List<String> out = new ArrayList<>();
@@ -425,15 +641,11 @@ public final class LynDb {
                     }
                     return out;
                 } catch (SQLException e) {
-                    return out;
+                    throw new RuntimeException("JDBC query error: " + e.getMessage(), e);
                 }
             }
-            try {
-                for (Map<String, Object> row : query("PRAGMA table_info(" + quoteIdent(tableName) + ");")) {
-                    Object n = row.get("name");
-                    if (n != null) out.add(String.valueOf(n));
-                }
-            } catch (RuntimeException ignored) {}
+            if (noFile()) return out;
+            for (Map<String, Object> row : query("PRAGMA table_info(" + quoteIdent(tableName) + ");")) out.add(String.valueOf(row.get("name")));
             return out;
         }
 
@@ -442,11 +654,266 @@ public final class LynDb {
             return dialect() == Dialect.MYSQL ? jdbc.getCatalog() : null;
         }
 
-        public Long insertJdbc(String sql, List<Object> params) {
+        // ---- What Lyn Studio's Database tab reads ----
+
+        /** The tables of the database, by name (not SQLite's own, sqlite_*). */
+        public List<String> tables() {
+            List<String> out = new ArrayList<>();
+            if (noFile()) return out;
+            if (jdbc == null) {
+                for (Map<String, Object> r : query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name;")) {
+                    String name = String.valueOf(r.get("name"));
+                    if (!name.toLowerCase(Locale.ROOT).startsWith("sqlite_")) out.add(name);
+                }
+                return out;
+            }
+            lockJdbc();
+            try (ResultSet rs = jdbc.getMetaData().getTables(catalog(), schema(), null, new String[] { "TABLE" })) {
+                while (rs.next()) {
+                    String name = rs.getString("TABLE_NAME");
+                    if (name != null && !name.toLowerCase(Locale.ROOT).startsWith("sqlite_")) out.add(name);
+                }
+            } catch (SQLException e) {
+                throw new RuntimeException("JDBC query error: " + e.getMessage(), e);
+            } finally {
+                jdbcLock.unlock();
+            }
+            Collections.sort(out);
+            return out;
+        }
+
+        /** The schema unqualified table names mean; null (any) where the driver doesn't say. */
+        private String schema() {
+            try {
+                return dialect() == Dialect.MYSQL || dialect() == Dialect.SQLITE ? null : jdbc.getSchema();
+            } catch (SQLException | AbstractMethodError e) {
+                return null;
+            }
+        }
+
+        /** Each column of a table: name, type, nullable, default and pk. */
+        public List<Map<String, Object>> columnDetails(String table) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            if (jdbc == null) {
+                for (Map<String, Object> r : query("PRAGMA table_info(" + quoteAny(table) + ");")) {
+                    boolean required = r.get("notnull") instanceof Number && ((Number) r.get("notnull")).intValue() != 0;
+                    boolean pk = r.get("pk") instanceof Number && ((Number) r.get("pk")).intValue() > 0;
+                    out.add(Java8.linkedMap("name", String.valueOf(r.get("name")), "type", String.valueOf(r.get("type")),
+                        "nullable", !required, "default", r.get("dflt_value"), "pk", pk));
+                }
+                return out;
+            }
+            lockJdbc();
+            try {
+                DatabaseMetaData md = jdbc.getMetaData();
+                Set<String> keys = new HashSet<>();
+                try (ResultSet rs = md.getPrimaryKeys(catalog(), schema(), table)) {
+                    while (rs.next()) keys.add(rs.getString("COLUMN_NAME"));
+                }
+                String pattern = table.replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%");
+                for (String name : new String[] { "\\".equals(md.getSearchStringEscape()) ? pattern : table, table }) {
+                    try (ResultSet rs = md.getColumns(catalog(), schema(), name, null)) {
+                        while (rs.next()) {
+                            if (!table.equals(rs.getString("TABLE_NAME"))) continue;
+                            String col = rs.getString("COLUMN_NAME");
+                            out.add(Java8.linkedMap("name", col, "type", rs.getString("TYPE_NAME"),
+                                "nullable", rs.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls,
+                                "default", rs.getString("COLUMN_DEF"), "pk", keys.contains(col)));
+                        }
+                    }
+                    if (!out.isEmpty()) break;
+                }
+            } catch (SQLException e) {
+                throw new RuntimeException("JDBC query error: " + e.getMessage(), e);
+            } finally {
+                jdbcLock.unlock();
+            }
+            return out;
+        }
+
+        /** Quotes any table name, one with spaces too: only for names {@link #tables()} gave. */
+        private String quoteAny(String name) {
+            char q = dialect() == Dialect.MYSQL ? '`' : '"';
+            return q + name.replace(String.valueOf(q), String.valueOf(q) + q) + q;
+        }
+
+        /** The number of rows of a table {@link #tables()} names. */
+        public long rowCount(String table) {
+            Map<String, Object> row = queryOne("SELECT COUNT(*) AS " + quoteIdent("cnt") + " FROM " + quoteAny(table), Collections.<Object>emptyList());
+            Object n = row == null ? null : row.get("cnt");
+            return n instanceof Number ? ((Number) n).longValue() : 0L;
+        }
+
+        /**
+         * The columns of a page. The sqlite3 program would write a BLOB as text of one character a byte, all of it: its
+         * size and first bytes instead.
+         */
+        private String shownColumns(String table) {
+            if (jdbc != null) return "*";
+            StringBuilder out = new StringBuilder();
+            for (Map<String, Object> c : query("PRAGMA table_xinfo(" + quoteAny(table) + ");")) {
+                if (c.get("hidden") instanceof Number && ((Number) c.get("hidden")).intValue() == 1) continue; // a virtual table's: not in *
+                String name = quoteAny(String.valueOf(c.get("name")));
+                out.append(out.length() == 0 ? "" : ", ").append("CASE WHEN typeof(").append(name).append(") = 'blob' THEN 'binary, ' || printf('%,d', length(").append(name)
+                    .append(")) || ' bytes: 0x' || lower(hex(substr(").append(name).append(", 1, 32))) || CASE WHEN length(").append(name)
+                    .append(") > 32 THEN '...' ELSE '' END ELSE ").append(name).append(" END AS ").append(name);
+            }
+            return out.length() == 0 ? "*" : out.toString();
+        }
+
+        /** One page of a table {@link #tables()} names: items, total, page, perPage, lastPage and hasMore. */
+        public Map<String, Object> page(String table, int page, int perPage) {
+            int per = Math.max(1, Math.min(1000, perPage));
+            long at = Math.max(1, page);
+            long total = rowCount(table);
+            long last = Math.max(1, (total + per - 1) / per);
+            List<Map<String, Object>> items = query("SELECT " + shownColumns(table) + " FROM " + quoteAny(table) + " LIMIT " + per + " OFFSET " + (at - 1) * per);
+            return Java8.linkedMap("items", items, "total", total, "page", at, "perPage", per, "lastPage", last, "hasMore", at < last);
+        }
+
+        private static final int RUNNER_SECONDS = 30;
+        private static final long RUNNER_BYTES = 64L * 1024 * 1024;
+
+        /**
+         * Runs one SELECT that can't write: SQLite with PRAGMA query_only, other databases in a read-only transaction
+         * that is rolled back. Whether it is a single SELECT is for the caller to check first. At most 30 seconds.
+         *
+         * @return {@code rows} (the first {@code keep}) and {@code count} (all of them)
+         */
+        public Map<String, Object> readOnlySelect(String sql, int keep) {
+            if (jdbc == null) {
+                boolean quoted = !sqliteJsonIsExact();
+                String raw = cliRunner((quoted ? ".mode quote\n.headers on\n" : "") + "PRAGMA query_only = ON;\n", sql + "\n;").trim();
+                List<Map<String, Object>> rows = quoted ? quotedRows(raw) : jsonRows(raw);
+                return Java8.linkedMap("rows", new ArrayList<>(rows.subList(0, Math.min(keep, rows.size()))), "count", rows.size());
+            }
+            lockJdbc();
+            try {
+                boolean sqlite = dialect() == Dialect.SQLITE, wasAuto = jdbc.getAutoCommit(), wasReadOnly = jdbc.isReadOnly();
+                Object queryOnly = null; // as the app set it
+                if (!sqlite && wasAuto) {
+                    try { jdbc.setReadOnly(true); } catch (SQLException unsupported) { /* the rollback still undoes writes */ }
+                    jdbc.setAutoCommit(false);
+                }
+                try (Statement st = jdbc.createStatement()) {
+                    if (sqlite) {
+                        try (ResultSet rs = st.executeQuery("PRAGMA query_only")) { queryOnly = rs.next() ? rs.getInt(1) : 0; }
+                        st.execute("PRAGMA query_only = ON");
+                    }
+                    try { st.setQueryTimeout(RUNNER_SECONDS); } catch (SQLException unsupported) { /* no limit then */ }
+                    List<Map<String, Object>> rows = new ArrayList<>();
+                    int count = 0;
+                    try (ResultSet rs = st.executeQuery(sql)) {
+                        while (rs.next()) {
+                            if (rows.size() < keep) rows.add(jdbcRow(rs));
+                            count++;
+                        }
+                    }
+                    return Java8.linkedMap("rows", rows, "count", count);
+                } finally {
+                    if (queryOnly != null) try (Statement st = jdbc.createStatement()) { st.execute("PRAGMA query_only = " + queryOnly); }
+                    // Whatever happened, the app gets its connection back as it was: read-only, it could not write any more
+                    if (!sqlite && wasAuto) try {
+                        jdbc.rollback();
+                    } finally {
+                        try {
+                            jdbc.setAutoCommit(true);
+                        } finally {
+                            try { jdbc.setReadOnly(wasReadOnly); } catch (SQLException unsupported) { /* it was never set */ }
+                        }
+                    }
+                }
+            } catch (SQLException e) {
+                throw new RuntimeException("JDBC query error: " + e.getMessage(), e);
+            } finally {
+                jdbcLock.unlock();
+            }
+        }
+
+        /** Runs a statement as it is written and says how many rows it changed. At most 30 seconds on the sqlite3 program. */
+        public long statement(String sql) {
+            if (jdbc == null) {
+                String[] lines = cliRunner("", sql + "\n;\nSELECT changes() AS lyn_changes;").trim().split("\\r?\\n");
+                List<Map<String, Object>> last = jsonRows(lines[lines.length - 1].trim());
+                Object n = last.isEmpty() ? null : last.get(0).get("lyn_changes");
+                return n instanceof Number ? ((Number) n).longValue() : 0L;
+            }
+            lockJdbc();
+            try (Statement st = jdbc.createStatement()) {
+                st.execute(sql);
+                return Math.max(0, st.getUpdateCount());
+            } catch (SQLException e) {
+                throw new RuntimeException("JDBC execute error: " + e.getMessage(), e);
+            } finally {
+                jdbcLock.unlock();
+            }
+        }
+
+        /**
+         * SQL a developer typed, through the sqlite3 program: its own dot-commands are refused, and it can't run on.
+         *
+         * @param before what Lyn sends ahead of it, commands of the program included
+         */
+        private String cliRunner(String before, String sql) {
+            for (String line : sql.split("\\r?\\n")) {
+                if (line.startsWith(".")) throw new IllegalArgumentException("A line can't start with a dot: sqlite3 would read it as one of its own commands");
+            }
+            ensureWal();
+            return waitForOtherTransaction(() -> {
+                // A thread that was told to stop doesn't start a statement: the waits below notice only while sqlite3 still runs
+                if (Thread.currentThread().isInterrupted()) throw new RuntimeException("SQLite execution was interrupted");
+                Process p = null;
+                try {
+                    p = new ProcessBuilder(cliCommand(true, true)).redirectErrorStream(false).start();
+                    final Process running = p;
+                    final boolean[] stopped = { false };
+                    Thread watch = new Thread(() -> {
+                        try {
+                            if (!running.waitFor(RUNNER_SECONDS, java.util.concurrent.TimeUnit.SECONDS)) { stopped[0] = true; running.destroyForcibly(); }
+                        } catch (InterruptedException done) { /* it ended */ }
+                    }, "lyn-studio-sql");
+                    watch.setDaemon(true);
+                    watch.start();
+                    try (OutputStream os = p.getOutputStream()) {
+                        // .explain off: EXPLAIN's rows as JSON too, not as the program's own table
+                        os.write((".timeout " + BUSY_TIMEOUT_MS + "\n.explain off\n" + before + sql + "\n").getBytes(StandardCharsets.UTF_8));
+                    } catch (IOException ended) { /* it stopped at an error: stderr says which */ }
+                    final InputStream errors = p.getErrorStream();
+                    final String[] stderr = { "" };
+                    Thread err = new Thread(() -> {
+                        try { stderr[0] = new String(Java8.readAllBytes(errors, 1024 * 1024), StandardCharsets.UTF_8); } catch (IOException ignored) { /* as far as it got */ }
+                    }, "lyn-studio-sql-errors");
+                    err.setDaemon(true);
+                    err.start();
+                    byte[] out = Java8.readAllBytes(p.getInputStream(), RUNNER_BYTES);
+                    int code = p.waitFor();
+                    err.join(2000);
+                    watch.interrupt();
+                    if (stopped[0]) throw new RuntimeException("Stopped after " + RUNNER_SECONDS + " seconds");
+                    // Without the program's own line number: it counts the lines sent before the developer's
+                    if (code != 0) throw new RuntimeException("SQLite error: " + stderr[0].trim().split("\\r?\\n", 2)[0]
+                        .replaceFirst("^(?:Error: )?(?:(?:Parse|Runtime) error )?near line \\d+: ", ""));
+                    return new String(out, StandardCharsets.UTF_8);
+                } catch (Java8.TooLargeException e) {
+                    throw new RuntimeException("The result is larger than " + RUNNER_BYTES / 1024 / 1024 + " MB: add a LIMIT");
+                } catch (IOException e) {
+                    throw new RuntimeException("SQLite execution failed: " + e.getMessage(), e);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException("SQLite execution was interrupted", e);
+                } finally {
+                    if (p != null && p.isAlive()) p.destroyForcibly();
+                }
+            });
+        }
+
+        public Long insertJdbc(String sql, List<Object> params) { return recorded(this, sql, params, () -> insertAndGetId(sql, params)); }
+
+        private Long insertAndGetId(String sql, List<Object> params) {
             lockJdbc();
             try (PreparedStatement ps = jdbc.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
                 bindJdbc(ps, params);
-                ps.executeUpdate();
+                if (ps.executeUpdate() == 0) return null; // a trigger left the row out: the id would be another row's
                 try (ResultSet keys = ps.getGeneratedKeys()) {
                     if (keys.next()) {
                         // PostgreSQL answers the whole row: its id column may not be the first
@@ -540,6 +1007,7 @@ public final class LynDb {
                         e.addSuppressed(re);
                     }
                     endLevel(outermost); // its afterCommit() work is dropped
+                    GENERATION.incrementAndGet(); // what was read or made in it isn't there
                     if (e instanceof SQLException) throw new RuntimeException("JDBC commit error: " + e.getMessage(), e);
                     if (e instanceof Error) throw (Error) e;
                     throw (RuntimeException) e;
@@ -618,6 +1086,7 @@ public final class LynDb {
                         e.addSuppressed(re); // closing the process rolls back what is still open
                     }
                     endLevel(outermost);
+                    GENERATION.incrementAndGet();
                     throw e;
                 }
                 committed = endLevel(outermost);
@@ -749,8 +1218,11 @@ public final class LynDb {
             String endRow = "[{\"__lyn_end\":\"" + end + "\"}]";
             try {
                 // The lone ';' ends a statement written without one, so the marker query is a statement of its own
-                in.write(script + "\n;\nSELECT '" + end + "' AS __lyn_end;\n");
-                in.flush();
+                IOException unsent = null;
+                try {
+                    in.write(script + "\n;\nSELECT '" + end + "' AS __lyn_end;\n");
+                    in.flush();
+                } catch (IOException ended) { unsent = ended; /* the program is gone: what it printed says why */ }
                 StringBuilder rows = new StringBuilder();
                 String error = null;
                 String line;
@@ -764,6 +1236,7 @@ public final class LynDb {
                     if (error == null && !line.startsWith("[") && !line.startsWith("{")) error = line;
                     else if (error == null) rows.append(line).append('\n');
                 }
+                if (unsent != null && error == null) throw unsent;
                 throw new RuntimeException("SQLite process ended in a transaction" + (error != null ? ": " + Conn.redactStderr(error) : ""));
             } catch (IOException e) {
                 throw new RuntimeException("SQLite execution failed: " + e.getMessage(), e);
@@ -1038,6 +1511,7 @@ public final class LynDb {
             if (part != null) throw new IllegalStateException(what + " can't follow " + part + ", which it would ignore: read the ids of the rows first, then use whereIn(\"id\", ids)");
         }
 
+        /** The new row's id; null when the database made none, or a trigger left the row out. */
         public Long insert(Map<String, Object> attrs) {
             List<String> keys = new ArrayList<>(attrs.keySet());
             List<String> qCols = keys.stream().map(conn::quoteIdent).collect(Collectors.toList());
@@ -1045,7 +1519,7 @@ public final class LynDb {
             String qs = String.join(", ", Collections.nCopies(keys.size(), "?"));
             String sql = "INSERT INTO " + conn.quoteIdent(table) + " (" + String.join(", ", qCols) + ") VALUES (" + qs + ");";
             if (!conn.isJdbc()) {
-                Map<String, Object> row = conn.queryOne(sql + " SELECT last_insert_rowid() AS id;", vals);
+                Map<String, Object> row = conn.queryOne(sql + " SELECT last_insert_rowid() AS id WHERE changes() > 0;", vals);
                 return (row != null && row.get("id") instanceof Number) ? ((Number) row.get("id")).longValue() : null;
             }
             return conn.insertJdbc(sql, vals);
@@ -1053,18 +1527,34 @@ public final class LynDb {
 
         public boolean update(Map<String, Object> attrs) {
             plainOnly("update()");
+            List<Object> vals = new ArrayList<>();
+            return conn.execute(updateSql(attrs, vals), vals);
+        }
+
+        /** {@link #update} that says how many rows it changed: 0 when none matched, or a trigger kept them as they were. */
+        public int updateCount(Map<String, Object> attrs) {
+            plainOnly("updateCount()");
+            List<Object> vals = new ArrayList<>();
+            return conn.change(updateSql(attrs, vals), vals);
+        }
+
+        private String updateSql(Map<String, Object> attrs, List<Object> vals) {
             List<String> keys = new ArrayList<>(attrs.keySet());
             List<String> sets = keys.stream().map(k -> conn.quoteIdent(k) + " = ?").collect(Collectors.toList());
-            List<Object> vals = new ArrayList<>(keys.stream().map(attrs::get).collect(Collectors.toList()));
+            for (String k : keys) vals.add(attrs.get(k));
             vals.addAll(params);
-            StringBuilder sb = new StringBuilder("UPDATE ").append(conn.quoteIdent(table))
-                .append(" SET ").append(String.join(", ", sets)).append(whereSql());
-            return conn.execute(sb.toString(), vals);
+            return "UPDATE " + conn.quoteIdent(table) + " SET " + String.join(", ", sets) + whereSql();
         }
 
         public boolean delete() {
             plainOnly("delete()");
             return conn.execute("DELETE FROM " + conn.quoteIdent(table) + whereSql(), params);
+        }
+
+        /** {@link #delete} that says how many rows it deleted: 0 when none matched, or a trigger kept them. */
+        public int deleteCount() {
+            plainOnly("deleteCount()");
+            return conn.change("DELETE FROM " + conn.quoteIdent(table) + whereSql(), params);
         }
     }
 
@@ -1261,7 +1751,7 @@ public final class LynDb {
     }
 
     /**
-     * A migration in the app's src/ ({@code lynj make:migration} writes one): {@code lynj migrate} runs every class that
+     * A migration in the app's database/migrations/ ({@code lynj make:migration} writes one): {@code lynj migrate} runs every class that
      * implements it and hasn't run yet, in the order of their names (M20261218120000_create_notes).
      */
     public interface Migration {
@@ -1281,11 +1771,62 @@ public final class LynDb {
             // MySQL can't index TEXT without a length, nor H2 a CLOB; names are quoted because H2 folds bare ones to upper case
             String type = conn.dialect() == Dialect.MYSQL || conn.dialect() == Dialect.OTHER ? "VARCHAR(190)" : "TEXT";
             conn.execute("CREATE TABLE IF NOT EXISTS " + table() + " (" + conn.quoteIdent("name") + " " + type + " PRIMARY KEY, "
-                + conn.quoteIdent("applied_at") + " " + type + " NOT NULL);");
+                + conn.quoteIdent("applied_at") + " " + type + " NOT NULL, " + conn.quoteIdent("batch") + " INTEGER);");
+            // Tables made by v0.7.3 and before have no batch: what they list stays as it is, each a batch of its own
+            if (!hasBatches()) conn.execute("ALTER TABLE " + table() + " ADD COLUMN " + conn.quoteIdent("batch") + " INTEGER;");
         }
 
-        private void record(String name) {
-            conn.execute("INSERT INTO " + table() + " (" + conn.quoteIdent("name") + ", " + conn.quoteIdent("applied_at") + ") VALUES (?, ?);", Java8.<Object>listOf(name, Instant.now().toString()));
+        private boolean hasBatches() {
+            for (String c : conn.columns("_lyn_migrations")) if (c.equalsIgnoreCase("batch")) return true;
+            return false;
+        }
+
+        private void record(String name, int batch) {
+            conn.execute("INSERT INTO " + table() + " (" + conn.quoteIdent("name") + ", " + conn.quoteIdent("applied_at") + ", "
+                + conn.quoteIdent("batch") + ") VALUES (?, ?, ?);", Java8.<Object>listOf(name, Instant.now().toString(), batch));
+        }
+
+        private boolean isRecorded(String name) { return conn.table("_lyn_migrations").where("name", name).exists(); }
+
+        private int nextBatch() {
+            int last = 0;
+            for (Integer b : batches().values()) if (b != null) last = Math.max(last, b);
+            return last + 1;
+        }
+
+        /** The batch (one run of migrate) each applied migration was in; null for one recorded before batches were kept. */
+        private Map<String, Integer> batches() {
+            Map<String, Integer> out = new LinkedHashMap<>();
+            if (!conn.hasTable("_lyn_migrations")) return out;
+            boolean known = hasBatches();
+            for (Map<String, Object> r : (known ? conn.table("_lyn_migrations").select("name", "batch") : conn.table("_lyn_migrations").select("name")).get()) {
+                out.put(String.valueOf(r.get("name")), r.get("batch") instanceof Number ? ((Number) r.get("batch")).intValue() : null);
+            }
+            return out;
+        }
+
+        /** Each migration of the app and each one applied: {@code migration, status ("ran" or "pending"), batch, ran_at}. */
+        public List<Map<String, Object>> status(Map<String, ? extends Migration> migrations) {
+            Map<String, String> applied = applied();
+            Map<String, Integer> batches = batches();
+            Set<String> names = new TreeSet<>(migrations.keySet());
+            names.addAll(applied.keySet());
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (String n : names) {
+                out.add(Java8.linkedMap("migration", n, "status", applied.containsKey(n) ? "ran" : "pending", "batch", batches.get(n), "ran_at", applied.get(n)));
+            }
+            return out;
+        }
+
+        /** Runs down() of the last batch: everything the last migrate() ran, newest first. */
+        public List<String> rollbackBatch(Map<String, ? extends Migration> migrations) {
+            Map<String, Integer> batches = batches();
+            List<String> names = new ArrayList<>(applied().keySet());
+            if (names.isEmpty()) return names;
+            Integer last = batches.get(names.get(names.size() - 1));
+            int steps = 0;
+            for (int i = names.size() - 1; i >= 0 && last != null && last.equals(batches.get(names.get(i))); i--) steps++;
+            return rollback(migrations, Math.max(1, steps));
         }
 
         /** Names already applied with the time, oldest first. Creates nothing. */
@@ -1306,11 +1847,16 @@ public final class LynDb {
         public List<String> run(Map<String, String> migrations) {
             ensureTable();
             Set<String> applied = applied().keySet();
+            int batch = nextBatch();
             List<String> ran = new ArrayList<>();
             for (Map.Entry<String, String> e : migrations.entrySet()) {
                 if (applied.contains(e.getKey())) continue;
-                conn.execute(e.getValue());
-                record(e.getKey());
+                try {
+                    conn.execute(e.getValue());
+                    record(e.getKey(), batch);
+                } catch (RuntimeException | Error failed) {
+                    throw migrationFailed(e.getKey(), failed, "Before it ran: ", ran);
+                }
                 ran.add(e.getKey());
             }
             return ran;
@@ -1318,19 +1864,27 @@ public final class LynDb {
 
         /**
          * Runs the up() of each migration that hasn't run, by name, each in a transaction with its own record: one that
-         * throws leaves nothing behind (except on MySQL, which commits at every CREATE or ALTER) and stops the rest.
+         * throws (the error names it) leaves nothing behind (except on MySQL, which commits at every CREATE or ALTER) and stops the rest.
          */
         public List<String> migrate(Map<String, ? extends Migration> migrations) {
             ensureTable();
             Set<String> applied = applied().keySet();
+            int batch = nextBatch();
             List<String> ran = new ArrayList<>();
             for (Map.Entry<String, ? extends Migration> e : new TreeMap<>(migrations).entrySet()) {
                 if (applied.contains(e.getKey())) continue;
-                conn.transaction(() -> {
-                    e.getValue().up(conn);
-                    record(e.getKey());
-                });
-                ran.add(e.getKey());
+                boolean[] mine = { false };
+                try {
+                    conn.transaction(() -> {
+                        if (isRecorded(e.getKey())) return; // another thread or process ran it while this one waited
+                        e.getValue().up(conn);
+                        record(e.getKey(), batch);
+                        mine[0] = true;
+                    });
+                } catch (RuntimeException | Error failed) {
+                    throw migrationFailed(e.getKey(), failed, "Before it ran: ", ran);
+                }
+                if (mine[0]) ran.add(e.getKey());
             }
             return ran;
         }
@@ -1343,14 +1897,31 @@ public final class LynDb {
             for (String name : names) {
                 if (back.size() >= steps) break;
                 Migration m = migrations.get(name);
-                if (m == null) throw new IllegalStateException("Can't roll back " + name + ": no class in src/ has this name");
-                conn.transaction(() -> {
-                    m.down(conn);
-                    conn.table("_lyn_migrations").where("name", name).delete();
-                });
-                back.add(name);
+                if (m == null) throw new IllegalStateException("Can't roll back " + name + ": no class in the migrations folder has this name");
+                boolean[] mine = { false };
+                try {
+                    conn.transaction(() -> {
+                        if (!isRecorded(name)) return; // rolled back by another one meanwhile
+                        m.down(conn);
+                        conn.table("_lyn_migrations").where("name", name).delete();
+                        mine[0] = true;
+                    });
+                } catch (RuntimeException | Error failed) {
+                    throw migrationFailed(name, failed, "Before it was rolled back: ", back);
+                }
+                if (mine[0]) back.add(name);
             }
             return back;
+        }
+
+        /** The error of a migration with its name, and what the same call did before it: those stay. An error's own status stays too. */
+        private static RuntimeException migrationFailed(String name, Throwable e, String doneBefore, List<String> done) {
+            String message = name + " failed: " + (e.getMessage() == null ? e.toString() : e.getMessage())
+                + (done.isEmpty() ? "" : "\n" + doneBefore + String.join(", ", done));
+            if (!(e instanceof dev.lyn.LynErrors.HttpError)) return new RuntimeException(message, e);
+            RuntimeException same = new dev.lyn.LynErrors.HttpError(message, ((dev.lyn.LynErrors.HttpError) e).status);
+            same.initCause(e);
+            return same;
         }
     }
 

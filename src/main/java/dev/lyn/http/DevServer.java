@@ -74,6 +74,13 @@ public final class DevServer {
             return t;
         });
         running = true;
+        // Studio's lists of sent mail and task runs, for this process and those of queue:work and schedule:work
+        if (app.config().studioEnabled() && !dev.lyn.studio.Activity.inTestRun()) {
+            dev.lyn.studio.Activity.keepIn(app.config().cacheDir);
+            dev.lyn.studio.Activity kept = new dev.lyn.studio.Activity(app.config().cacheDir);
+            kept.renew();
+            kept.prune();
+        }
         server.setExecutor(executor);
         server.start();
         if (!quiet && !LynApp.isLoopback(this.host)) {
@@ -83,9 +90,9 @@ public final class DevServer {
         }
         if (!quiet) {
             System.out.println("Lyn Java dev server listening on " + baseUrl());
-            System.out.println("Lyn Studio available at        " + baseUrl() + "/_lyn/studio");
+            System.out.println("Lyn Studio available at        " + localUrl() + "/_lyn/studio");
             if (app.adminPanel() != null) {
-                System.out.println("Lyn Admin UI:                  " + baseUrl() + app.adminPanel().prefix());
+                System.out.println("Lyn Admin UI:                  " + localUrl() + app.adminPanel().prefix());
             }
         }
         return this;
@@ -97,6 +104,11 @@ public final class DevServer {
 
     public String baseUrl() {
         return "http://" + host + ":" + actualPort();
+    }
+
+    /** Where Studio and the Admin Console are open to the developer: also when the server listens on every address. */
+    public String localUrl() {
+        return host.equals("0.0.0.0") || host.equals("::") || host.equals("[::]") ? "http://localhost:" + actualPort() : baseUrl();
     }
 
     public void stop() {
@@ -140,6 +152,8 @@ public final class DevServer {
             try {
                 if (max > 0 && cl != null && Long.parseLong(cl.trim()) > max) throw new Java8.TooLargeException(max);
                 body = Java8.readAllBytes(ex.getRequestBody(), max);
+                // (newer JDKs say so themselves) The visitor went away in the middle: half a request is not the request
+                if (cl != null && body.length < Long.parseLong(cl.trim())) throw new IOException("The request body ended early");
             } catch (Java8.TooLargeException | NumberFormatException tooLarge) {
                 byte[] msg = "{\"ok\":false,\"error\":\"Request body too large\"}".getBytes(StandardCharsets.UTF_8);
                 ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");

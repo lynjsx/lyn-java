@@ -23,8 +23,8 @@ public final class LocalVisitor {
         "true-client-ip", "x-client-ip", "x-cluster-client-ip", "fly-client-ip");
     /** Also names that end like these: X-Original-Forwarded-For, Fastly-Client-IP. */
     private static final Pattern NAMES_AN_ADDRESS = Pattern.compile("(?:.*-)?(?:forwarded-for|real-ip|connecting-ip|client-ip)");
-    /** The for= values of a Forwarded header (RFC 7239), each up to the next separator: what follows an address belongs to it. */
-    private static final Pattern FORWARDED_FOR = Pattern.compile("(?:\\A|[;,])\\s*for\\s*=\\s*((?:\"[^\"]*\")?[^;,]*)", Pattern.CASE_INSENSITIVE);
+    /** The next name=value of a Forwarded header (RFC 7239), the value in quotes or without, up to a separator or the end. */
+    private static final Pattern FORWARDED_PAIR = Pattern.compile("[ \\t;,]*(?:([\\w!#$%&'*+.^`|~-]+)[ \\t]*=[ \\t]*(\"(?:[^\"\\\\]|\\\\.)*+\"|[^\\s;,\"\\\\]+)[ \\t]*(?=[;,]|\\z)|\\z)", Pattern.DOTALL);
     /** 192.0.2.1:4711, [2001:db8::1]:4711 or localhost, the port optional. */
     private static final Pattern WITH_PORT = Pattern.compile("(?:\\[([^\\[\\]]+)\\]|([^:\\[\\]]+))(?::\\d+)?");
     private static final String BYTE = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
@@ -34,6 +34,15 @@ public final class LocalVisitor {
 
     /** Starts from the address that connected ({@link LynRequest#remoteAddr}), never from one a trusted proxy named. */
     public static boolean isLocal(LynRequest req) { return isLoopback(req.remoteAddr) && remoteHeader(req.headers) == null; }
+
+    /**
+     * Whether this visitor may see what an error tells (its class, its message, paths, SQL): in development, somebody at
+     * this computer. Everybody else gets what production gives; the terminal always has it. A guard that opens Lyn Studio
+     * to others, and a trusted proxy, change nothing here.
+     */
+    public static boolean seesErrors(LynRequest req, dev.lyn.LynConfig config) {
+        return req != null && config.dev && !dev.lyn.LynConfig.isProductionEnv() && isLocal(req);
+    }
 
     /** The first header that says the request was made for someone elsewhere, as "name: value", or null. */
     static String remoteHeader(Map<String, String> headers) {
@@ -55,13 +64,10 @@ public final class LocalVisitor {
 
     private static boolean namesSomeoneElse(String name, String value, String host) {
         if (name.equals("forwarded")) {
-            for (Matcher m = FORWARDED_FOR.matcher(value); m.find(); ) if (!isLocalHop(m.group(1))) return true;
+            return isForwardedElsewhere(value, host);
         } else if (name.equals("x-forwarded-host")) {
             // A tunnel that asks for localhost here tells the name the visitor used
-            for (String other : value.split(",")) {
-                String n = other.replace("\"", "").trim();
-                if (!n.isEmpty() && !isLocalHost(n) && !hostName(n).equals(hostName(host))) return true;
-            }
+            for (String other : value.split(",")) if (isOtherHost(other, host)) return true;
         } else if (NAMES_AN_ADDRESS.matcher(name).matches()) {
             for (String hop : value.split(",")) if (!isLocalHop(hop)) return true;
         }
@@ -69,12 +75,39 @@ public final class LocalVisitor {
     }
 
     /**
+     * Whether a Forwarded header names an address or a host elsewhere, or isn't one from end to end: a visitor sends its
+     * first part and the proxy adds the rest, so {@code for=127.0.0.1 x} or a quote left open could hide the proxy's.
+     */
+    private static boolean isForwardedElsewhere(String value, String host) {
+        Matcher m = FORWARDED_PAIR.matcher(value);
+        for (int at = 0; at < value.length(); at = m.end()) {
+            if (!m.region(at, value.length()).lookingAt()) return true;
+            if (m.group(1) == null) continue;
+            String given = m.group(2).replaceAll("(?s)\\\\(.)", "$1");
+            if (m.group(1).equalsIgnoreCase("for") && (unquoted(given).isEmpty() || !isLocalHop(given))) return true;
+            if (m.group(1).equalsIgnoreCase("host") && isOtherHost(given, host)) return true;
+        }
+        return false;
+    }
+
+    /** Whether a proxy names a host that isn't this computer's, nor the one this request asks for. */
+    private static boolean isOtherHost(String other, String host) {
+        String n = unquoted(other);
+        return !n.isEmpty() && !isLocalHost(n) && !hostName(n).equals(hostName(host));
+    }
+
+    /** Without the white space around it and one pair of quotes. A quote without its other half stays: that is no address. */
+    private static String unquoted(String value) {
+        String v = value.trim();
+        return v.length() > 1 && v.startsWith("\"") && v.endsWith("\"") ? v.substring(1, v.length() - 1).trim() : v;
+    }
+
+    /**
      * Whether one hop is this computer: an address, maybe with a port, maybe in quotes. Anything else ("unknown", two
      * addresses) is remote: a quote the visitor left open can swallow what the proxy added.
      */
     private static boolean isLocalHop(String hop) {
-        String h = hop.trim();
-        if (h.length() > 1 && h.startsWith("\"") && h.endsWith("\"")) h = h.substring(1, h.length() - 1).trim();
+        String h = unquoted(hop);
         if (h.isEmpty()) return true;
         Matcher m = WITH_PORT.matcher(h);
         InetAddress address = parse(!m.matches() ? h : m.group(1) != null ? m.group(1) : m.group(2));
@@ -85,9 +118,10 @@ public final class LocalVisitor {
     public static boolean isLoopback(String address) {
         if (address == null) return false;
         String a = address.trim().toLowerCase(Locale.ROOT);
+        if (a.equals("localhost")) return true;
         if (a.startsWith("[") && a.endsWith("]")) a = a.substring(1, a.length() - 1);
         InetAddress parsed = parse(a);
-        return a.equals("localhost") || (parsed != null && parsed.isLoopbackAddress());
+        return parsed != null && parsed.isLoopbackAddress();
     }
 
     /** An IP address as it is written in full (no 127.1, octal, hex, /8 or %zone), or null. Never asks DNS. */
@@ -101,17 +135,25 @@ public final class LocalVisitor {
         }
     }
 
+    /** This computer's name, or an IP address: DNS rebinding needs a name, which another site can point at 127.0.0.1. */
+    public static boolean isLocalOrIpHost(String host) {
+        return isLocalHost(host) || parse(hostName(host)) != null;
+    }
+
     /** Whether a Host header names this computer: localhost, *.localhost, 127.0.0.1 or [::1], with any port. */
     public static boolean isLocalHost(String host) {
         String name = hostName(host);
         return name.matches("[a-z0-9._-]+\\.localhost") || isLoopback(name); // ("localhost" too)
     }
 
-    /** The name in a Host header, in lower case, without its port, IPv6 brackets or the dot at the end. */
-    static String hostName(String host) {
+    /**
+     * The name in a Host header, in lower case, without its port, IPv6 brackets or the dot at the end. Reads all of it: what
+     * isn't a name with maybe a port ({@code localhost:80@evil.test}, {@code [::1].evil.test}) stays as it is, and is nobody's name.
+     */
+    public static String hostName(String host) {
         String h = host == null ? "" : host.trim().toLowerCase(Locale.ROOT);
         Matcher m = WITH_PORT.matcher(h);
-        if (m.matches()) h = m.group(1) != null ? m.group(1) : m.group(2);
+        if (m.matches() && (m.group(1) == null || m.group(1).indexOf(':') >= 0)) h = m.group(1) != null ? m.group(1) : m.group(2); // ([localhost] is no name)
         return h.endsWith(".") ? h.substring(0, h.length() - 1) : h;
     }
 

@@ -118,7 +118,7 @@ anonymous classes, method references (`String::valueOf`; write the lambda), stre
 `filter`, ...), `this`/`super`, switch expressions and text blocks, `String.format` (concatenate, or format on the
 server), `new StringBuilder()` and other classes the browser doesn't have, server-only helpers (`rawHtml`, `validate`,
 `env`, `dispatchJob`, ...), and names the browser has no value for (a field of the file other than a `static final`
-constant, a method of a helper class in `src/`). Calling a server function from markup an island re-renders (not a
+constant, a method of a helper class in `app/`). Calling a server function from markup an island re-renders (not a
 handler) is also an error, since the browser would call the server on every update: call it in an event handler and
 keep the result in state, or compute the value on the server before `return`.
 
@@ -152,6 +152,7 @@ browser), and JSON has string keys only. A `Map<Integer, ...>` built on the serv
 - Java's int arithmetic: `7 / 2` of two ints is `3` on the server and `3.5` in the browser, and an `int` past
   `2147483647` wraps around on the server only. Use `toInt(a / b)` (or `ceilDiv`) where an int result matters.
 - A `long` past 2^53 (9007199254740992) loses its last digits in the browser: send ids that large as strings.
+  `dev.lyn.json.LynJson.exact(rows)` does it for the rows of a query, and a `long` parameter takes such a text.
 - `+` with a string is JavaScript's: `"x" + list` is `"x1,2"` in the browser; `str(list)` writes `[1, 2]` on both sides.
 - `NaN`, `Infinity` and `-Infinity` have no JSON form: in state, server function results, live updates and context the
   server sends them as `null`, so a `NaN` the server computed is `null` (and `str(x)` is `"null"`) in the browser. A
@@ -161,9 +162,7 @@ browser), and JSON has string keys only. A `Map<Integer, ...>` built on the serv
   `Number`, `Object` or `String` parameter accepts), and writes them exactly; the browser rounds them to the nearest
   double.
 
-
-
-Inspect the exact helpers and runtime modules emitted for any `.lynj` file via **Lyn Studio** (`/_lyn/studio` → Diagnostics) or the CLI:
+Inspect the exact helpers and runtime modules emitted for any `.lynj` file:
 
 ```bash
 ./bin/lynj compile examples/taskboard/ui/pages/index.lynj --js

@@ -6,12 +6,12 @@ Unlike `/_lyn/studio` (which is a local developer diagnostics tool), `/_lyn/admi
 
 ---
 
-## Built-in Interactive Documentation (Available in Every Tab)
+## Built-in Documentation
 
-Full interactive documentation is built directly into `/_lyn/admin` with crisp SVG-only icons (zero emojis):
+The console's page is the same in every Lyn port; its guides are lyn-java's, in Java:
 
 - **Topbar `Docs` tab** (`/_lyn/admin#docs/quickstart`) — opens the searchable 9-guide Java/LynJ reference covering Quickstart & Architecture, Discovery & Live Inspector, `@Admin` & Java API, Groups/Tabs & SVG Icons, Panel Types & Return Shapes, Forms/Fields & Validation, CSV Import & Export, Permissions & RBAC, and Login/Auth/Troubleshooting.
-- **Fixed bottom `Documentation` dock on every tab** — keeps all 9 Docs guides pinned at the bottom of the left sidebar across Overview, Group tabs, Access Control, and Docs.
+- **`Documentation` in the left sidebar of every tab** — links to the 9 guides.
 - **Contextual `Tab Docs` button in every Group Tab** — expands an inline guide showing that tab's `AdminGroups.group(...)` config, live discovery breakdown of each panel in the tab, and copyable `.lynj` boilerplate.
 
 ---
@@ -21,11 +21,11 @@ Full interactive documentation is built directly into `/_lyn/admin` with crisp S
 In development (`lynj serve` or `new LynApp(config)` with `config.dev = true`), `/_lyn/admin` is **enabled automatically** and prints its URL on startup:
 
 ```text
-Lyn Java 0.7.4 serving /path/to/app (Java 17.0.19)
-  App:           http://127.0.0.1:8084/
-  Studio:        http://127.0.0.1:8084/_lyn/studio (loopback clients only)
-  Lyn Admin UI:  http://127.0.0.1:8084/_lyn/admin
-  Health:        http://127.0.0.1:8084/_lyn/health
+Lyn Java 0.7.3 serving /path/to/app (Java 17.0.19)
+  App:           http://127.0.0.1:8080/
+  Studio:        http://127.0.0.1:8080/_lyn/studio (loopback clients only)
+  Lyn Admin UI:  http://127.0.0.1:8080/_lyn/admin
+  Health:        http://127.0.0.1:8080/_lyn/health
 ```
 
 Annotate any `.lynj` endpoint or server method with `@Admin`. It lists the function in the console, but doesn't protect its own address: anyone can open a `@Route` such as `/api/admin/stats` below. Add `@Auth("admin")` or `@Permission(...)`, or set `ability`, for data that isn't public:
@@ -123,7 +123,7 @@ Hide any convention-matched method from `/_lyn/admin` with `@Admin(hidden = true
             name = "role",
             label = "Workspace Role",
             type = "select",
-            options = {"admin:Administrator", "lead:Sprint Lead", "viewer:Viewer"},
+            options = {"admin=Administrator", "lead=Sprint Lead", "viewer=Viewer"},
             help = "Determines the initial RBAC role."
         )
     }
@@ -234,13 +234,14 @@ app.admin(AdminPanel.config()
 
 ### Built-In Login & Localhost Dev Quick Sign-In
 
-- **Login page**: `GET /_lyn/admin/login` (automatically shown when authentication is required and `builtInLogin(true)` is active; set `.builtInLogin(false)` to redirect 302 to `LynAuth.loginRedirect()` instead).
-- **Login API**: `POST /_lyn/admin/api/login` — rate-limited to 10 attempts per 60 seconds per address (an IPv6 /64 counts as one) and 20 failures per 15 minutes per account (`HTTP 429` with `Retry-After`; addresses the account has signed in from are exempt from the account limit), constant-time PBKDF2 timing guard, HMAC-SHA256 `HttpOnly; SameSite=Lax` cookie (`lyn_admin_session`).
+- **Login page**: `GET /_lyn/admin/login` (automatically shown when authentication is required and `builtInLogin(true)` is active; set `.builtInLogin(false)` to redirect 302 to `LynAuth.loginRedirect()` instead). A development server without a password or another rule answers other computers, and visitors who come through a tunnel or proxy, with `403`, on this page too: nobody else can try passwords.
+- **Login API**: `POST /_lyn/admin/api/login` — rate-limited to 10 attempts per 60 seconds per address (an IPv6 /64 counts as one) and 20 failures per 5 minutes per account (`HTTP 429` with `Retry-After`; addresses the account has signed in from are exempt from the account limit), constant-time PBKDF2 timing guard, HMAC-SHA256 `HttpOnly; SameSite=Lax` cookie (`lyn_admin_session`).
 - **Who gets in**: with a `users` table or `LynAuth.registerUsers(...)`, a correct password isn't enough: the account needs an admin role (`admin`, `super`, `superadmin`, `super_admin`, `owner`), or the `admin.access` or `*` permission, or the ability you set with `.ability(...)`. If your accounts have no role at all, every one of them gets in, so set an ability.
 - **Session end**: admin sessions last 8 hours. They end earlier when the account is deleted, its password or role changes, or the environment credentials change. Sessions from a custom `authenticate` callback can't be re-checked and last the full 8 hours.
+- **While the database can't be reached**: as long as the `users` table decides who gets in, the console stays closed for everybody, you included: pages answer `403`, the API `503`, and the terminal or the log has the error. Start the database, or set `LYN_ADMIN_PASSWORD` to get in without it. A `guard` of your own goes on deciding.
 - **Logout API**: `POST /_lyn/admin/api/logout` — clears `lyn_admin_session` cookie and permission cache.
-- **Localhost Dev Quick Admin Sign-In**: `POST /_lyn/admin/api/dev-login` — shown on `/_lyn/admin/login` **only** in development, to a visitor [at this computer](studio-lsp-testing.md#who-counts-as-this-computer) (so not through a tunnel) who opens `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (a name in `LYN_ADMIN_HOSTS` isn't enough), and only while no `LYN_ADMIN_PASSWORD(_HASH)`, `guard`, `ability` or `authenticate` is set. It lists **only** admin-role accounts (`admin`, `super`, `superadmin`, `super_admin`, `owner`), rejects non-admin accounts with `403`, and is **strictly disabled in production** (`403`). Such a session works only on this computer, and ends when a password is set or the account is no longer an administrator.
-- **Showing the console to someone else in development**: use an HTTP tunnel (ngrok, cloudflared), set `LYN_ADMIN_PASSWORD` and add the tunnel's name to `LYN_ADMIN_HOSTS`. Without a sign-in, the console answers only this computer. Raw TCP forwards (`ssh -R`, `ngrok tcp`) and proxies that pass on no address [can't be detected](studio-lsp-testing.md#who-counts-as-this-computer).
+- **Localhost Dev Quick Admin Sign-In**: `POST /_lyn/admin/api/dev-login` — shown on `/_lyn/admin/login` **only** in development, to a visitor [at this computer](studio-lsp-testing.md#who-counts-as-this-computer) (so not through a tunnel) who opens `localhost`, `*.localhost`, `127.x.x.x` or `[::1]` (a name in `LYN_ADMIN_HOSTS` isn't enough), and only while no `LYN_ADMIN_PASSWORD(_HASH)`, `guard`, `ability` or `authenticate` is set. It lists **only** admin-role accounts (`admin`, `super`, `superadmin`, `super_admin`, `owner`), rejects non-admin accounts with `403`, and is **strictly disabled in production** (`403`). Such a session works only on this computer, and ends when a password is set or the account is no longer an administrator. At a name of your own from `LYN_ADMIN_HOSTS` (`myapp.test`) the page says to open it at `localhost` instead.
+- **Showing the console to someone else in development**: use an HTTP tunnel (ngrok, cloudflared), set `LYN_ADMIN_PASSWORD` and add the tunnel's name to `LYN_ADMIN_HOSTS`. Without a sign-in, the console answers only this computer. Raw TCP forwards (`ssh -R`, `ngrok tcp`) and proxies that pass on no address [can't be detected](studio-lsp-testing.md#who-counts-as-this-computer). An app behind a proxy of its own needs `proxy_set_header Host $host;` (nginx) or `ProxyPreserveHost On` (Apache), with its name in `LYN_ADMIN_HOSTS`.
 
 ### Built-In Security Headers & CSRF Protection
 
@@ -318,12 +319,12 @@ public LynNode TaskToolbar() {
 }
 ```
 
-On rendered HTML pages, Lyn Java injects `<meta name="lyn-permissions" content='[...]'>` with the active user's effective permission keys (and merges it automatically during SPA navigation) so browser islands evaluate `__pe.jv.is_allowed(...)` reactively without extra round-trips.
+On pages whose browser code asks for a permission, Lyn Java injects `<meta name="lyn-permissions" content='[...]'>` with the active user's effective permission keys (and merges it automatically during SPA navigation) so browser islands evaluate `__pe.jv.is_allowed(...)` reactively without extra round-trips.
 
 ### Wildcards, Roles, User Groups & Database Persistence
 
 - **Wildcards**: `*` matches everything; `tasks.*` matches `tasks.create`, `tasks.delete`; `billing:*` matches `billing:read`, `billing:refund`.
-- **Persistence**: When `LynDb.connect(...)` is active, `Permissions` auto-creates 7 tables (`lyn_permission_objects`, `lyn_roles`, `lyn_role_permissions`, `lyn_user_groups`, `lyn_user_group_members`, `lyn_group_roles`, `lyn_user_roles`). When no SQL database is attached, `Permissions` falls back cleanly to a thread-safe in-memory store.
+- **Persistence**: When `LynDb.connect(...)` is active, `Permissions` auto-creates 7 tables (`lyn_permission_objects`, `lyn_roles`, `lyn_role_permissions`, `lyn_user_groups`, `lyn_user_group_members`, `lyn_group_roles`, `lyn_user_roles`). When no SQL database is attached, `Permissions` falls back cleanly to a thread-safe in-memory store: make its roles and groups in code (`Permissions.createRole(...)` in `app/AppSetup.java`), since the console's buttons for them are off without a database.
 - **`LynAuth.can(...)` integration**: Calling `LynAuth.can("tasks.delete")` checks explicit gates defined via `LynAuth.defineGate(...)` first and seamlessly falls back to `Permissions.allowed("tasks.delete")` when no explicit gate is registered.
 
 ```java

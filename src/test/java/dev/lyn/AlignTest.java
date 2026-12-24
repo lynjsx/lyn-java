@@ -26,7 +26,6 @@ import java.util.*;
 public final class AlignTest {
     private static int assertions = 0;
     /** The ports this suite may listen on (4720-4739). */
-    static final int SERVE_PORT = 4721;
 
     public static void main(String[] args) throws Exception {
         int n = runAll();
@@ -37,6 +36,7 @@ public final class AlignTest {
         assertions = 0;
         runIsolated(AlignTest::rpcServesOnlyWhatBrowserCodeCalls);
         runIsolated(AlignTest::oneNamePerServerFunctionAndComponent);
+        runIsolated(AlignTest::commentsInMarkup);
         runIsolated(AlignTest::packageInEveryFile);
         runIsolated(AlignTest::browserHelpersBringWhatTheyUse);
         runIsolated(AlignTest::sqliteCliBindsValues);
@@ -145,6 +145,16 @@ public final class AlignTest {
     private static LynErrors.CompileError compileError(String source) {
         try { dev.lyn.compiler.FileCompiler.compileSource(source, "a.lynj", "A"); } catch (LynErrors.CompileError e) { return e; }
         throw new AssertionError("AlignTest: compiled, but should not: " + source);
+    }
+
+    /** {/* a note *&#47;} is left out: it was code that javac refused. */
+    private static void commentsInMarkup() throws Exception {
+        LynApp app = LynApp.fromDir(project("ui/pages/index.lynj", "public LynNode Home() {\n    int n = state(1);\n    return (\n        <div>\n            {/* it's a note */}{/* say \"one */}{/* } */}\n"
+            + "            {\n                // a line that isn't code\n            }\n            <b title=\"{/* text */}\">{n /* the number's value */}</b>\n"
+            + "            <button onClick={() -> { n = n + 1; }}>+</button>\n        </div>\n    );\n}\n"));
+        String html = new String(app.handle(new LynRequest("GET", "/", "", new HashMap<>(), new byte[0], "127.0.0.1")).bodyBytes, StandardCharsets.UTF_8);
+        ok(html.contains("title=\"{/* text */}\"") && html.contains("1<!--"), "the page renders: " + html);
+        ok(!html.contains("a note") && !html.contains("say ") && !html.contains("isn't code"), "without the comments");
     }
 
     /** The browser and other files know a server function or component by its name: an open one must not replace a guarded one. */
@@ -697,7 +707,7 @@ public final class AlignTest {
 
         // OAuth: redirect, callback, code exchange with PKCE, profile
         List<String> tokenForms = Collections.synchronizedList(new ArrayList<String>());
-        String[] claims = { ",\"email_verified\":true" };
+        String[] claims = { ",\"email_verified\":true" }, sub = { "\"sub\":\"u-9\"" };
         com.sun.net.httpserver.HttpServer fake = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", OAUTH_PORT), 0);
         fake.createContext("/token", ex -> {
             tokenForms.add(new String(Java8.readAllBytes(ex.getRequestBody()), StandardCharsets.UTF_8));
@@ -707,7 +717,7 @@ public final class AlignTest {
         });
         fake.createContext("/userinfo", ex -> {
             boolean authed = "Bearer at-123".equals(ex.getRequestHeaders().getFirst("Authorization"));
-            byte[] r = (authed ? "{\"sub\":\"u-9\",\"email\":\"ada@example.com\",\"name\":\"Ada\"" + claims[0] + "}" : "{}").getBytes(StandardCharsets.UTF_8);
+            byte[] r = (authed ? "{" + sub[0] + ",\"email\":\"ada@example.com\",\"name\":\"Ada\"" + claims[0] + "}" : "{}").getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(authed ? 200 : 401, r.length);
             try (OutputStream os = ex.getResponseBody()) { os.write(r); }
         });
@@ -755,6 +765,22 @@ public final class AlignTest {
                     Java8.mapOf("Cookie", sc.substring(0, sc.indexOf(';'))), null, "1.2.3.4"));
                 eq(c[2].equals("yes") ? "ada@example.com" : null, who.get("email"), c[0] + c[1] + ": email");
                 eq(c[2].equals("yes") ? null : "ada@example.com", who.get("unverifiedEmail"), c[0] + c[1] + ": unverifiedEmail");
+            }
+
+            // Without a real id everybody it is missing for would be one account
+            for (String[] c : new String[][] { { "\"id\":583231", "583231" }, { "\"id\":12345678901234567890", "12345678901234567890" }, { "\"sub\":null,\"id\":\"7\"", "7" }, { "\"sub\":\"u-1\",\"id\":7", "u-1" },
+                                               { "\"id\":null", null }, { "\"id\":false", null }, { "\"id\":{}", null }, { "\"id\":[]", null }, { "\"sub\":\"\"", null }, { "\"sub\":\" \",\"id\":7", null }, { "\"x\":1", null } }) {
+                sub[0] = c[0];
+                LynResponse out = p.redirect(null);
+                String st = java.net.URLDecoder.decode(out.headers.get("Location").replaceAll(".*[?&]state=([^&]+).*", "$1"), "UTF-8"), sc = out.headers.get("Set-Cookie");
+                Object id;
+                try {
+                    id = p.callback(new LynRequest("GET", "/cb", "code=abc&state=" + java.net.URLEncoder.encode(st, "UTF-8"), Java8.mapOf("Cookie", sc.substring(0, sc.indexOf(';'))), null, "1.2.3.4")).get("id");
+                } catch (dev.lyn.LynErrors.HttpError e) {
+                    eq("502 acme profile has no id", e.status + " " + e.getMessage(), "Refused: " + c[0]);
+                    id = null;
+                }
+                eq(c[1], id, "The id of " + c[0]);
             }
         } finally {
             fake.stop(0);
@@ -892,7 +918,7 @@ public final class AlignTest {
         ok(cli("make:widget", "X", "--dir", d).startsWith("1:Unknown generator"), "Unknown kind");
 
         // Everything generated compiles and runs together
-        Java8.writeString(dir.resolve("src/AppSetup.java"), String.join("\n",
+        Java8.writeString(dir.resolve("app/AppSetup.java"), String.join("\n",
             "package dev.lyn.compiled;",
             "import dev.lyn.http.LynApp;",
             "public final class AppSetup {",
@@ -996,15 +1022,16 @@ public final class AlignTest {
         List<Map<String, Object>> before = LynDb.table("notes").orderBy("id", "ASC").get();
         parts.forEach((part, query) -> {
             throwsWith("update() can't follow " + part, () -> query.get().update(row("title", "x")), "update() refuses " + part);
+            throwsWith("updateCount() can't follow " + part, () -> query.get().updateCount(row("title", "x")), "updateCount() refuses " + part);
             throwsWith("delete() can't follow " + part, () -> query.get().delete(), "delete() refuses " + part);
+            throwsWith("deleteCount() can't follow " + part, () -> query.get().deleteCount(), "deleteCount() refuses " + part);
             eq(before, LynDb.table("notes").orderBy("id", "ASC").get(), "Nothing was changed after " + part);
         });
         // first() leaves no limit behind: the same query can be used for a change
         LynDb.Query again = LynDb.table("notes").where("id", ">", 0);
         again.first();
         eq(5, again.get().size(), "first() leaves the query's own limit");
-        again.update(row("user_id", null));
-        eq(5, LynDb.table("notes").whereNull("user_id").count(), "a query that was read with first() can update");
+        eq(5, again.updateCount(row("user_id", null)), "a query that was read with first() can update");
         for (Map<String, Object> n : before) LynDb.table("notes").where("id", n.get("id")).update(row("user_id", n.get("user_id")));
 
         throwsWith("can't follow join()", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("users.name", "Bob").delete(), "delete() refuses a join instead of dropping it");
@@ -1117,7 +1144,7 @@ public final class AlignTest {
             "    public static void configure(dev.lyn.http.LynApp app) { dev.lyn.db.LynDb.connect(\"" + file.toString().replace("\\", "/") + "\"); }",
             "}"));
         ok(cli("make:migration", "create_notes", "--dir", d).startsWith("0:Created"), "make:migration");
-        Java8.writeString(dir.resolve("src/migrations/M20990101000000_add_done_to_notes.java"), String.join("\n",
+        Java8.writeString(dir.resolve("database/migrations/M20990101000000_add_done_to_notes.java"), String.join("\n",
             "package dev.lyn.compiled;",
             "import dev.lyn.db.LynDb;",
             "public final class M20990101000000_add_done_to_notes implements LynDb.Migration {",
@@ -1135,7 +1162,7 @@ public final class AlignTest {
         ok(LynDb.columns("notes").contains("done") && cli("migrate:status", d).split("applied  ", -1).length == 3, "and stays applied");
 
         // A migration that fails half way leaves nothing behind
-        Java8.writeString(dir.resolve("src/migrations/M20990102000000_broken.java"), String.join("\n",
+        Java8.writeString(dir.resolve("database/migrations/M20990102000000_broken.java"), String.join("\n",
             "package dev.lyn.compiled;",
             "import dev.lyn.db.LynDb;",
             "public final class M20990102000000_broken implements LynDb.Migration {",
@@ -1145,8 +1172,8 @@ public final class AlignTest {
         String broken = cli("migrate", d);
         ok(!broken.startsWith("0:") && broken.contains("nowhere"), "The failure is reported: " + broken);
         ok(!LynDb.hasTable("half"), "Its CREATE TABLE was rolled back");
-        Java8.writeString(dir.resolve("src/migrations/M20990102000000_broken.java"),
-            Java8.readString(dir.resolve("src/migrations/M20990102000000_broken.java")).replace(" db.execute(\"INSERT INTO nowhere VALUES (1)\");", ""));
+        Java8.writeString(dir.resolve("database/migrations/M20990102000000_broken.java"),
+            Java8.readString(dir.resolve("database/migrations/M20990102000000_broken.java")).replace(" db.execute(\"INSERT INTO nowhere VALUES (1)\");", ""));
         ok(cli("migrate", d).contains("Migrated M20990102000000_broken") && LynDb.hasTable("half"), "Runs once fixed");
         ok(cli("migrate:rollback", d, "--step=1").contains("Rolled back M20990102000000_broken") && !LynDb.hasTable("half"), "migrate:rollback");
 
@@ -1295,29 +1322,30 @@ public final class AlignTest {
         String plan = cli("split:plan", dir.toString());
         ok(plan.startsWith("0:billing:") && plan.contains("charge()\n") && plan.contains("audit()  (LynService.call only)") && !plan.contains("local()"), "split:plan: " + plan);
         ok(cli("split:plan", dir.toString(), "--json").contains("\"billing\":["), "split:plan --json");
-        ok(cli("serve", dir.toString(), "--port", "4726", "--split=nope").contains("no function has @Service(\"nope\")"), "An unknown service is an error");
+        ok(cli("serve", dir.toString(), "--port", "0", "--split=nope").contains("no function has @Service(\"nope\")"), "An unknown service is an error");
 
+        int port = TestKit.freePort(), other = TestKit.freePort();
         ByteArrayOutputStream log = new ByteArrayOutputStream();
         PrintStream ps = new PrintStream(log, true, "UTF-8");
         Thread t = new Thread(() -> {
-            try { LynCli.run(new String[] { "serve", dir.toString(), "--port", "4726", "--no-worker", "--split", "--split-port=4727" }, ps, ps); } catch (Exception e) { e.printStackTrace(ps); }
+            try { LynCli.run(new String[] { "serve", dir.toString(), "--port", String.valueOf(port), "--no-worker", "--split", "--split-port=" + other }, ps, ps); } catch (Exception e) { e.printStackTrace(ps); }
         });
         t.start();
         try {
-            waitForHttp("http://127.0.0.1:4726/_lyn/health", 90_000, log);
+            waitForHttp("http://127.0.0.1:" + port + "/_lyn/health", 90_000, log);
             Map<String, String> h = Java8.mapOf("Content-Type", "application/json", "X-Lyn-Rpc", "1");
-            String charged = Java8.httpRequest("POST", "http://127.0.0.1:4726/_lyn/rpc", h, "{\"fn\":\"charge\",\"args\":[5]}".getBytes(StandardCharsets.UTF_8), 10_000).bodyString();
+            String charged = Java8.httpRequest("POST", "http://127.0.0.1:" + port + "/_lyn/rpc", h, "{\"fn\":\"charge\",\"args\":[5]}".getBytes(StandardCharsets.UTF_8), 10_000).bodyString();
             ok(charged.contains("charged 5 on billing"), "The browser's RPC ran in the billing process: " + charged);
-            String here = Java8.httpRequest("POST", "http://127.0.0.1:4726/_lyn/rpc", h, "{\"fn\":\"local\",\"args\":[]}".getBytes(StandardCharsets.UTF_8), 10_000).bodyString();
+            String here = Java8.httpRequest("POST", "http://127.0.0.1:" + port + "/_lyn/rpc", h, "{\"fn\":\"local\",\"args\":[]}".getBytes(StandardCharsets.UTF_8), 10_000).bodyString();
             ok(here.contains("local on null"), "Other functions stay: " + here);
-            eq(401, Java8.httpRequest("POST", "http://127.0.0.1:4727/_lyn/rpc", h, "{\"fn\":\"charge\",\"args\":[5]}".getBytes(StandardCharsets.UTF_8), 10_000).status, "The node refuses unsigned calls");
+            eq(401, Java8.httpRequest("POST", "http://127.0.0.1:" + other + "/_lyn/rpc", h, "{\"fn\":\"charge\",\"args\":[5]}".getBytes(StandardCharsets.UTF_8), 10_000).status, "The node refuses unsigned calls");
         } finally {
             t.interrupt();
             t.join(20_000);
         }
         boolean up = true;
         for (long until = System.currentTimeMillis() + 15_000; up && System.currentTimeMillis() < until; ) {
-            try { Java8.httpRequest("GET", "http://127.0.0.1:4727/_lyn/health", new HashMap<String, String>(), null, 1000); Thread.sleep(100); } catch (IOException gone) { up = false; }
+            try { Java8.httpRequest("GET", "http://127.0.0.1:" + other + "/_lyn/health", new HashMap<String, String>(), null, 1000); Thread.sleep(100); } catch (IOException gone) { up = false; }
         }
         ok(!up, "The service process stops with serve");
     }
@@ -1346,7 +1374,7 @@ public final class AlignTest {
             b.notify("notes", "second");
             List<Map<String, Object>> both = Collections.emptyList();
             for (long until = System.currentTimeMillis() + 5000; both.size() < 2 && System.currentTimeMillis() < until; Thread.sleep(20)) both = a.since(0, Java8.listOf("notes"));
-            eq(Java8.listOf(1L, 2L), Java8.listOf(((Number) both.get(0).get("id")).longValue(), ((Number) both.get(1).get("id")).longValue()), "One numbering for every node");
+            eq("[" + (b.cursor()) + ", second]", Java8.listOf(both.get(1).get("id"), both.get(1).get("payload")).toString(), "One numbering for every node");
             eq(a.etagFor(Java8.listOf("notes")), b.etagFor(Java8.listOf("notes")), "and one ETag");
         } finally {
             a.shareThrough(null);
@@ -1412,11 +1440,12 @@ public final class AlignTest {
     }
 
     private static void serveRunsAQueueWorker() throws Exception {
+        int port = TestKit.freePort();
         Path queueDir = Files.createTempDirectory("lynj-align-q-");
         Path dir = queueApp(queueDir);
         ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
         PrintStream out = new PrintStream(outBuf, true, "UTF-8");
-        Thread serve = new Thread(() -> LynCli.run(new String[] { "serve", dir.toString(), "--port", String.valueOf(SERVE_PORT) }, out, out));
+        Thread serve = new Thread(() -> LynCli.run(new String[] { "serve", dir.toString(), "--port", String.valueOf(port) }, out, out));
         serve.setDaemon(true);
         serve.start();
         try {
@@ -1425,7 +1454,7 @@ public final class AlignTest {
             ok(outBuf.toString("UTF-8").contains("worker running"), "serve says it runs a worker: " + outBuf.toString("UTF-8"));
 
             // A visitor's click dispatches the job over HTTP; serve's worker completes it
-            HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + SERVE_PORT + "/_lyn/rpc").openConnection();
+            HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/_lyn/rpc").openConnection();
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");

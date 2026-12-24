@@ -108,7 +108,7 @@ public final class LynOAuth {
             }
             Map<String, Object> p = new LinkedHashMap<>();
             p.put("provider", name);
-            p.put("id", first(raw, "sub", "id"));
+            p.put("id", profileId(name, raw.get("sub") != null ? raw.get("sub") : raw.get("id")));
             Object email = first(raw, "email");
             // GitHub shows verified addresses only. Microsoft doesn't say whether somebody confirmed the address
             boolean verified = email != null && (name.equals("github")
@@ -118,8 +118,6 @@ public final class LynOAuth {
             p.put("name", first(raw, "name", "login", "username"));
             p.put("avatar", first(raw, "picture", "avatar_url"));
             p.put("raw", raw);
-            if (p.get("id") == null) throw new HttpError(name + " profile has no id", 502);
-            p.put("id", String.valueOf(p.get("id")));
             return p;
         }
     }
@@ -144,6 +142,13 @@ public final class LynOAuth {
     public static Provider custom(String name, String authorizeUrl, String tokenUrl, String userInfoUrl, String scope,
                                   String clientId, String clientSecret, String redirectUri) {
         return new Provider(name, authorizeUrl, tokenUrl, userInfoUrl, scope, clientId, clientSecret, redirectUri);
+    }
+
+    /** The account's id as text. "false" or "{}" would be one id for everybody whose profile has no real one. */
+    private static String profileId(String provider, Object id) {
+        String text = id instanceof String ? (String) id : id instanceof Number ? dev.lyn.json.LynJson.stringify(id) : "";
+        if (Java8.isBlank(text)) throw new HttpError(provider + " profile has no id", 502);
+        return text;
     }
 
     private static Object first(Map<String, Object> m, String... keys) {

@@ -84,6 +84,12 @@ public final class LynAuth {
 
     public static String tableName() { return tableName; }
     public static String idColumn() { return idColumn; }
+
+    /**
+     * An account's id: what its row has in {@link #idColumn}. Only a row without that column is known by its "id": where
+     * it has both, "id" may be another account's.
+     */
+    public static Object idOf(Map<?, ?> account) { return account.containsKey(idColumn) ? account.get(idColumn) : account.get("id"); }
     public static String passwordColumn() { return passwordColumn; }
     public static String emailColumn() { return emailColumn; }
     /** The column attempt() looks a user up by (default "email"). */
@@ -149,6 +155,7 @@ public final class LynAuth {
     }
 
     public static dev.lyn.http.LynResponse startSession(dev.lyn.http.LynResponse res, Map<String, Object> user, long ttlSeconds, boolean secure) {
+        dev.lyn.studio.Impersonation.end(dev.lyn.runtime.Page.request()); // Studio's "sign in as" ends with a real sign-in
         res.headers.put("Set-Cookie", sessionCookie(SESSION_COOKIE, encodeSession(stripPassword(user), ttlSeconds), ttlSeconds, secure));
         return res;
     }
@@ -160,6 +167,7 @@ public final class LynAuth {
             java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:^|;\\s*)" + SESSION_COOKIE + "=([^;]+)").matcher(cookie);
             if (m.find()) revokeToken(m.group(1));
         }
+        dev.lyn.studio.Impersonation.end(req);
         logout();
         res.headers.put("Set-Cookie", clearSessionCookie(SESSION_COOKIE, req != null && req.secure));
         return res;
@@ -258,6 +266,15 @@ public final class LynAuth {
     public static boolean check() { return user() != null; }
     public static boolean guest() { return user() == null; }
 
+    /** Whether Studio's "sign in as" put another user in this request's place. */
+    public static boolean isImpersonating() {
+        dev.lyn.http.LynRequest req = dev.lyn.runtime.Page.request();
+        return req != null && req.impersonated != null;
+    }
+
+    /** The id of the user who acts as another one ({@link #isImpersonating}); null when they weren't signed in. */
+    public static Object impersonatorId() { return dev.lyn.studio.Impersonation.impersonatorId(dev.lyn.runtime.Page.request()); }
+
     public static void defineGate(String ability, Predicate<Object> gate) {
         if (ability == null || ability.trim().isEmpty()) throw new IllegalArgumentException("Gate ability cannot be empty");
         if (gate == null) GATES.remove(ability.trim());
@@ -294,7 +311,10 @@ public final class LynAuth {
         }
     }
 
-    /** Lists sanitized user accounts (no password columns) from accountsResolver, DB users table, or registeredUsers. */
+    /**
+     * Lists sanitized user accounts (no password columns) from accountsResolver, DB users table, or registeredUsers.
+     * Throws when the database can't be read.
+     */
     public static List<Map<String, Object>> impersonatableAccounts(int limit) {
         int cap = limit <= 0 ? 50 : limit;
         List<Map<String, Object>> raw = null;
@@ -302,9 +322,7 @@ public final class LynAuth {
         if (ar != null) {
             raw = ar.get();
         } else if (LynDb.hasConnection() && LynDb.hasTable(tableName)) {
-            try {
-                raw = LynDb.table(tableName).limit(cap).get();
-            } catch (RuntimeException ignored) {}
+            raw = LynDb.table(tableName).limit(cap).get();
         }
         if ((raw == null || raw.isEmpty()) && !REGISTERED_USERS.isEmpty()) {
             raw = registeredUsersRaw();
@@ -315,6 +333,62 @@ public final class LynAuth {
             out.add(stripPassword(raw.get(i)));
         }
         return out;
+    }
+
+    /** The accounts with one of these roles (any case), without their passwords: asked for by role, so that customers in front of them don't hide them. */
+    public static List<Map<String, Object>> accountsWithRole(Collection<String> roles, int limit) {
+        List<Map<String, Object>> rows = new ArrayList<>(impersonatableAccounts(accountsResolver == null ? limit : Integer.MAX_VALUE));
+        if (accountsResolver == null && LynDb.hasConnection() && LynDb.hasTable(tableName)
+            && LynDb.connection().columnDetails(tableName).stream().anyMatch(c -> "role".equals(c.get("name")))) {
+            Set<Object> written = new LinkedHashSet<>();
+            for (String r : roles) Collections.addAll(written, r, r.toUpperCase(Locale.ROOT), Character.toUpperCase(r.charAt(0)) + r.substring(1));
+            for (Map<String, Object> row : LynDb.table(tableName).whereIn("role", written).limit(limit).get()) rows.add(stripPassword(row));
+        }
+        Map<String, Map<String, Object>> found = new LinkedHashMap<>();
+        for (Map<String, Object> a : rows) {
+            boolean one = a.get("role") != null && roles.contains(String.valueOf(a.get("role")).trim().toLowerCase(Locale.ROOT));
+            if (one && found.size() < limit) found.putIfAbsent(String.valueOf(idOf(a)), a);
+        }
+        return new ArrayList<>(found.values());
+    }
+
+    /**
+     * The row of the account with this id in the users table, password column included; null when none has it. The id may
+     * be text for a number or a UUID: PostgreSQL compares no column with a value of another type, and MySQL takes "7x" for 7.
+     */
+    public static Map<String, Object> accountRow(Object id) {
+        String text = id == null ? "" : String.valueOf(id).trim();
+        if (text.isEmpty()) return null;
+        Object value = id instanceof String && text.matches("-?\\d{1,18}") ? (Object) Long.valueOf(text) : id;
+        LynDb.Conn db = LynDb.connection();
+        if (db.isJdbc()) {
+            String type = "";
+            for (Map<String, Object> c : db.columnDetails(tableName)) if (idColumn.equalsIgnoreCase((String) c.get("name"))) type = String.valueOf(c.get("type")).toLowerCase(Locale.ROOT);
+            if (type.contains("char") || type.contains("text")) value = text;
+            else if (type.equals("uuid")) {
+                try { value = UUID.fromString(text); } catch (IllegalArgumentException noUuid) { return null; }
+            } else if (value instanceof String) return null; // a number's column
+        }
+        Map<String, Object> row = db.table(tableName).where(idColumn, value).first();
+        if (row == null && value != id && !db.isJdbc()) row = db.table(tableName).where(idColumn, id).first(); // SQLite: digits in a column of texts
+        return row != null && text.equalsIgnoreCase(String.valueOf(row.get(idColumn))) ? row : null;
+    }
+
+    /** The account with this id, or, without one, with this email; without its password. Null when there is none. */
+    public static Map<String, Object> account(Object id, String email) {
+        String wanted = id == null ? "" : String.valueOf(id).trim();
+        Supplier<List<Map<String, Object>>> ar = accountsResolver;
+        if (ar == null && LynDb.hasConnection() && LynDb.hasTable(tableName)) { // asked for it, not for all: there may be millions
+            Map<String, Object> row = !wanted.isEmpty() ? accountRow(id) : LynDb.table(tableName).where(emailColumn, email).first();
+            if (row == null && wanted.isEmpty()) row = LynDb.table(tableName).where(emailColumn, email.toLowerCase(Locale.ROOT)).first();
+            if (row != null) return stripPassword(row);
+        }
+        List<Map<String, Object>> known = ar != null ? ar.get() : registeredUsersRaw();
+        if (known != null) for (Map<String, Object> u : known) {
+            boolean same = wanted.isEmpty() ? email != null && email.equalsIgnoreCase(String.valueOf(u.get(emailColumn))) : idOf(u) != null && wanted.equals(String.valueOf(idOf(u)).trim());
+            if (same) return stripPassword(u);
+        }
+        return null;
     }
 
     public static Map<String, Object> stripPassword(Map<String, Object> row) {
@@ -358,29 +432,32 @@ public final class LynAuth {
     private static volatile boolean warnedDefault, warnedShort;
 
     /**
-     * The HMAC key for sessions: setSecret(), else LYN_APP_SECRET (process env or a .env loaded by LynEnv).
+     * The HMAC key for sessions: setSecret(), else LYN_APP_SECRET, else APP_KEY (process environment or .env; lynj new
+     * writes a random APP_KEY).
      * In production (LYN_ENV/APP_ENV=production, or lynj serve --prod) a missing secret is an error. Elsewhere a
      * random per-process key is used: never a key anyone can read in the source, at the cost of sessions not
      * surviving a restart until a secret is configured.
      */
     public static String secret() {
         String s = SECRET;
+        String name = "LYN_APP_SECRET";
         if (s == null || s.isEmpty()) s = dev.lyn.env.LynEnv.get("LYN_APP_SECRET");
+        if ((s == null || s.isEmpty()) && hasAppKey()) s = dev.lyn.env.LynEnv.get(name = "APP_KEY");
         if (s != null && !s.isEmpty()) {
             if (s.getBytes(StandardCharsets.UTF_8).length < 32) {
                 // A short key can be brute-forced offline from any token: production refuses it outright
                 if (dev.lyn.LynConfig.isProductionEnv()) {
-                    throw new IllegalStateException("LYN_APP_SECRET must be at least 32 bytes in production: refusing to sign or verify sessions with it");
+                    throw new IllegalStateException(name + " must be at least 32 bytes in production: refusing to sign or verify sessions with it");
                 }
                 if (!warnedShort) {
                     warnedShort = true;
-                    System.err.println("[lyn] WARNING: LYN_APP_SECRET is shorter than 32 bytes; use a long random value (production refuses it).");
+                    System.err.println("[lyn] WARNING: " + name + " is shorter than 32 bytes; use a long random value (production refuses it).");
                 }
             }
             return s;
         }
         if (dev.lyn.LynConfig.isProductionEnv()) {
-            throw new IllegalStateException("LYN_APP_SECRET must be set in production: refusing to sign or verify sessions without it");
+            throw new IllegalStateException("LYN_APP_SECRET (or APP_KEY) must be set in production: refusing to sign or verify sessions without it");
         }
         String d = devSecret;
         if (d == null) {
@@ -395,9 +472,20 @@ public final class LynAuth {
         }
         if (!warnedDefault) {
             warnedDefault = true;
-            System.err.println("[lyn] WARNING: LYN_APP_SECRET is not set; using a random per-process key (sessions end on restart).");
+            System.err.println("[lyn] WARNING: LYN_APP_SECRET (or APP_KEY) is not set; using a random per-process key (sessions end on restart).");
         }
         return d;
+    }
+
+    /** Whether LYN_APP_SECRET or APP_KEY has a value. */
+    public static boolean hasSecret() {
+        String s = dev.lyn.env.LynEnv.get("LYN_APP_SECRET");
+        return (s != null && !s.isEmpty()) || hasAppKey();
+    }
+
+    private static boolean hasAppKey() {
+        String s = dev.lyn.env.LynEnv.get("APP_KEY");
+        return s != null && !s.isEmpty();
     }
 
     /** OWASP (2023) guidance for PBKDF2-HMAC-SHA256. */
@@ -556,7 +644,7 @@ public final class LynAuth {
         @Override public void revokeUpTo(String subject, long cutoff, long exp) { cache.put("lyn:revoked-sub:" + subject, cutoff, ttl(exp)); }
         @Override public long revokedUpTo(String subject) {
             Object v = cache.get("lyn:revoked-sub:" + subject);
-            return v instanceof Number ? ((Number) v).longValue() : 0L;
+            return v == null ? 0L : v instanceof Number ? ((Number) v).longValue() : Long.MAX_VALUE; // (no time: nobody can say)
         }
     }
 

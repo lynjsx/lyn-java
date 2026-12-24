@@ -79,11 +79,12 @@ public final class StudioEnvTest {
         String ov = app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost"), null, "127.0.0.1")).body();
         ok(!ov.contains(secret) && !ov.contains("abc12") && !ov.contains("hunter2pw") && !ov.contains("set-in-code-value"),
             "the overview never carries a masked value in full: " + ov);
-        ok(ov.contains("{\"key\":\"LYN_STRIPE_SECRET\",\"value\":\"sk_l••••••••3f9a\",\"masked\":true,\"fromEnvFile\":true}"), "secret middle hidden: " + ov);
-        ok(ov.contains("{\"key\":\"LYN_SHORT_TOKEN\",\"value\":\"••••••••\",\"masked\":true,\"fromEnvFile\":true}"), "short secret hidden whole");
-        ok(ov.contains("{\"key\":\"LYN_REGION\",\"value\":\"eu\",\"masked\":false,\"fromEnvFile\":true}"), "plain value as is");
-        ok(ov.contains("{\"key\":\"SPRING_DATASOURCE_URL\",\"value\":\"postgres://••••••••@db/app\",\"masked\":true,\"fromEnvFile\":true}"), "URL password hidden: " + ov);
-        ok(ov.contains("{\"key\":\"LYN_SET_IN_CODE_TOKEN\",\"value\":\"set-••••••••3456\",\"masked\":true,\"fromEnvFile\":false}"), "set() is not from a .env file");
+        ok(ov.contains("{\"key\":\"LYN_STRIPE_SECRET\",\"value\":\"sk_l••••••••3f9a\",\"masked\":true}"), "secret middle hidden: " + ov);
+        ok(ov.contains("{\"key\":\"LYN_SHORT_TOKEN\",\"value\":\"••••••••\",\"masked\":true}"), "short secret hidden whole");
+        ok(ov.contains("{\"key\":\"LYN_REGION\",\"value\":\"eu\",\"masked\":false}"), "plain value as is");
+        ok(ov.contains("{\"key\":\"SPRING_DATASOURCE_URL\",\"value\":\"postgres://••••••••@db/app\",\"masked\":true}"), "URL password hidden: " + ov);
+        ok(ov.contains("{\"key\":\"OTHER_SECRET\",\"value\":\"not-••••••••alue\",\"masked\":true}"), "every .env variable is listed");
+        ok(!ov.contains("LYN_SET_IN_CODE_TOKEN") && !ov.contains("\"key\":\"PATH\""), "only .env's variables: not set()'s, not the process's");
 
         LynResponse r = call(app, "POST", "{\"key\":\"LYN_STRIPE_SECRET\"}", studio);
         eq(200, r.status, "reveal answers Studio's page");
@@ -92,22 +93,23 @@ public final class StudioEnvTest {
 
         r = call(app, "GET", null, studio);
         eq(405, r.status, "GET env/reveal");
+        eq("POST", r.header("Allow"), "405 names the method");
         r = call(app, "POST", "{\"key\":\"LYN_STRIPE_SECRET\"}", Collections.<String, String>emptyMap());
         eq(403, r.status, "no X-Lyn-Studio header");
         ok(!r.body().contains(secret), "403 without the value");
-        // As every Studio request (common hardening H-01), a cross-site one never reaches Studio: 404
+        // As every Studio request (common hardening H-01), a cross-site one never reaches Studio: 403
         r = call(app, "POST", "{\"key\":\"LYN_STRIPE_SECRET\"}", Java8.mapOf("X-Lyn-Studio", "1", "Sec-Fetch-Site", "cross-site"));
-        eq(404, r.status, "cross-site reveal refused");
+        eq(403, r.status, "cross-site reveal refused");
         ok(!r.body().contains(secret), "cross-site reveal without the value");
         r = call(app, "POST", "{\"key\":\"LYN_STRIPE_SECRET\"}", Java8.mapOf("X-Lyn-Studio", "1", "Origin", "http://evil.example"));
-        eq(404, r.status, "cross-origin reveal refused");
+        eq(403, r.status, "cross-origin reveal refused");
         ok(!r.body().contains(secret), "cross-origin reveal without the value");
 
         String processKey = null;
         for (String k : System.getenv().keySet()) if (k.startsWith("JAVA") || k.equals("PATH")) { processKey = k; break; }
-        for (String key : new String[] { processKey == null ? "PATH" : processKey, "PATH", "LYN_SET_IN_CODE_TOKEN", "OTHER_SECRET", "LYN_NOPE", "" }) {
+        for (String key : new String[] { processKey == null ? "PATH" : processKey, "PATH", "LYN_SET_IN_CODE_TOKEN", "LYN_NOPE", "" }) {
             r = call(app, "POST", "{\"key\":\"" + key + "\"}", studio);
-            eq(404, r.status, "reveal " + key + " (not a listed .env value)");
+            eq(404, r.status, "reveal " + key + " (not a .env value)");
         }
         eq(404, call(app, "POST", "{}", studio).status, "reveal without a key");
         eq(404, call(app, "POST", "{\"key\":42}", studio).status, "reveal with a non-string key");

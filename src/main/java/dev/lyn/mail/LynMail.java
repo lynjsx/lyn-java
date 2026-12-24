@@ -1,5 +1,7 @@
 package dev.lyn.mail;
 
+import dev.lyn.studio.Activity;
+
 import java.io.*;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -111,19 +113,26 @@ public final class LynMail {
                 cmd(out, in, "MAIL FROM:<" + envelope(msg.from()) + ">", "250");
                 cmd(out, in, "RCPT TO:<" + envelope(msg.to()) + ">", "250");
                 cmd(out, in, "DATA", "354");
-                String ct = msg.html() != null ? "text/html; charset=utf-8" : "text/plain; charset=utf-8";
+                StringBuilder own = new StringBuilder();
+                for (Map.Entry<String, String> h : headers(msg).entrySet()) own.append(h.getKey()).append(": ").append(h.getValue()).append("\r\n");
                 String body = msg.html() != null ? msg.html() : (msg.text() == null ? "" : msg.text());
                 String mime = "From: " + msg.from() + "\r\nTo: " + msg.to() + "\r\nSubject: " + encodeSubject(msg.subject())
-                    + "\r\nMIME-Version: 1.0\r\nContent-Type: " + ct + "\r\n\r\n" + dotStuff(body) + "\r\n.\r\n";
+                    + "\r\n" + own + "\r\n" + dotStuff(body) + "\r\n.\r\n";
                 out.write(mime.getBytes(StandardCharsets.UTF_8));
                 out.flush();
                 expect(in, "250");
-                cmd(out, in, "QUIT", "221");
+                // The server has the message: an error now would have the queue send it again
+                try { cmd(out, in, "QUIT", "221"); } catch (IOException gone) { /* it closed first */ }
             } catch (IOException e) {
                 throw new RuntimeException("SMTP delivery failed: " + e.getMessage(), e);
             } finally {
                 try { sock.close(); } catch (IOException ignored) {}
             }
+        }
+
+        /** The headers of the message besides the addresses and the subject. */
+        static Map<String, String> headers(Message msg) {
+            return dev.lyn.util.Java8.mapOf("MIME-Version", "1.0", "Content-Type", (msg.html() != null ? "text/html" : "text/plain") + "; charset=utf-8");
         }
 
         private static boolean offers(List<String> ehlo, String ext) {
@@ -373,7 +382,40 @@ public final class LynMail {
         checkAddress("from", useFrom);
         checkHeader("subject", subject);
         Message m = new Message(to, useFrom, subject, html, text);
-        DRIVER.deliver(m);
+        Driver driver = DRIVER;
+        long at = Activity.now();
+        try {
+            driver.deliver(m);
+        } catch (Throwable e) {
+            keep(m, driver, at, e);
+            throw e;
+        }
+        keep(m, driver, at, null);
         return m;
+    }
+
+    /** For Studio's Sent Mail, in development: {@link Activity} says when. The mail went out, or failed, whatever becomes of this. */
+    private static void keep(Message m, Driver driver, long at, Throwable failed) {
+        try {
+            Activity store = Activity.keeping();
+            if (store == null) return;
+            Activity.Mail mail = new Activity.Mail();
+            mail.from = m.from(); mail.to = m.to(); mail.subject = m.subject(); mail.text = m.text(); mail.html = m.html();
+            mail.transport = transport(driver);
+            boolean logged = driver instanceof ArrayDriver || driver instanceof LogDriver;
+            mail.status = failed != null ? "failed" : logged ? "logged" : "sent";
+            mail.error = failed == null ? null : dev.lyn.studio.Mask.message(failed);
+            if (driver instanceof SmtpDriver) mail.headers = SmtpDriver.headers(m);
+            store.add(mail, at);
+        } catch (RuntimeException | Error notKept) { /* see above */ }
+    }
+
+    private static String transport(Driver d) {
+        if (d instanceof SmtpDriver) return "smtp";
+        if (d instanceof LogDriver) return "log";
+        if (d instanceof ArrayDriver) return "memory";
+        if (d instanceof HttpApiDriver) return ((HttpApiDriver) d).api.name().toLowerCase(Locale.ROOT);
+        String own = d == null ? "" : d.getClass().getSimpleName(); // empty for an anonymous class, Setup$$Lambda/0x1 for a lambda
+        return own.isEmpty() || own.contains("$$") ? "custom" : own;
     }
 }

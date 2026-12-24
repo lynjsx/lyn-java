@@ -38,7 +38,11 @@ public final class LynJavaTestSuite {
     private static int passed = 0;
     private static int assertions = 0;
 
+    /** All of it, or only the classes named: {@code bin/test dev.lyn.studio.RemoteDemoTest}. */
     public static void main(String[] args) throws Exception {
+        TestFolder.use();
+        for (String name : args) System.out.println(name + " passed, " + Class.forName(name).getMethod("runAll").invoke(null) + " assertions");
+        if (args.length > 0) return;
         System.out.println("Running Lyn Java test suite on Java " + System.getProperty("java.version") + "...");
         test("Compiler: static 0-JS, entities, interactive, var-on-Java8, tree-shaking, error lines", LynJavaTestSuite::testCompiler);
         test("TaskBoard App: SSR, 0-JS prod MPA, RPCs, validate 422, LiveHub ETag/SSE, multipart, Studio", LynJavaTestSuite::testTaskBoardApp);
@@ -82,14 +86,26 @@ public final class LynJavaTestSuite {
         test("AdminPanel, AdminRegistry, AdminGroups & Permissions deep coverage: discovery, invoke, auth backends, RBAC memory+DB+POJOs", () -> {
             assertions += AdminAndPermissionsCoverageTest.runAll();
         });
+        test("Live events: numbers never start over, none is skipped, through files, Redis and an app's store; emptying a cache; locks with a mark", () -> { assertions += LiveEventsTest.runAll(); });
+        test("Scheduler: times and locks that fail, one mistake stops nobody else, folders of a dead server", () -> { assertions += ScheduleTest.runAll(); });
+        test("Settings: .env is the weakest, where lyn.json is wrong, host, app/", () -> { assertions += SettingsTest.runAll(); });
+        test("What an error tells: the developer's computer only, without passwords", () -> { assertions += ErrorDetailsTest.runAll(); });
+        test("Passwords in what Studio shows and keeps", () -> { assertions += dev.lyn.studio.MaskTest.runAll(); });
+        test("A database that can't be read, isn't there yet, or whose migration fails", () -> { assertions += DatabaseStateTest.runAll(); });
+        test("What a request costs: no query it does not need, one look at the disk", () -> { assertions += RequestWorkTest.runAll(); });
+        test("What an app of 0.7.3 kept: its database, queue and cache", () -> { assertions += UpgradeTest.runAll(); });
+        test("Accounts: the configured id, the console while they can't be read, sign in as", () -> { assertions += AdminAccountsTest.runAll(); });
+        test("Queue: a late worker changes nothing, a job that can't be written is an error", () -> { assertions += QueueTest.runAll(); });
+        test("Fields: the option a select's value marks, a textarea's value, and what was typed before the scripts ran stays", () -> { assertions += FormFieldsTest.runAll(); });
+        test("Extensions: .lynj and .ljava side by side, and lyn.json's \"extension\" for what is generated", () -> { assertions += SourceExtensionTest.runAll(); });
+        test("Errors name the line of the source file: every statement of the examples, in markup, components, loops, behind links", () -> { assertions += LineNumbersTest.runAll(); });
+        test("Headers on a real connection: addresses in ASCII, no character cut to another one", () -> { assertions += HeadersTest.runAll(); });
+        test("Studio: who it answers, in which order, and what it hides", () -> { assertions += StudioChecksTest.runAll(); });
         test("Common hardening baseline (H-01..H-35): Studio cross-site, token purposes & revocation, COOP/HSTS, JSON limit, request targets, redirects, trusted proxies, page @RateLimit, admin sessions, mesh V3, validation, srcset, private files, outbound", () -> {
             assertions += CommonHardeningTest.runAll();
         });
         test("Hardening round 2 (H-36..H-53): identity per request, hostile input cost, rate limits, admin logins/sessions/RBAC, framing, slow clients, caching, logs, queue, CSV", () -> {
             assertions += HardeningRound2Test.runAll();
-        });
-        test("Local visitor: Studio, HMR, the Admin Console without a sign-in and quick sign-in answer only this computer, also through lynj serve", () -> {
-            assertions += LocalVisitorTest.runAll();
         });
         test("CI regressions from Lyn PHP: Live notifications wait for COMMIT (transaction(), SAVEPOINTs, JDBC), cron across DST, Permissions cache per database", () -> {
             assertions += CiRegressionTest.runAll();
@@ -112,6 +128,52 @@ public final class LynJavaTestSuite {
 
         test("Studio .env view: the middle of secrets hidden by character, env/reveal behind Studio's guard and only for .env values", () -> {
             assertions += StudioEnvTest.runAll();
+        });
+
+        test("Studio contract: the shared page files, every action's guard and answer, app.studio(guard), sign in as, SQL, migrations, queue, cache, profiler, UI kit, CRUD, online components", () -> {
+            assertions += StudioContractTest.runAll();
+        });
+
+        test("Database tab and SQL Runner over JDBC: MySQL, PostgreSQL, SQLite's driver; reads leave the connection as it was, SQL that databases read two ways", () -> {
+            assertions += JdbcTest.runAll();
+        });
+
+        test("Online components: registry.json and the file tree, GitHub down, limited or answering junk, lock file, two installs at once", () -> {
+            assertions += dev.lyn.ui.RemoteRegistryTest.runAll();
+        });
+
+        test("Demos of online components: run in a process of their own, without the app's secrets, for a minute and once at a time", () -> {
+            assertions += dev.lyn.studio.RemoteDemoTest.runAll();
+        });
+
+        test("Admin contract: the shared pages, every action's guard and answer, items and parameters, invoke through @Middleware, the Docs tab and its samples, sign-in limits, Access Control", () -> {
+            assertions += AdminContractTest.runAll();
+        });
+
+        test("SQL Runner: control characters, BLOBs, quotes and line breaks as the sqlite3 program of any version writes them", () -> {
+            assertions += dev.lyn.db.SqliteOutputTest.runAll();
+        });
+
+        test("Edge cases of Studio and Admin: hostile bodies and names, nothing there, NULL, binary and big numbers, twice at once, odd paths, read-only folder, production, sessions", () -> {
+            assertions += EdgeCasesTest.runAll();
+        });
+
+        test("Studio's and the Admin Console's pages with what Lyn Java answers: every view, for an app with everything and one with nothing; lyn-php's cases for the pages, in a small DOM and in jsdom", () -> {
+            assertions += SharedPagesTest.runAll();
+        });
+
+        test("Studio's Activity tab and named connections: live channels and test events, scheduled tasks with Run now in a process of their own, sent mail, what a second connection may do, one masking function, whose column a bound value is", () -> {
+            assertions += StudioActivityTest.runAll();
+            assertions += dev.lyn.studio.ActivityTest.runAll();
+            assertions += dev.lyn.studio.SqlPlaceholdersTest.runAll();
+        });
+
+        test("Only the developer at this computer: Studio, the console without a password, quick sign-in and HMR for visitors of tunnels and proxies, every header and spelling, real sockets", () -> {
+            assertions += LocalVisitorTest.runAll();
+        });
+
+        test("Project layout: what lynj new writes, each lyn.json key, the older names, broken and Windows files, generators, serve's port, ui:crud and ui:add owner/repo:path", () -> {
+            assertions += ProjectLayoutTest.runAll();
         });
 
         test("Studio component graph: props, what renders what, pages and layouts, context() and LynContext readers and writers, files that don't parse, /_lyn/studio/api/graph", () -> {
@@ -147,6 +209,8 @@ public final class LynJavaTestSuite {
 
     private static void test(String name, TestCase fn) throws Exception {
         if (ONLY != null && !ONLY.isEmpty() && !name.toLowerCase(Locale.ROOT).contains(ONLY.toLowerCase(Locale.ROOT))) return;
+        // Each group starts without the settings an earlier group's app loaded from its .env file
+        LynEnv.clear();
         if (!KEEP_GOING) {
             fn.run();
         } else {
@@ -294,15 +358,15 @@ public final class LynJavaTestSuite {
         // Health, runtime assets, Studio HTML & all Studio API endpoints
         app.get("/_lyn/health").assertOk().assertJsonPath("framework", "lyn-java");
         app.get("/_lyn/assets/lyn.js").assertOk().assertHeader("Content-Type", "application/javascript");
-        app.get("/_lyn/studio").assertOk().assertSee("Lyn Studio").assertSee("Jobs &amp; Queue");
-        app.get("/_lyn/studio/api/overview").assertOk().assertJsonPath("framework", "lyn-java");
+        app.get("/_lyn/studio").assertOk().assertSee("Lyn Studio").assertSee("Queue");
+        app.get("/_lyn/studio/api/overview").assertOk().assertJsonPath("framework.id", "lyn-java");
         app.get("/_lyn/studio/api/routes").assertOk().assertSee("TaskBoard");
         app.get("/_lyn/studio/api/graph").assertOk().assertSee("\"id\":\"TaskBoard\"").assertSee("\"problems\":[]");
-        app.get("/_lyn/studio/api/live").assertOk().assertSee("tasks");
-        app.studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "tasks", "payload", Java8.linkedMap("ping", true)))
+        app.withHeader("X-Lyn-Studio", "1").get("/_lyn/studio/api/live").assertOk().assertSee("tasks");
+        app.studioPost("/_lyn/studio/api/live/send", Java8.linkedMap("channel", "tasks", "payload", "{\"ping\":true}"))
            .assertOk().assertJsonPath("ok", true);
-        app.get("/_lyn/studio/api/queue").assertOk().assertSee("queued");
-        app.get("/_lyn/studio/api/diagnostics").assertOk().assertJsonPath("ok", true);
+        app.get("/_lyn/studio/api/queue").assertOk().assertJsonPath("connected", true);
+        app.get("/_lyn/studio/api/diagnostics").assertOk().assertJsonPath("problems", Collections.emptyList());
         app.get("/_lyn/studio/api/profiler").assertOk().assertSee("entries");
         app.studioPost("/_lyn/studio/api/profiler/clear", Collections.emptyMap()).assertOk().assertJsonPath("ok", true);
     }
@@ -785,12 +849,12 @@ public final class LynJavaTestSuite {
         devCfg.studio = true;
         LynApp devApp = new LynApp(devCfg);
         new LynAppTester(devApp).get("/_lyn/studio/api/overview").assertOk();
-        new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertStatus(404);
-        new LynAppTester(devApp).postJson("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(403);
-        // (common hardening H-01: a cross-site request never reaches Studio at all, so it is a 404, not a 403)
+        new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertStatus(403);
+        new LynAppTester(devApp).postJson("/_lyn/studio/api/live/send", Java8.linkedMap("channel", "x")).assertStatus(403);
+        // (common hardening H-01: a cross-site request never reaches Studio's API at all)
         new LynAppTester(devApp).withHeader("Sec-Fetch-Site", "cross-site")
-            .studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertStatus(404);
-        new LynAppTester(devApp).studioPost("/_lyn/studio/api/live/notify", Java8.linkedMap("channel", "x")).assertOk();
+            .studioPost("/_lyn/studio/api/live/send", Java8.linkedMap("channel", "x")).assertStatus(403);
+        new LynAppTester(devApp).studioPost("/_lyn/studio/api/live/send", Java8.linkedMap("channel", "x")).assertOk();
         devCfg.studioRemote = true;
         new LynAppTester(devApp).fromIp("192.168.1.20").get("/_lyn/studio/api/overview").assertOk();
 
@@ -991,8 +1055,8 @@ public final class LynJavaTestSuite {
         Map<String, String> none = Collections.<String, String>emptyMap();
 
         // R2-01: Studio needs a local Host and no proxy headers (DNS rebinding, same-host reverse proxy)
-        eq(404, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "attacker.example:8084"), null, "127.0.0.1")).status, "Studio refuses a foreign Host");
-        eq(404, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "X-Forwarded-For", "203.0.113.9"), null, "127.0.0.1")).status, "Studio refuses proxied requests");
+        eq(403, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "attacker.example:8084"), null, "127.0.0.1")).status, "Studio refuses a foreign Host");
+        eq(403, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084", "X-Forwarded-For", "203.0.113.9"), null, "127.0.0.1")).status, "Studio refuses proxied requests");
         eq(200, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "localhost:8084"), null, "127.0.0.1")).status, "Studio serves localhost");
         eq(200, app.handle(new LynRequest("GET", "/_lyn/studio/api/overview", "", Java8.mapOf("Host", "devbox.internal:8084"), null, "127.0.0.1")).status, "studio_hosts entries are allowed");
         ok(LynApp.isLocalHostHeader("127.0.0.1:8084", null) && LynApp.isLocalHostHeader("[::1]:8084", null)
@@ -1699,7 +1763,7 @@ public final class LynJavaTestSuite {
         eq(9, cf.sourceLine(divLine), "Function body line maps through a preceding multi-line JSX block");
         int retLine = -1;
         for (int i = 0; i < gen.length; i++) if (gen[i].contains("class=\\\"card\\\"")) retLine = i + 1;
-        eq(2, cf.sourceLine(retLine), "Component return maps to its statement line");
+        eq(3, cf.sourceLine(retLine), "Markup maps to its own line");
         eq(0, cf.sourceLine(1), "Generated package line is framework code");
 
         Path tmp = Files.createTempDirectory("lynj-map-");
