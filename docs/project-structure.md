@@ -80,7 +80,7 @@ message has the line and column; JSON has no comments and no trailing commas. Ke
 | `components` | The components folder: where `lynj make:component`, `lynj ui:add`, Studio's UI kit and the generators put components | `components` in the first source folder |
 | `extension` | What the generators name source files: `"lynj"` or `"ljava"`. Files of both are always read | `"lynj"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | The generated Java sources `lynj cache` writes | `.lyn-cache` |
+| `cache` | The generated Java sources `lynj cache` writes, and what Studio keeps. Give it a folder of its own: `lynj clear` deletes nothing in one that holds something of the app (`.`, `ui`, `public`), and only Lyn's files in one that isn't named `.lyn-cache` | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | The code every entry point runs first: sessions, middleware, the database, auth. A `.java` file of `app/`, or a class name (`"app.Setup"`) | `app/AppSetup.java` when it exists |
 | `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |
@@ -213,6 +213,8 @@ A project keeps its folders and its lyn.json. These things are different from th
 
 **What works differently**
 
+- `lynj clear` (after 0.8.0) deletes nothing when the `cache` folder holds something of the app, and says so with exit code 1.
+  With `"cache": "."` it deleted the app. In a folder that isn't named `.lyn-cache`, files that aren't Lyn's stay.
 - A page has `<meta name="lyn-permissions">` only when its code in the browser asks for a permission (`is_allowed()`,
   `permission=""` in an interactive component). Other pages no longer ask the database for the tables of roles.
 - `LynDb.table(...).insert()` returns null when a trigger left the row out; it returned another row's id.

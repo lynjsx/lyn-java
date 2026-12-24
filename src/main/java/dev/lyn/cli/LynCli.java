@@ -897,8 +897,14 @@ public final class LynCli {
     private static int cmdClear(String[] args, PrintStream out, PrintStream err) {
         Path dir = args.length > 0 ? Paths.get(args[0]) : Paths.get(".");
         LynProject proj = new LynProject(LynConfig.load(dir));
-        proj.clearCache();
-        out.println("Cleared cache at " + proj.config().cacheDir);
+        try {
+            proj.clearCache();
+        } catch (IllegalStateException e) {
+            err.println(e.getMessage());
+            return 1;
+        }
+        boolean more = Files.isDirectory(proj.config().cacheDir) && !Files.isSymbolicLink(proj.config().cacheDir);
+        out.println("Cleared cache at " + proj.config().cacheDir + (more ? " (files that aren't Lyn's stay)" : ""));
         return 0;
     }
 

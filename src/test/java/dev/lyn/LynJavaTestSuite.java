@@ -176,6 +176,10 @@ public final class LynJavaTestSuite {
             assertions += ProjectLayoutTest.runAll();
         });
 
+        test("lynj clear: a cache folder that holds something of the app is refused, .lyn-cache goes whole, of any other folder only Lyn's files, links are never followed", () -> {
+            assertions += ClearTest.runAll();
+        });
+
         test("Studio component graph: props, what renders what, pages and layouts, context() and LynContext readers and writers, files that don't parse, /_lyn/studio/api/graph", () -> {
             assertions += ComponentGraphTest.runAll();
         });

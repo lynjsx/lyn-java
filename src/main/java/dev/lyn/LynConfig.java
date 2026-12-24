@@ -27,6 +27,7 @@ public final class LynConfig {
     public String extension = SourceFile.DEFAULT;
     public Path publicDir;
     public Path cacheDir;
+    private String cacheText;
     /**
      * lyn.json "database": the SQLite file that becomes LynDb's default connection when the bootstrap connects none.
      * Opened on the first query. Null: no database unless the app connects one.
@@ -374,6 +375,11 @@ public final class LynConfig {
         return null;
     }
 
+    /** The cache folder as lyn.json has it, for messages. */
+    String cacheAsWritten() {
+        return cacheText != null && !cacheText.isEmpty() && path(cacheText).equals(cacheDir) ? cacheText : String.valueOf(cacheDir);
+    }
+
     private Path path(String value) { return root.resolve(value).normalize(); }
 
     private void read(Map<String, Object> m) {
@@ -391,8 +397,8 @@ public final class LynConfig {
         else if (m.get("extension") != null) wrongType("extension", "\"" + String.join("\" or \"", SourceFile.EXTENSIONS) + "\"");
         if ((s = key(m, String.class, "public")) != null) publicDir = path(s);
         else if ((s = key(m, String.class, "publicDir")) != null) { publicDir = path(s); oldNames.add("\"publicDir\" is now \"public\""); }
-        if ((s = key(m, String.class, "cache")) != null) cacheDir = path(s);
-        else if ((s = key(m, String.class, "cacheDir")) != null) { cacheDir = path(s); oldNames.add("\"cacheDir\" is now \"cache\""); }
+        if ((s = key(m, String.class, "cache")) != null) cacheDir = path(cacheText = s);
+        else if ((s = key(m, String.class, "cacheDir")) != null) { cacheDir = path(cacheText = s); oldNames.add("\"cacheDir\" is now \"cache\""); }
         if ((s = key(m, String.class, "navigation")) != null) {
             if (s.equals("ssr")) oldNames.add("\"navigation\": \"ssr\" is now \"mpa\"");
             navigation = s.equals("ssr") ? "mpa" : s;

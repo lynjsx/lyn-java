@@ -1411,14 +1411,13 @@ public final class LynProject {
         }
     }
 
-    public void clearCache() {
-        if (!Files.exists(config.cacheDir)) return;
-        try (Stream<Path> s = Files.walk(config.cacheDir)) {
-            s.sorted(Comparator.reverseOrder()).forEach(p -> {
-                try { Files.deleteIfExists(p); } catch (IOException ignored) {}
-            });
-        } catch (IOException ignored) {}
-    }
+    /**
+     * What {@code lynj clear} does: deletes a cache folder named .lyn-cache, and of any other folder the files Lyn makes there.
+     *
+     * @throws IllegalStateException when the folder holds something of the app (nothing is deleted then), or something in
+     *     it can't be deleted
+     */
+    public void clearCache() { CacheFolder.clear(config); }
 
     /**
      * The component graph Lyn Studio draws: every component with its props, the components it renders (and the props

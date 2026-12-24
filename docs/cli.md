@@ -12,7 +12,7 @@ Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or 
 | `lynj list [dir]` | List discovered pages, HTTP endpoints, RPCs (functions browser code calls) and mesh-only functions |
 | `lynj compile <file.lynj>` | Inspect emitted Java SSR class (add `--js` for browser JS bundle) |
 | `lynj cache [dir]` | Pre-emit compiled Java sources into the `cache` folder (`.lyn-cache`) |
-| `lynj clear [dir]` | Delete compiled cache directory |
+| `lynj clear [dir]` | Delete the cache folder. When it isn't named `.lyn-cache`, only Lyn's own files in it go; a folder that holds something of the app is refused |
 | `lynj queue:work [dir]` | Load the app (its `app/AppSetup`) and run its `LynQueue` jobs (`--dir`, `--once`) |
 | `lynj schedule:run [dir]` | Load the app and run its due `LynSchedule` tasks once |
 | `lynj schedule:work [dir]` | Load the app and run its due tasks every minute |
