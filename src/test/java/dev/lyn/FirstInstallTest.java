@@ -26,7 +26,7 @@ public final class FirstInstallTest {
     public static void main(String[] args) throws Exception { System.out.println("FirstInstallTest PASSED (" + runAll() + " assertions)!"); }
 
     public static int runAll() throws Exception {
-        return TestKit.run(FirstInstallTest::printedSteps, FirstInstallTest::launcher, FirstInstallTest::starters, FirstInstallTest::accounts, FirstInstallTest::ownProjectsOnly, FirstInstallTest::settings,
+        return TestKit.run(FirstInstallTest::printedSteps, FirstInstallTest::launcher, FirstInstallTest::withoutLocale, FirstInstallTest::starters, FirstInstallTest::accounts, FirstInstallTest::ownProjectsOnly, FirstInstallTest::settings,
             FirstInstallTest::crudPages, FirstInstallTest::crudWithoutSignIn, FirstInstallTest::studiosCrud, FirstInstallTest::fields, FirstInstallTest::unknownWords, FirstInstallTest::noApp, FirstInstallTest::fullFolder,
             FirstInstallTest::migrationNames, FirstInstallTest::migrations, FirstInstallTest::lists, FirstInstallTest::withoutSqlite, FirstInstallTest::production, FirstInstallTest::compileErrors,
             FirstInstallTest::guide, FirstInstallTest::titles, FirstInstallTest::loginPath, FirstInstallTest::build);
@@ -145,6 +145,23 @@ public final class FirstInstallTest {
         }
         try (Stream<Path> s = Files.list(home)) {
             eq("[a bin, it, my shop, small]", s.map(p -> p.getFileName().toString()).sorted().collect(Collectors.toList()).toString(), "nothing else is left in the folder");
+        }
+    }
+
+    /** A service has no locale: files with letters of other languages in their names are served all the same. */
+    private static void withoutLocale() throws Exception {
+        if (!POSIX) return;
+        Path dir = project("lyn.json", "{}", "ui/pages/index.lynj", "public LynNode Index() { return (<h1>Grüße</h1>); }");
+        Files.createDirectories(dir.resolve("public"));
+        try {
+            Files.write(dir.resolve("public").resolve("grüße.txt"), "ok".getBytes(StandardCharsets.UTF_8));
+        } catch (java.nio.file.InvalidPathException e) { return; } // these tests themselves run without one
+        for (String name : new String[] { "LC_ALL", "LANG" }) {
+            Map<String, String> env = new HashMap<>();
+            for (String n : new String[] { "LC_ALL", "LC_CTYPE", "LANG" }) env.put(n, "");
+            env.put(name, "C");
+            int port = freePort();
+            serving(dir, System.getenv("PATH"), "'" + LAUNCHER + "' serve --port=" + port, "http://127.0.0.1:" + port + "/gr%C3%BC%C3%9Fe.txt", env);
         }
     }
 

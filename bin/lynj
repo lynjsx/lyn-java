@@ -13,7 +13,7 @@ done
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd -P)"
 ROOT_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 CLASSES_DIR="$ROOT_DIR/build/classes"
-JAR_FILE="$ROOT_DIR/target/lyn-java-0.8.0.jar"
+JAR_FILE="$ROOT_DIR/target/lyn-java-0.9.0.jar"
 
 # Prefer JAVA_HOME if set, else Homebrew OpenJDK 17, else PATH (Java 8+ supported)
 if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
@@ -31,6 +31,14 @@ fi
 if ! command -v "$JAVAC_BIN" >/dev/null 2>&1 || { [ "$JAVAC_BIN" = javac ] && [ ! -x "$(command -v java)" ]; }; then
   echo "lynj needs a JDK (8 or newer) with its compiler javac. Ubuntu and Debian: sudo apt install default-jdk-headless; macOS: brew install openjdk; or set JAVA_HOME." >&2
   exit 1
+fi
+
+# Without a UTF-8 locale (a service of systemd has none) Java on Linux can't open files such as public/grüße.txt
+if [ "$(uname -s)" = Linux ]; then
+  case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *[Uu][Tt][Ff]8*|*[Uu][Tt][Ff]-8*) ;;
+    *) if [ -n "${LC_ALL:-}" ]; then LC_ALL=C.UTF-8; export LC_ALL; else LC_CTYPE=C.UTF-8; export LC_CTYPE; fi ;;
+  esac
 fi
 
 if [ -f "$JAR_FILE" ] && [ "${LYN_USE_JAR:-0}" = "1" ]; then

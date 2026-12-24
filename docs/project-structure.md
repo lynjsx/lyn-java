@@ -236,7 +236,7 @@ A project keeps its folders and its lyn.json. These things are different from th
 
 **What works differently**
 
-- `lynj clear` (after 0.8.0) deletes nothing when the `cache` folder holds something of the app, and says so with exit code 1.
+- `lynj clear` (since 0.9.0) deletes nothing when the `cache` folder holds something of the app, and says so with exit code 1.
   With `"cache": "."` it deleted the app. In a folder that isn't named `.lyn-cache`, files that aren't Lyn's stay.
 - A page has `<meta name="lyn-permissions">` only when its code in the browser asks for a permission (`is_allowed()`,
   `permission=""` in an interactive component). Other pages no longer ask the database for the tables of roles.

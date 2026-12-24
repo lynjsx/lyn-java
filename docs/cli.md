@@ -1,6 +1,6 @@
 # CLI Reference (`lynj`)
 
-Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or `java -cp lyn-java-0.8.0.jar dev.lyn.cli.LynCli`). [Install it](getting-started.md#installation) with a link on your `PATH`.
+Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or `java -cp lyn-java-0.9.0.jar dev.lyn.cli.LynCli`). [Install it](getting-started.md#installation) with a link on your `PATH`.
 
 Commands that work on an app take its folder as `[dir]`. Without it they use the folder you are in, or the nearest above it with a `lyn.json`; where there is none, they say so and make nothing. An option that a command doesn't know is refused, and `lynj <command> --help` shows those it has.
 
