@@ -171,7 +171,7 @@ folder that already has files, `lynj new` adds the missing ones and says which i
 ## Upgrading an existing project
 
 A project keeps its folders and its lyn.json. These things are different from the versions without this layout
-(0.7.3 and older); each line says what to do if it concerns you.
+(0.7.4 and older); each line says what to do if it concerns you.
 
 **Starting the app**
 
@@ -213,11 +213,6 @@ A project keeps its folders and its lyn.json. These things are different from th
 
 **What works differently**
 
-- **Make pages of `lynj ui:crud` again** (`--force`) when they show a table with passwords, tokens or roles. Their functions
-  sent every column of a row to the browser, a password's hash included, though the page showed only some. New pages leave
-  such columns out ([Generating a CRUD page](ui-components.md#generating-a-crud-page)) and ask for their own columns only.
-  Or add `.select("id", "name", ...)` to the queries of the old page. New pages also keep ids and values past
-  9007199254740991 exact, and say when a row wasn't saved or deleted.
 - A page has `<meta name="lyn-permissions">` only when its code in the browser asks for a permission (`is_allowed()`,
   `permission=""` in an interactive component). Other pages no longer ask the database for the tables of roles.
 - `LynDb.table(...).insert()` returns null when a trigger left the row out; it returned another row's id.
