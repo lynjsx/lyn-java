@@ -2,6 +2,8 @@
 
 **Zero-dependency full-stack JSX-in-Java reactive web framework — supporting Java 8 through the latest JDK (Java 8, 11, 17, 21, 27+).**
 
+**[Lyn Java on lynjsx.com](https://lynjsx.com/java)** · [Guides](https://lynjsx.com/java/docs) · [Live demos](https://lynjsx.com/java/demo)
+
 Write server-rendered HTML, reactive browser state, HTML5 Drag-and-Drop, realtime `live()` subscriptions, file uploads with progress via `call()`, JSON endpoints, and durable background jobs in **pure Java `.lynj` files** — with **zero Maven/Gradle runtime dependencies**, **zero Node.js build step**, and **0 bytes of JavaScript** shipped for static components.
 
 ```java
