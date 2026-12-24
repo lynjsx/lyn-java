@@ -53,6 +53,8 @@ public final class AlignTest {
         runIsolated(AlignTest::perRouteMiddleware);
         runIsolated(AlignTest::makeGenerators);
         runIsolated(AlignTest::queryBuilderJoinsGroupsAndUpserts);
+        runIsolated(AlignTest::softDeletedRowsStayAway);
+        runIsolated(AlignTest::unknownOperatorsAreRefused);
         runIsolated(AlignTest::sqlPerDialect);
         runIsolated(AlignTest::schemaAndMigrateCommands);
         runIsolated(AlignTest::modelRelationsHiddenAndSoftDeletes);
@@ -985,8 +987,65 @@ public final class AlignTest {
             throwsWith("Invalid SQL identifier", () -> LynDb.table("notes").orderBy(bad, "ASC").get(), "orderBy refuses " + bad);
         }
         throwsWith("Invalid join operator", () -> LynDb.table("notes").join("users", "users.id", "= 1 OR 1 =", "notes.id"), "join checks its operator");
-        throwsWith("one table", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("users.name", "Bob").delete(), "delete() refuses a join instead of dropping it");
+        Map<String, java.util.function.Supplier<LynDb.Query>> parts = new java.util.LinkedHashMap<>();
+        parts.put("limit()", () -> LynDb.table("notes").where("id", ">", 0).limit(1));
+        parts.put("offset()", () -> LynDb.table("notes").where("id", ">", 0).offset(1));
+        parts.put("join()", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("notes.id", ">", 0));
+        parts.put("groupBy()", () -> LynDb.table("notes").where("id", ">", 0).groupBy("user_id"));
+        parts.put("having()", () -> LynDb.table("notes").where("id", ">", 0).having("count(*)", ">", 0));
+        List<Map<String, Object>> before = LynDb.table("notes").orderBy("id", "ASC").get();
+        parts.forEach((part, query) -> {
+            throwsWith("update() can't follow " + part, () -> query.get().update(row("title", "x")), "update() refuses " + part);
+            throwsWith("delete() can't follow " + part, () -> query.get().delete(), "delete() refuses " + part);
+            eq(before, LynDb.table("notes").orderBy("id", "ASC").get(), "Nothing was changed after " + part);
+        });
+        // first() leaves no limit behind: the same query can be used for a change
+        LynDb.Query again = LynDb.table("notes").where("id", ">", 0);
+        again.first();
+        eq(5, again.get().size(), "first() leaves the query's own limit");
+        again.update(row("user_id", null));
+        eq(5, LynDb.table("notes").whereNull("user_id").count(), "a query that was read with first() can update");
+        for (Map<String, Object> n : before) LynDb.table("notes").where("id", n.get("id")).update(row("user_id", n.get("user_id")));
+
+        throwsWith("can't follow join()", () -> LynDb.table("notes").join("users", "users.id", "notes.user_id").where("users.name", "Bob").delete(), "delete() refuses a join instead of dropping it");
         eq(5, LynDb.table("notes").count(), "Nothing was deleted");
+    }
+
+    /** orWhere() widens what was asked for, not which rows there are. */
+    static void softDeletedRowsStayAway() throws Exception {
+        LynDb.Conn db = LynDb.connect(Files.createTempDirectory("lynj-align-soft-").resolve("app.db").toString());
+        db.execute("CREATE TABLE cups (id INTEGER PRIMARY KEY, a INT, b INT, deleted_at TEXT)");
+        for (Object[] c : new Object[][] { { 1, 0, null }, { 0, 2, null }, { 0, 2, "2026-01-01" }, { 1, 0, "2026-01-01" }, { 9, 9, null } }) {
+            LynDb.table("cups").insert(row("a", c[0], "b", c[1], "deleted_at", c[2]));
+        }
+        LynDb.Model cups = new LynDb.Model("cups", null).softDeletes();
+        java.util.function.Supplier<LynDb.Query> either = () -> cups.query().where("a", 1).orWhere("b", 2);
+        eq("[1, 2]", String.valueOf(either.get().orderBy("id", "ASC").pluck("id")), "an OR brings no deleted row back");
+        eq("[2]", String.valueOf(cups.query().orWhere("b", 2).pluck("id")), "also when it comes first");
+        eq(2, either.get().count(), "nor counts one");
+        eq(3, cups.query().count(), "query() alone");
+        either.get().update(row("a", 7));
+        eq("[0, 1, 7, 7, 9]", String.valueOf(LynDb.table("cups").orderBy("a", "ASC").pluck("a")), "an update leaves the deleted rows alone");
+        cups.query().where("a", 7).orWhere("b", 2).delete();
+        eq("[3, 4, 5]", String.valueOf(LynDb.table("cups").orderBy("id", "ASC").pluck("id")), "and so does a delete");
+    }
+
+    /** Read as "=", a delete with an operator that isn't there took the very row that was to stay. */
+    static void unknownOperatorsAreRefused() throws Exception {
+        LynDb.Conn db = LynDb.connect(Files.createTempDirectory("lynj-align-op-").resolve("app.db").toString());
+        db.execute("CREATE TABLE cups (id INTEGER PRIMARY KEY, a TEXT)");
+        for (String a : new String[] { "x", "y", "z" }) LynDb.table("cups").insert(row("a", a));
+        for (String op : new String[] { "NOT", "IS NOT", "==", "ne", "BETWEEN", "", null, "= 1 OR 1 =", "=;", "=\0" }) {
+            throwsWith("Unknown operator", () -> LynDb.table("cups").where("id", op, 2).delete(), "where() refuses " + op);
+            throwsWith("Unknown operator", () -> LynDb.table("cups").where("id", 9).orWhere("id", op, 2).delete(), "orWhere() refuses " + op);
+            throwsWith("Unknown operator", () -> LynDb.table("cups").whereGroup(q -> q.where("id", op, 2)).delete(), "a group refuses " + op);
+        }
+        eq(3, LynDb.table("cups").count(), "nothing was deleted");
+        eq(1, LynDb.table("cups").where("id", "not  in", Arrays.asList(2, 3)).count(), "NOT IN, in any case and spacing");
+        eq(3, LynDb.table("cups").whereNotIn("id", Collections.emptyList()).count(), "NOT IN of nothing is every row");
+        eq(2, LynDb.table("cups").where("a", " not like ", "x%").count(), "NOT LIKE");
+        LynDb.table("cups").where("id", "NOT IN", Arrays.asList(2)).delete();
+        eq("[y]", String.valueOf(LynDb.table("cups").pluck("a")), "only the one named stays");
     }
 
     /** A JDBC connection that records its SQL and says which product it is. */
