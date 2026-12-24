@@ -34,6 +34,30 @@ public LynNode Home() {
                     error = err.getMessage();
                 }
             }}>Throw</button>
+            <button onClick={() -> {
+                Map<String, Object> notes = new HashMap<String, Object>();
+                notes.put("a", 1);
+                notes.forEach((k, v) -> { name = k; });
+                notes.putAll(mapOf("b", 2));
+                try {
+                    notes.add("y");
+                    error = "nothing happened";
+                } catch (Exception err) {
+                    error = err.getMessage();
+                }
+            }}>Add to a map</button>
+            <button onClick={() -> {
+                List<Object> list = new ArrayList<Object>();
+                list.add(0, "b");
+                list.add(0, "a");
+                list.sort(null);
+                try {
+                    list.putAll(mapOf("b", 2));
+                    error = "nothing happened";
+                } catch (Exception err) {
+                    error = join(",", list) + ": " + err.getMessage();
+                }
+            }}>Put into a list</button>
             <p id="error">{error}</p>
             <p id="name-problem">{str(get(problems, "name"))}</p>
             <p id="email-problem">{str(get(problems, "email"))}</p>

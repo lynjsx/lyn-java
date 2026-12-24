@@ -52,6 +52,12 @@ async function run() {
   await click(button('Throw'));
   assert.equal(p('error'), 'thrown in the browser');
 
+  // A method that a map or a list doesn't have is an error, not a click that does nothing
+  await click(button('Add to a map'));
+  assert.equal(p('error'), 'add() is not a method of {a=1, b=2}');
+  await click(button('Put into a list'));
+  assert.equal(p('error'), 'a,b: putAll() is not a method of [a, b]');
+
   console.log('NODE HANDLER ERRORS E2E PASSED!');
   process.exit(0);
 }
