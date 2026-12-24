@@ -1,19 +1,24 @@
 # CLI Reference (`lynj`)
 
-Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or `java -cp lyn-java-0.8.0.jar dev.lyn.cli.LynCli`).
+Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or `java -cp lyn-java-0.9.0.jar dev.lyn.cli.LynCli`). [Install it](getting-started.md#installation) with a link on your `PATH`.
+
+Commands that work on an app take its folder as `[dir]`. Without it they use the folder you are in, or the nearest above it with a `lyn.json`; where there is none, they say so and make nothing. An option that a command doesn't know is refused, and `lynj <command> --help` shows those it has.
 
 ## Commands
 
 | Command | Description |
 |---|---|
-| `lynj new <name>` | Write a new project in the [standard layout](project-structure.md): `lyn.json`, `.env` with a random `APP_KEY`, `app/AppSetup.java`, `ui/pages/`, `ui/components/`, `public/`, `database/migrations/`. In a folder with files it adds the missing ones and keeps yours. `--ext=ljava` starts it with [the other extension](project-structure.md#file-extensions) |
-| `lynj serve [dir]` | Start standalone JDK `HttpServer` + HMR + Lyn Studio (`/_lyn/studio`) |
+| `lynj new <name>` | Write a new project in the [standard layout](project-structure.md): `lyn.json`, `.env` with a random `APP_KEY`, `app/AppSetup.java`, `ui/pages/`, `ui/components/`, `public/`, `database/migrations/`. The default app has a sign-up, a sign-in and a dashboard; `--saas` adds projects and settings, `--minimal` has pages only and `--api` endpoints only. The folder must be new or empty (`.git` may be in it). `--ext=ljava` starts it with [the other extension](project-structure.md#file-extensions) |
+| `lynj serve [dir]` | (also `lynj dev`) Start standalone JDK `HttpServer` + HMR + Lyn Studio (`/_lyn/studio`) |
 | `lynj check [dir]` | Compile and validate all `.lynj` and `.ljava` files: Java errors, `<Component>` tags no file defines, Java in event handlers the browser cannot run, and keys of `lyn.json` with a wrong value (`text`, `json`, or `github` format) |
+| `lynj build [dir]` | Compile everything as `check` does, write the Java to the `cache` folder, and say how to start the app in [production](getting-started.md#deploying) |
 | `lynj list [dir]` | List discovered pages, HTTP endpoints, RPCs (functions browser code calls) and mesh-only functions |
 | `lynj compile <file.lynj>` | Inspect emitted Java SSR class (add `--js` for browser JS bundle) |
 | `lynj cache [dir]` | Pre-emit compiled Java sources into the `cache` folder (`.lyn-cache`) |
-| `lynj clear [dir]` | Delete compiled cache directory |
+| `lynj clear [dir]` | Delete the cache folder. When it isn't named `.lyn-cache`, only Lyn's own files in it go; a folder that holds something of the app is refused |
 | `lynj queue:work [dir]` | Load the app (its `app/AppSetup`) and run its `LynQueue` jobs (`--dir`, `--once`) |
+| `lynj queue:failed [dir]` | List the jobs that failed: id, name, attempts, error |
+| `lynj schedule:list [dir]` | List the app's scheduled tasks and when each runs next |
 | `lynj schedule:run [dir]` | Load the app and run its due `LynSchedule` tasks once |
 | `lynj schedule:work [dir]` | Load the app and run its due tasks every minute |
 | `lynj make:page <path>` | Write a starter file; also `make:component`, `make:endpoint`, `make:job`, `make:middleware`, `make:migration` (`--dir app`) |
@@ -22,7 +27,7 @@ Lyn Java ships with a zero-dependency command-line interface via `bin/lynj` (or 
 | `lynj ui:list` | List the pre-built UI components ([UI Components](ui-components.md)) |
 | `lynj ui:add <Component>` | Copy a component into `ui/components/` (`--all` for every one, `--force` to overwrite) |
 | `lynj ui:add <owner/repo>:<path>` | Install a component from a GitHub repository, pinned to its commit in `lyn-ui.lock.json` (`--branch`, `--force`) |
-| `lynj ui:crud <Model>` | Write a page that lists, edits and deletes a table's rows, and the migration of a table that isn't there yet (`--fields=title:string,price:float`, `--virtual`, `--auth`, `--force`) |
+| `lynj make:crud <Model>` | (also `lynj ui:crud`) Write a page that lists, edits and deletes a table's rows, and the migration of a table that isn't there yet (`--fields=title:string,price:float`, `--virtual`, `--force`). For people who are signed in; `--public` opens it to everybody. It prints who may open the page and how |
 | `lynj ui:export <file.lynj>` | Package a component as a shareable `.lyn-ui.json` bundle (`--out`, `--version`, `--author`, `--tags`) |
 | `lynj ui:install <bundle>` | Install a `.lyn-ui.json` bundle into `ui/components/` |
 | `lynj lsp` | Launch built-in stdio LSP 3.17 language server |
@@ -52,10 +57,10 @@ lynj make:component UserCard    # ui/components/UserCard.lynj
 lynj make:endpoint reports      # ui/api/reports.lynj: GET and POST /api/reports
 lynj make:job SendReport        # app/SendReportJob.java: add SendReportJob.register() to AppSetup
 lynj make:middleware Audit      # app/Audit.java: @Middleware(Audit.class)
-lynj make:migration create_notes  # database/migrations/M<time>_create_notes.java
+lynj make:migration create_notes  # database/migrations/M2026_12_24_153000_create_notes.java
 ```
 
-Every file compiles as written, and is named with lyn.json's [`extension`](project-structure.md#file-extensions). An existing file is never overwritten. The folders are the ones lyn.json's `pages`, `components` and `migrations` name. `lynj ui:crud` writes a whole page for a table: see [UI Components](ui-components.md#generating-a-crud-page).
+Every file compiles as written, and is named with lyn.json's [`extension`](project-structure.md#file-extensions). An existing file is never overwritten. The folders are the ones lyn.json's `pages`, `components` and `migrations` name. A migration's time is UTC, and always later than the newest one's: they run in the order they were made. `lynj make:crud` writes a whole page for a table: see [UI Components](ui-components.md#generating-a-crud-page).
 
 ## Hot Module Replacement (HMR)
 
@@ -92,7 +97,7 @@ lynj compile ui/pages/index.lynj --js
 `bin/lynj` respects `JAVA_HOME` so you can switch between Java 8, 11, 17, 21, and 27+:
 
 ```bash
-JAVA_HOME=/path/to/jdk8  ./bin/lynj check examples/taskboard
-JAVA_HOME=/path/to/jdk17 ./bin/lynj serve examples/taskboard
-JAVA_HOME=/path/to/jdk27 ./bin/lynj version
+JAVA_HOME=/path/to/jdk8  lynj check examples/taskboard
+JAVA_HOME=/path/to/jdk17 lynj serve examples/taskboard
+JAVA_HOME=/path/to/jdk27 lynj version
 ```

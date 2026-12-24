@@ -885,8 +885,10 @@ public final class LynStudio {
         String model = text(body, "model");
         if (model.isEmpty()) return error("Model or table name is required", 400);
         String fields = text(body, "fields");
+        // The accounts are for admins, whatever the box says: lynj make:crud --public opens them
+        boolean accounts = CrudScaffold.isAccounts(model);
         CrudScaffold.Result r = CrudScaffold.generate(project, model, fields.isEmpty() ? null : CrudScaffold.parseFields(fields),
-            flag(body, "virtual"), flag(body, "auth"), flag(body, "force"));
+            flag(body, "virtual"), flag(body, "auth") || accounts, flag(body, "force"));
         Map<String, Object> made = Java8.linkedMap("ok", true, "path", project.displayPath(r.path), "component", r.component, "table", r.table,
             "route", r.route, "mode", r.mode);
         if (r.migration != null) made.put("migration", project.displayPath(r.migration)); // the table isn't there yet: migrations/run makes it

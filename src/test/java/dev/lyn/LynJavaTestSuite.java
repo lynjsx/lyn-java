@@ -86,6 +86,7 @@ public final class LynJavaTestSuite {
         test("AdminPanel, AdminRegistry, AdminGroups & Permissions deep coverage: discovery, invoke, auth backends, RBAC memory+DB+POJOs", () -> {
             assertions += AdminAndPermissionsCoverageTest.runAll();
         });
+        test("First install: printed steps run as they are, starters, make:crud, unknown words, a folder without an app", () -> { assertions += FirstInstallTest.runAll(); });
         test("Live events: numbers never start over, none is skipped, through files, Redis and an app's store; emptying a cache; locks with a mark", () -> { assertions += LiveEventsTest.runAll(); });
         test("Scheduler: times and locks that fail, one mistake stops nobody else, folders of a dead server", () -> { assertions += ScheduleTest.runAll(); });
         test("Settings: .env is the weakest, where lyn.json is wrong, host, app/", () -> { assertions += SettingsTest.runAll(); });
@@ -174,6 +175,10 @@ public final class LynJavaTestSuite {
 
         test("Project layout: what lynj new writes, each lyn.json key, the older names, broken and Windows files, generators, serve's port, ui:crud and ui:add owner/repo:path", () -> {
             assertions += ProjectLayoutTest.runAll();
+        });
+
+        test("lynj clear: a cache folder that holds something of the app is refused, .lyn-cache goes whole, of any other folder only Lyn's files, links are never followed", () -> {
+            assertions += ClearTest.runAll();
         });
 
         test("Studio component graph: props, what renders what, pages and layouts, context() and LynContext readers and writers, files that don't parse, /_lyn/studio/api/graph", () -> {
@@ -1680,6 +1685,7 @@ public final class LynJavaTestSuite {
         eq(Java8.listOf("Pagination"), bundle.get("components"), "Bundle lists its components");
         eq(Java8.listOf("nav", "ssr"), bundle.get("tags"), "Bundle tags");
         Path other = Files.createTempDirectory("lynj-ui-other-");
+        Java8.writeString(other.resolve("lyn.json"), "{}");
         eq(0, LynCli.run(new String[] { "ui:install", bundleFile.toString(), other.toString() }, out, err), "ui:install: " + errB);
         eq(dev.lyn.ui.UiKit.find("Pagination").source(), Java8.readString(other.resolve("ui/components/Pager.lynj")), "Installed source");
         boolean refused = false;

@@ -1,15 +1,15 @@
-# Lyn Java (.lynj · v0.8.0)
+# Lyn Java (.lynj · v0.9.0)
 
-> Version: v0.8.0 · Canonical: https://lynjsx.com/java/llms.txt · Pinned: https://lynjsx.com/java/v0.8.0/llms.txt
+> Version: v0.9.0 · Canonical: https://lynjsx.com/java/llms.txt · Pinned: https://lynjsx.com/java/v0.9.0/llms.txt
 > Zero-dependency full-stack JSX-in-Java framework (`.lynj`, Java 8 through latest JDK - Java 8, 11, 17, 21, 27+). Compiles `.lynj` files in-process via `javax.tools.JavaCompiler` to Java 8 bytecode with zero Maven/Gradle runtime dependencies and no Node.js required. Components are capitalized methods returning `LynNode` (0 bytes of JS when static); reactive state and handlers compile to tree-shaken ES2020 JS (`__pe.jv`); public lowercase methods called from handlers become typed RPCs at `POST /_lyn/rpc`. Runs standalone (JDK `HttpServer`) or in Spring Boot 2/3 (`javax.servlet` & `jakarta.servlet`), with built-in Lyn Studio (`/_lyn/studio`), Application Admin Console (`/_lyn/admin`), and Granular RBAC.
 
 ## Install & Verification Loop
 
-Not on Maven Central: clone the release and run `mvn install -DskipTests`, then use the coordinate `io.lynjsx:lyn-java:0.8.0` (requires a JDK for `ToolProvider.getSystemJavaCompiler()`). CLI via `./bin/lynj` or `java -cp lyn-java-0.8.0.jar dev.lyn.cli.LynCli`:
+Not on Maven Central: clone the release and run `mvn install -DskipTests`, then use the coordinate `io.lynjsx:lyn-java:0.9.0` (requires a JDK for `ToolProvider.getSystemJavaCompiler()`). CLI via `./bin/lynj` or `java -cp lyn-java-0.9.0.jar dev.lyn.cli.LynCli`:
 
 ```bash
-mvn package -DskipTests                               # build target/lyn-java-0.8.0.jar (Java 8 bytecode)
-./bin/lynj new my-app && cd my-app                    # scaffold .lynj project
+mvn package -DskipTests                               # build target/lyn-java-0.9.0.jar (Java 8 bytecode)
+./bin/lynj new my-app && cd my-app                    # app with accounts; or --minimal, --api, --saas; then lynj migrate, lynj serve
 ./bin/lynj check . --format json                      # verify .lynj JSX, javac types, tags & browser handlers (also --format github)
 ./bin/lynj list .                                     # list discovered pages, @Route endpoints, and RPC methods
 ./bin/lynj compile ui/pages/index.lynj --js           # inspect generated Java 8+ class or tree-shaken ES2020 JS
@@ -95,7 +95,7 @@ Web documentation: https://lynjsx.com/java/docs
 - [Getting Started](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/getting-started.md): JDK 8-latest requirements, Maven/JAR install, `lyn.json`, project layout
 - [Project Structure](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/project-structure.md): the standard folders and `lyn.json` keys, `lynj new`, upgrading
 - [Common Snippets](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/snippets.md): copy-pasteable `.lynj` and Java 8+ patterns
-- [CLI Reference](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/cli.md): `lynj new|serve|check|list|compile|cache|clear|queue:work|schedule:run|ui:*|lsp`
+- [CLI Reference](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/cli.md): `lynj new|serve|check|build|clear|migrate|make:*|make:crud|list|compile|cache|queue:*|schedule:*|ui:*|lsp`
 - [Components & State](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/components.md): static vs islands, `state()`, derived locals, `call()`, `fieldErrors()`, `zIndex*`, `permission="..."`
 - [Pre-built UI Components](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/ui-components.md): `DataTable`, `VirtualList`, `Pagination`, `CrudPanel`, `lynj ui:add|crud|export|install`
 - [Pages, Layouts & SPA](https://raw.githubusercontent.com/lynjsx/lyn-java/main/docs/pages.md): file routing, `[id].lynj`, `[...slug].lynj`, `layout.lynj`, reactive `Page.*`, `navigate()`

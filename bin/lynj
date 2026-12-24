@@ -1,10 +1,19 @@
 #!/usr/bin/env sh
 set -eu
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+# This file itself, also when it is started by a link (ln -s .../bin/lynj ~/.local/bin/lynj)
+SELF="$0"
+while [ -L "$SELF" ]; do
+  LINK="$(readlink -- "$SELF")"
+  case "$LINK" in
+    /*) SELF="$LINK" ;;
+    *) SELF="$(dirname -- "$SELF")/$LINK" ;;
+  esac
+done
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd -P)"
 ROOT_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 CLASSES_DIR="$ROOT_DIR/build/classes"
-JAR_FILE="$ROOT_DIR/target/lyn-java-0.8.0.jar"
+JAR_FILE="$ROOT_DIR/target/lyn-java-0.9.0.jar"
 
 # Prefer JAVA_HOME if set, else Homebrew OpenJDK 17, else PATH (Java 8+ supported)
 if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
@@ -18,8 +27,22 @@ else
   JAVAC_BIN="javac"
 fi
 
+# (macOS has a program java that only says that there is none)
+if ! command -v "$JAVAC_BIN" >/dev/null 2>&1 || { [ "$JAVAC_BIN" = javac ] && [ ! -x "$(command -v java)" ]; }; then
+  echo "lynj needs a JDK (8 or newer) with its compiler javac. Ubuntu and Debian: sudo apt install default-jdk-headless; macOS: brew install openjdk; or set JAVA_HOME." >&2
+  exit 1
+fi
+
+# Without a UTF-8 locale (a service of systemd has none) Java on Linux can't open files such as public/grüße.txt
+if [ "$(uname -s)" = Linux ]; then
+  case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *[Uu][Tt][Ff]8*|*[Uu][Tt][Ff]-8*) ;;
+    *) if [ -n "${LC_ALL:-}" ]; then LC_ALL=C.UTF-8; export LC_ALL; else LC_CTYPE=C.UTF-8; export LC_CTYPE; fi ;;
+  esac
+fi
+
 if [ -f "$JAR_FILE" ] && [ "${LYN_USE_JAR:-0}" = "1" ]; then
-  exec "$JAVA_BIN" -cp "$JAR_FILE" dev.lyn.cli.LynCli "$@"
+  exec "$JAVA_BIN" "-Dlyn.command=$SCRIPT_DIR/lynj" -cp "$JAR_FILE" dev.lyn.cli.LynCli "$@"
 fi
 
 # Auto-build classes if missing or any .java source is newer than marker
@@ -32,12 +55,23 @@ elif [ -n "$(find "$ROOT_DIR/src/main/java" "$ROOT_DIR/src/main/resources" -type
 fi
 
 if [ "$NEED_BUILD" = "1" ]; then
-  mkdir -p "$CLASSES_DIR/dev/lyn/runtime/dist"
-  if "$JAVAC_BIN" -version 2>&1 | grep -q ' 1\.8\.'; then
-    "$JAVAC_BIN" -source 8 -target 8 -d "$CLASSES_DIR" $(find "$ROOT_DIR/src/main/java" -name '*.java')
-  else
-    "$JAVAC_BIN" --release 8 -d "$CLASSES_DIR" $(find "$ROOT_DIR/src/main/java" -name '*.java')
+  if ! JAVAC_VERSION="$("$JAVAC_BIN" -version 2>&1)"; then
+    echo "lynj needs a JDK (8 or newer), and $JAVAC_BIN doesn't run: $JAVAC_VERSION" >&2
+    exit 1
   fi
+  case "$JAVAC_VERSION" in
+    *" 1.8."*) RELEASE="-source 8 -target 8" ;;
+    *) RELEASE="--release 8" ;;
+  esac
+  echo "Building lynj (once, after each change of Lyn) ..." >&2
+  mkdir -p "$CLASSES_DIR/dev/lyn/runtime/dist"
+  # The list of files goes through a file: the folder's name may have spaces. RELEASE is two or three words on purpose.
+  find "$ROOT_DIR/src/main/java" -name '*.java' | sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&"/' > "$CLASSES_DIR/.sources"
+  # shellcheck disable=SC2086
+  "$JAVAC_BIN" $RELEASE -encoding UTF-8 -nowarn -Xlint:-options -Xlint:-unchecked -d "$CLASSES_DIR" "@$CLASSES_DIR/.sources" 2> "$CLASSES_DIR/.said" || {
+    cat "$CLASSES_DIR/.said" >&2
+    exit 1
+  }
   if [ -d "$ROOT_DIR/runtime/dist" ]; then
     cp -f "$ROOT_DIR/runtime/dist/"* "$CLASSES_DIR/dev/lyn/runtime/dist/"
   fi
@@ -47,4 +81,4 @@ if [ "$NEED_BUILD" = "1" ]; then
   touch "$MARKER"
 fi
 
-exec "$JAVA_BIN" -cp "$CLASSES_DIR" dev.lyn.cli.LynCli "$@"
+exec "$JAVA_BIN" "-Dlyn.command=$SCRIPT_DIR/lynj" -cp "$CLASSES_DIR" dev.lyn.cli.LynCli "$@"

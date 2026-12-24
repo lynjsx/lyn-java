@@ -13,7 +13,7 @@ source folders have no namespace (every `.lynj` file compiles into the package `
 my-app/
 ├── lyn.json              the project's settings (below)
 ├── .env                  APP_NAME, APP_ENV, APP_KEY (random), DB settings; never committed
-├── .gitignore            .env, the cache, the queue's files, database/*.sqlite
+├── .gitignore            .env, the cache, the queue's files, build/, dist/, database/*.sqlite
 ├── ui/
 │   ├── pages/            pages: ui/pages/index.lynj is /, ui/pages/layout.lynj wraps them
 │   └── components/       components the pages use
@@ -38,7 +38,7 @@ A source file ends in `.lynj` or in `.ljava`: `Card.lynj` and `Card.ljava` are t
 like, or both in one project; components, pages, layouts and hot reloading work across them. To switch, rename the
 files: nothing in them changes, and addresses stay the same (`ui/pages/about.ljava` is still `/about`).
 
-`"extension"` in lyn.json says which one the generators write (`lynj make:page`, `lynj ui:add`, `lynj ui:crud`, Studio's
+`"extension"` in lyn.json says which one the generators write (`lynj make:page`, `lynj ui:add`, `lynj make:crud`, Studio's
 UI kit). `lynj new my-app --ext=ljava` starts an app with it. A component can't be in two files, so having both
 `Card.lynj` and `Card.ljava` declare `Card` is an error that names both files, and so are two layouts or two
 `not_found` pages in one folder. The generators replace or refuse the file that is there, whichever extension it has.
@@ -74,13 +74,13 @@ message has the line and column; JSON has no comments and no trailing commas. Ke
 
 | Key | Meaning | Default |
 | --- | --- | --- |
-| `name` | The app's name: the Admin Console's title (`<name> Admin`) and the title of a page that sets none | none (`Lyn Admin`) |
+| `name` | The app's name: the Admin Console's title (`<name> Admin`) and the title of a page that sets none | `APP_NAME` of `.env`, else the folder's name, for pages; `Lyn Admin` |
 | `sources` | The source folders. lyn-java reads the `.lynj` and `.ljava` files under each one; the value of a folder is unused, so `{"ui": ""}` and the list `["ui"]` mean the same. The `pages` and `components` folders are read too, wherever they are | `{"ui": ""}` |
 | `pages` | The pages folder; `false` for none (`@Route` endpoints still work) | `pages` in the first source folder |
 | `components` | The components folder: where `lynj make:component`, `lynj ui:add`, Studio's UI kit and the generators put components | `components` in the first source folder |
 | `extension` | What the generators name source files: `"lynj"` or `"ljava"`. Files of both are always read | `"lynj"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | The generated Java sources `lynj cache` writes | `.lyn-cache` |
+| `cache` | The generated Java sources `lynj cache` writes, and what Studio keeps. Give it a folder of its own: `lynj clear` deletes nothing in one that holds something of the app (`.`, `ui`, `public`), and only Lyn's files in one that isn't named `.lyn-cache` | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | The code every entry point runs first: sessions, middleware, the database, auth. A `.java` file of `app/`, or a class name (`"app.Setup"`) | `app/AppSetup.java` when it exists |
 | `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |
@@ -160,15 +160,38 @@ when both exist. An `app/` with a `pom.xml` or `build.gradle` in it is a module 
 
 ## What `lynj new` writes
 
-`lyn.json` with every key above, `.env` with a random `APP_KEY`, `.gitignore`, `app/AppSetup.java`,
-`public/style.css`, `ui/pages/` (layout, index, not_found), `ui/components/Counter.lynj` and
-`database/migrations/` (empty, with a `.gitkeep`). lyn-java has one starter app and no presets; add to it with
-the [generators](cli.md#generators).
+`lyn.json` with every key above, `.env` with a random `APP_KEY` (readable by you alone), `.gitignore`,
+`app/AppSetup.java`, `database/migrations/`, and what the kind of app needs:
 
-The app's name comes from its folder: `lynj new my-shop` names it "My Shop" in `lyn.json` and `.env`. In a
-folder that already has files, `lynj new` adds the missing ones and says which it kept.
+| Command | Has |
+| --- | --- |
+| `lynj new my-app` | Home, `/register`, `/login`, sign-out and `/dashboard` for people who are signed in; the table `users` |
+| `lynj new my-app --saas` | The same with `/projects` and `/settings` (name, password); the tables `users` and `projects`. A person sees and changes only their own |
+| `lynj new my-app --minimal` | Home and a component, no accounts and no table |
+| `lynj new my-app --api` | `GET /api/ping` and `POST /api/hello`, no pages |
+
+The accounts are in `app/Accounts.java` and `ui/api/account.lynj`: passwords are kept as PBKDF2 hashes, a visitor has ten tries a
+minute, and nobody is an admin until you set `role` to `admin` in the table `users`. Add to an app with the
+[generators](cli.md#generators).
+
+The app's name comes from its folder: `lynj new my-shop` names it "My Shop" in `lyn.json` and `.env`. The folder must be
+new or empty; a `.git` in it is fine.
 
 ## Upgrading an existing project
+
+### From 0.8.0
+
+- `lynj` refuses an option or a command it doesn't know, where it ignored the option. `lynj new` refuses a folder with files, where
+  it added the missing ones. Commands that work on an app end with exit code 1 in a folder without one; `lynj check` said OK.
+- `lynj ui:crud`, now `lynj make:crud`, makes a page for people who are signed in; it was open to everybody unless `--auth` was
+  given. `--public` makes an open one. A page over the table `users` needs the ability `admin`. Pages that are there stay as they are.
+- A type of `--fields` that isn't known is refused; it became a string.
+- New migrations are called `M2026_12_24_153000_create_notes`. Those with the older names still run, and before the new ones.
+- A page with `@Auth` sends a guest to `/login` when the app has a page there and `login_path` isn't set; it was a 401. Set
+  `"login_path": ""` to keep that. Endpoints and server functions still answer 401.
+- A page without a title of its own is called as the app is: `name`, else `APP_NAME`, else the folder. It was "Lyn Java App".
+
+### From 0.7.4 and older
 
 A project keeps its folders and its lyn.json. These things are different from the versions without this layout
 (0.7.4 and older); each line says what to do if it concerns you.
@@ -213,6 +236,8 @@ A project keeps its folders and its lyn.json. These things are different from th
 
 **What works differently**
 
+- `lynj clear` (since 0.9.0) deletes nothing when the `cache` folder holds something of the app, and says so with exit code 1.
+  With `"cache": "."` it deleted the app. In a folder that isn't named `.lyn-cache`, files that aren't Lyn's stay.
 - A page has `<meta name="lyn-permissions">` only when its code in the browser asks for a permission (`is_allowed()`,
   `permission=""` in an interactive component). Other pages no longer ask the database for the tables of roles.
 - `LynDb.table(...).insert()` returns null when a trigger left the row out; it returned another row's id.

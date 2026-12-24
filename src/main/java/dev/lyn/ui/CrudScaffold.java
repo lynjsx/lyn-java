@@ -3,27 +3,25 @@ package dev.lyn.ui;
 import dev.lyn.compiler.SourceFile;
 import dev.lyn.LynConfig;
 import dev.lyn.LynProject;
+import dev.lyn.auth.LynAuth;
 import dev.lyn.db.LynDb;
+import dev.lyn.db.MigrationName;
 import dev.lyn.util.Java8;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.time.ZoneOffset;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.regex.Pattern;
 
 /**
- * Writes a page that lists, searches, sorts, creates, edits and deletes the rows of a table: {@code lynj ui:crud} and
+ * Writes a page that lists, searches, sorts, creates, edits and deletes the rows of a table: {@code lynj make:crud} and
  * Studio's CRUD generator. The page is an ordinary .lynj file with its server functions, to change as needed.
  */
 public final class CrudScaffold {
     private static final Set<String> TYPES = new HashSet<>(Arrays.asList("string", "text", "int", "integer", "float", "number",
         "bool", "boolean", "email"));
     private static final Set<String> KEPT_BY_THE_TABLE = new HashSet<>(Arrays.asList("id", "created_at", "updated_at", "deleted_at"));
-    private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
     private static final int PER_PAGE = 15, VIRTUAL_ROWS = 500, ROW_HEIGHT = 42, WINDOW = 22;
 
     private CrudScaffold() {}
@@ -47,7 +45,13 @@ public final class CrudScaffold {
         public final List<Field> fields;
         /** The migration that makes the table; null when the table is there, or a migration for it is. */
         public final Path migration;
-        Result(Path path, Path migration, String component, String table, String route, String mode, List<Field> fields) {
+        /** Who may open the page: null for everybody, "" for people who are signed in, "admin" for admins. */
+        public final String ability;
+        /** Whether the database has the table already. */
+        public final boolean hasTable;
+        Result(Path path, Path migration, String component, String table, String route, String mode, List<Field> fields, String ability, boolean hasTable) {
+            this.ability = ability;
+            this.hasTable = hasTable;
             this.path = path;
             this.migration = migration;
             this.component = component;
@@ -59,19 +63,24 @@ public final class CrudScaffold {
     }
 
     /**
-     * Reads {@code "title:string, price:float, notes:text:nullable"}. A field with an unknown type is a string; a name
-     * keeps only its letters, digits and _; {@code id} is the table's own.
+     * Reads {@code "title:string, price:float, notes:text:nullable"}; a name alone is a string. {@code id} is the table's
+     * own, and a second field of the same name counts once.
+     *
+     * @throws IllegalArgumentException for a name or a type that can't be used
      */
     public static List<Field> parseFields(String spec) {
         List<Field> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (String part : (spec == null ? "" : spec).split(",")) {
-            String[] bits = part.trim().split(":");
-            String name = bits[0].trim().replaceAll("[^A-Za-z0-9_]", "");
-            if (name.isEmpty() || Character.isDigit(name.charAt(0)) || name.equalsIgnoreCase("id") || !seen.add(name.toLowerCase(Locale.ROOT))) continue;
-            String type = bits.length > 1 ? bits[1].trim().toLowerCase(Locale.ROOT) : "string";
-            boolean required = bits.length < 3 || !bits[2].trim().equalsIgnoreCase("nullable");
-            out.add(new Field(name, type, required));
+            if (part.trim().isEmpty()) continue;
+            String[] bits = part.trim().split(":", -1);
+            String name = bits[0].trim(), type = bits.length > 1 ? bits[1].trim().toLowerCase(Locale.ROOT) : "string";
+            String last = bits.length > 2 ? bits[2].trim().toLowerCase(Locale.ROOT) : "required";
+            if (!name.matches("[A-Za-z_][A-Za-z0-9_]*")) throw new IllegalArgumentException("The field \"" + part.trim() + "\" needs a name of letters, digits and _, as in title:string");
+            if (!TYPES.contains(type)) throw new IllegalArgumentException("The field " + name + " has the unknown type \"" + type + "\": there are " + String.join(", ", new TreeSet<>(TYPES)));
+            if (bits.length > 3 || !last.equals("nullable") && !last.equals("required")) throw new IllegalArgumentException("The field \"" + part.trim() + "\" can only end in :nullable");
+            if (name.equalsIgnoreCase("id") || !seen.add(name.toLowerCase(Locale.ROOT))) continue;
+            out.add(new Field(name, type, !last.equals("nullable")));
         }
         return out;
     }
@@ -83,7 +92,8 @@ public final class CrudScaffold {
      *
      * @param fields     null or empty: the table's own columns when it exists, else name and status
      * @param virtual    one scrolling list of up to 500 rows instead of a paginated table
-     * @param auth       only for signed-in visitors ({@code @Auth} on the page and its server functions)
+     * @param auth       only for signed-in visitors ({@code @Auth} on the page and its server functions); the accounts' own
+     *                   table ({@code LynAuth.tableName()}) is for admins then ({@code @Auth("admin")})
      * @param overwrite  replace a page that is there already
      */
     public static Result generate(LynProject project, String name, List<Field> fields, boolean virtual, boolean auth, boolean overwrite) {
@@ -110,14 +120,15 @@ public final class CrudScaffold {
         String page = table.toLowerCase(Locale.ROOT);
         Path file = SourceFile.target(dir, page, cfg.extension);
         String component = plural + "Page";
+        String ability = !auth ? null : isAccountsTable(table) ? "admin" : "";
         Path writing = file, migration = null;
         boolean isNew = false;
         try {
             if (!overwrite && Files.exists(file, LinkOption.NOFOLLOW_LINKS)) throw new FileAlreadyExistsException(file.toString());
-            UiKit.write(file, render(singular, plural, table, component, used, keptOff, virtual, auth, cfg.pagesDir() == null ? page : null), overwrite, project);
+            UiKit.write(file, render(singular, plural, table, component, used, keptOff, virtual, ability, cfg.pagesDir() == null ? page : null), overwrite, project);
             isNew = !overwrite;
             if (existing == null && !hasMigration(cfg.migrationsDir, table)) {
-                String cls = "M" + STAMP.format(ZonedDateTime.now(ZoneOffset.UTC)) + "_create_" + page;
+                String cls = MigrationName.next(cfg.migrationsDir, "create_" + page);
                 writing = migration = cfg.migrationsDir.resolve(cls + ".java");
                 Files.createDirectories(cfg.migrationsDir);
                 create(migration, migration(cls, table, used));
@@ -129,8 +140,16 @@ public final class CrudScaffold {
             }
             throw new IllegalStateException("Can't write " + rel(cfg, writing) + ": " + e.getMessage(), e);
         }
-        return new Result(file, migration, component, table, "/" + page, virtual ? "VirtualList" : "Paginated DataTable", used);
+        return new Result(file, migration, component, table, "/" + page, virtual ? "VirtualList" : "Paginated DataTable", used, ability, existing != null);
     }
+
+    /** Whether a page for this model would be over the table of the accounts. */
+    public static boolean isAccounts(String model) {
+        String table = snake(pluralize(model.trim().substring(model.trim().lastIndexOf('.') + 1)));
+        return isAccountsTable(table) || isAccountsTable(model.trim());
+    }
+
+    private static boolean isAccountsTable(String table) { return table.equalsIgnoreCase("users") || table.equalsIgnoreCase(LynAuth.tableName()); }
 
     private static void create(Path file, String source) throws IOException {
         Files.write(file, source.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
@@ -277,7 +296,7 @@ public final class CrudScaffold {
     }
 
     private static String render(String singular, String plural, String table, String component, List<Field> fields,
-                                 Map<String, Boolean> keptOff, boolean virtual, boolean auth, String route) {
+                                 Map<String, Boolean> keptOff, boolean virtual, String ability, String route) {
         StringBuilder sortable = new StringBuilder("\"id\""), columns = new StringBuilder(), rules = new StringBuilder();
         StringBuilder search = new StringBuilder(), bools = new StringBuilder(), numbers = new StringBuilder();
         for (Field f : fields) {
@@ -317,7 +336,7 @@ public final class CrudScaffold {
             .replace("@RELOAD_PREV@", String.format(reload, "Math.max(1, page - 1)"))
             .replace("@RELOAD_NEXT@", String.format(reload, "Math.min(lastPage, page + 1)"))
             .replace("@TOP_STATE@", virtual ? "    int top = state(0);\n" : "")
-            .replace("@AUTH@", auth ? "@Auth\n" : "")
+            .replace("@AUTH@", ability == null ? "" : ability.isEmpty() ? "@Auth\n" : "@Auth(\"" + ability + "\")\n")
             .replace("@ROUTE@", route != null ? "@Route(\"/" + route + "\")\n" : "")
             .replace("@BOOLS@", numbers.append(bools)).replace("@LEFT_OUT@", note).replace("@SEARCH@", search.length() == 0 ? "" : FILTER.replace("@BY@", search))
             .replace("@OWN@", ".select(" + sortable + ")").replace("@SORTABLE@", sortable).replace("@COLUMNS@", columns).replace("@RULES@", rules)

@@ -484,7 +484,7 @@ public final class Activity {
 
     /** The store's folder, or one in it, that only this user can open, made if needed; null when there can't be one. */
     private Path folder(String name) throws IOException {
-        Files.createDirectories(dir.getParent());
+        if (!Files.isDirectory(dir.getParent())) Files.createDirectories(dir.getParent()); // (Java 8 fails on a link to a folder)
         for (Path d : name == null ? new Path[] { dir } : new Path[] { dir, dir.resolve(name) }) {
             if (!Files.exists(d, LinkOption.NOFOLLOW_LINKS)) {
                 try { Files.createDirectory(d, only("rwx------")); } catch (FileAlreadyExistsException another) { /* made it just now */ }
@@ -510,11 +510,14 @@ public final class Activity {
         return String.format("%016d-%08x", at, new java.security.SecureRandom().nextInt());
     }
 
-    /** The files of a folder with this ending, oldest first. */
+    /** What the store's files are called: "cache" can be a folder where the app has a studio/ of its own. */
+    private static final Pattern OURS = Pattern.compile("\\d{16}-.*|.*\\.tmp");
+
+    /** The store's files in a folder with this ending, oldest first. */
     private List<Path> files(String folder, String end) {
         List<Path> out = new ArrayList<>();
         try (Stream<Path> all = Files.list(dir.resolve(folder))) {
-            all.filter(f -> f.getFileName().toString().endsWith(end)).forEach(out::add);
+            all.filter(f -> f.getFileName().toString().endsWith(end) && OURS.matcher(f.getFileName().toString()).matches()).forEach(out::add);
         } catch (IOException | RuntimeException none) { /* no such folder yet */ }
         Collections.sort(out);
         return out;
