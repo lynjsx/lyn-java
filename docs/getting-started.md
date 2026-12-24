@@ -14,7 +14,7 @@ Lyn Java compiles `.lynj` files directly inside the JVM using the built-in `java
 Lyn Java is released on GitHub, not on Maven Central. Get the [latest release](https://github.com/lynjsx/lyn-java/releases) first:
 
 ```bash
-git clone --branch v0.7.3 https://github.com/lynjsx/lyn-java.git
+git clone --branch v0.7.4 https://github.com/lynjsx/lyn-java.git
 cd lyn-java
 ```
 
@@ -24,7 +24,7 @@ Put it in your local Maven repository:
 
 ```bash
 mvn install -DskipTests
-# Also produces target/lyn-java-0.7.3.jar (Java 8 bytecode, includes runtime/dist/*)
+# Also produces target/lyn-java-0.7.4.jar (Java 8 bytecode, includes runtime/dist/*)
 ```
 
 Then add it to your app's `pom.xml`:
@@ -33,7 +33,7 @@ Then add it to your app's `pom.xml`:
 <dependency>
     <groupId>io.lynjsx</groupId>
     <artifactId>lyn-java</artifactId>
-    <version>0.7.3</version>
+    <version>0.7.4</version>
 </dependency>
 ```
 

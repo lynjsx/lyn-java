@@ -1322,8 +1322,10 @@ public final class LynDb {
         public Query orWhere(String col, String op, Object val) { return compare("OR", col, op, val); }
 
         private Query compare(String glue, String col, String op, Object val) {
-            String u = op.toUpperCase(Locale.ROOT);
-            if (!ALLOWED_OPS.contains(u)) u = "=";
+            String u = String.valueOf(op).replaceAll("^\\s+|\\s+$", "").replaceAll("\\s+", " ").toUpperCase(Locale.ROOT);
+            if (!ALLOWED_OPS.contains(u)) { // (read as "=", a delete would remove other rows than meant)
+                throw new IllegalArgumentException("Unknown operator \"" + LynDb.preview(String.valueOf(op)) + "\", use one of: = != <> < <= > >= LIKE, NOT LIKE, IN, NOT IN");
+            }
             String c = conn.quoteColumn(col);
             if (u.endsWith("IN")) {
                 Collection<?> list = val instanceof Collection<?> ? (Collection<?>) val : Collections.singletonList(val);
