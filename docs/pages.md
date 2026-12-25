@@ -111,6 +111,7 @@ component with state; in one without, such as most layouts, the server decides i
 
 A value that only some addresses show stays on the server: in `{Page.path().equals("/staff") ? phone : ""}` the server
 decides, so the other pages don't have the number in their source, and that place doesn't change until a page is loaded.
-What a condition on state shows is sent.
+What a condition on state shows is sent, where what the server knows of the condition allows it (see
+[Branches for some visitors only](components.md#branches-for-some-visitors-only)).
 
 `navigate()` and the reactive `Page.redirect(...)` in the browser only go to `http:`/`https:` URLs (relative paths included). A `javascript:`, `data:` or `vbscript:` URL is refused and reported in the console, so redirecting to a user-supplied `next` can't run script. For a user-supplied destination on the server, prefer `Page.redirectLocal(next)`, which also keeps it on your site.
