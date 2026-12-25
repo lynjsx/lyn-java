@@ -168,7 +168,7 @@ Three things it doesn't cover:
 - The code of every branch, with the text written in it (and `static final` constants it reads), is in the page's
   JavaScript. Data belongs in variables.
 - It is about `if`, and a `?:` that is assigned or returned. In a `?:` or `&&` inside markup or a handler, the browser
-  decides, so it gets every value they read.
+  decides, so it gets every value they read. (Not where only `Page.path()` decides: see [Pages](pages.md).)
 
 The server decides once, when it renders the page. A condition behind an `if` on state is decided then too, even when
 the page doesn't show that branch yet. In a component without state, that includes an `if` on `Page.path()`: write

@@ -1222,7 +1222,7 @@ final class Flow {
 
     private boolean readsNames(String code, Set<String> names) {
         if (code == null) return false;
-        if (hasState && readsPath(code)) return true;
+        if (hasState && !serverPath && readsPath(code)) return true;
         boolean[] hit = new boolean[1];
         names(code, false, (n, h) -> { if (names.contains(n)) hit[0] = true; return n; });
         return hit[0];
@@ -1524,16 +1524,260 @@ final class Flow {
         return code.contains("isAllowed(") || code.contains("is_allowed(") || code.contains("Permissions.allowed(");
     }
 
+    // ---------------------------------------------------------------------------------------------------------------
+    // What only another address shows
+    //
+    // `Page.path().equals("/staff") ? phone : ""` could follow the address in the browser, but then every page would
+    // have the phone in its source. So the server decides where the address chooses a value that only it has, and that
+    // place doesn't follow. What a condition on state chooses is sent: the browser has to have it.
+
+    /** Whether Page.path() is the server's here, as other things that read no state. */
+    boolean serverPath;
+
+    /** The server's values that code reads: all of them, those it reads at every address, and those only at some. */
+    private static final class Asked {
+        final Set<String> all = new HashSet<>(), sure = new HashSet<>(), some = new HashSet<>();
+        boolean path, state;
+
+        Asked add(Asked o) {
+            all.addAll(o.all);
+            sure.addAll(o.sure);
+            some.addAll(o.some);
+            path |= o.path;
+            state |= o.state;
+            return this;
+        }
+
+        Asked read(String name) {
+            all.add(name);
+            sure.add(name);
+            return this;
+        }
+
+        /** Computed from values: note.length() and note.isEmpty() are other values than the note, which they don't show. */
+        Asked made(String code) {
+            if (path || state || all.isEmpty() || !some.isEmpty() || !sure.containsAll(all)) return this;
+            return new Asked().read("= " + code.replaceAll("\\s+", " "));
+        }
+
+        /** The address chooses from it: rows.filter(r -> r.path.equals(Page.path())). */
+        Asked chosen() {
+            some.addAll(all);
+            sure.clear();
+            return this;
+        }
+
+        boolean hides() { return path && !sure.containsAll(some); }
+    }
+
+    private static Asked choose(Asked c, Asked... of) {
+        Asked out = new Asked(), any = new Asked();
+        Set<String> each = new HashSet<>(of[0].sure);
+        for (Asked o : of) {
+            any.add(o);
+            each.retainAll(o.sure);
+        }
+        out.path = c.path || any.path;
+        out.state = c.state || any.state;
+        out.all.addAll(c.all);
+        out.all.addAll(any.all);
+        out.some.addAll(any.some);
+        if (c.state) {
+            out.sure.addAll(out.all);
+        } else {
+            if (c.path) {
+                out.sure.addAll(c.all); // (what the address is compared with)
+                out.some.addAll(any.all);
+                out.some.removeAll(each);
+            }
+            out.sure.addAll(each);
+        }
+        return out;
+    }
+
+    /** Whether the server decides what is shown here, although code reads the address. */
+    boolean stays(String code, Map<String, Val> env) {
+        if (!eachFragment(code, false, (f, h) -> !h && readsPath(f)) && !reads(code, env, v -> v.live)) return false;
+        Asked a = ask(code, env, Collections.<String>emptySet());
+        return !a.state && a.hides();
+    }
+
+    /** Whether what the component returns, or its title, is such a choice. After analyze(). */
+    boolean returnsBehindPath() {
+        for (Unit u : units) {
+            if (ask(u.root).hides()) return true;
+            for (RNode l : u.leaves) for (String p : pageVars) if (l.stmt.env.get(p) != null && ask(l.stmt.env.get(p)).hides()) return true;
+        }
+        return false;
+    }
+
+    // Values and returns are shared between branches: each is asked once
+    private final Map<Object, Asked> asked = new IdentityHashMap<>();
+
+    private Asked ask(RNode n) {
+        if (n == null || n.kind == 'E') return new Asked();
+        if (!asked.containsKey(n)) asked.put(n, askNode(n));
+        return new Asked().add(asked.get(n));
+    }
+
+    private Asked askNode(RNode n) {
+        if (n.kind == 'X') return ask(n.a);
+        if (n.kind == 'C') return choose(ask(n.bool), ask(n.a), ask(n.b));
+        Asked a = ask(code(n), n.stmt.env, Collections.<String>emptySet());
+        a.some.clear(); // (each {...} of the markup says for itself: stays())
+        return a;
+    }
+
+    private Asked ask(Bool b) { return test(src.substring(b.from, b.to), b.env, Collections.<String>emptySet()); }
+
+    /** A condition: it shows nothing of what it reads. */
+    private Asked test(String code, Map<String, Val> env, Set<String> own) {
+        Asked a = ask(code, env, own);
+        return code.contains("__lyn_jsx__") ? a : a.made("if " + bare(blankComments(code)));
+    }
+
+    private final Set<Val> asking = Collections.newSetFromMap(new IdentityHashMap<Val, Boolean>());
+
+    private Asked ask(Val v) {
+        if (v == null || v.kind == V.UNSET) return new Asked();
+        if (v.state && v.kind != V.LEAF && v.kind != V.COND) {
+            Asked a = new Asked();
+            a.state = true;
+            return a;
+        }
+        if (!v.live || v.kind != V.LEAF && v.kind != V.COND) return v.literal() ? new Asked() : new Asked().read(v.var);
+        if (asked.containsKey(v)) return new Asked().add(asked.get(v));
+        if (!asking.add(v)) return new Asked().read(v.var);
+        try {
+            Asked a = v.kind == V.LEAF ? ask(v.code, v.env, Collections.<String>emptySet()) : choose(ask(v.bool), ask(v.a), ask(v.b));
+            asked.put(v, a);
+            return new Asked().add(a);
+        } finally {
+            asking.remove(v);
+        }
+    }
+
+    private Asked ask(String code, Map<String, Val> env, Set<String> own) {
+        code = bare(blankComments(code));
+        int arrow = JavaToJs.findLambdaArrow(code);
+        if (arrow >= 0) {
+            Set<String> inner = new HashSet<>(own);
+            inner.addAll(declaredIn(code));
+            String run = bare(code.substring(arrow + 2));
+            Asked a = ask(run, env, inner);
+            return run.startsWith("{") && a.path ? a.chosen() : a;
+        }
+        String[] t = JavaToJs.splitTernary(code);
+        if (t != null) return choose(test(t[0], env, own), ask(t[1], env, own), ask(t[2], env, own));
+        for (String op : new String[] { "||", "&&" }) {
+            int at = topLevel(code, op);
+            if (at >= 0) return choose(test(code.substring(0, at), env, own), test(code.substring(at + 2), env, own), new Asked());
+        }
+        String[] joined = JavaToJs.splitTopLevel(code, '+').toArray(new String[0]);
+        if (joined.length > 1) {
+            Asked all = new Asked();
+            for (String part : joined) all.add(ask(part, env, own));
+            return all;
+        }
+        Asked a = askParts(code, env, own);
+        return code.contains("__lyn_jsx__") || code.matches("[A-Za-z_$][\\w$]*") ? a : a.made(code);
+    }
+
+    // Calls that give back a part of what they are called on, or whatever another function of the file does
+    private static final Set<String> CHOOSING = Java8.setOf("filter", "get", "getOrDefault", "find", "findFirst", "remove", "pick", "switch");
+
+    private Asked askParts(String code, Map<String, Val> env, Set<String> own) {
+        Asked out = new Asked(), chain = new Asked();
+        String called = null; // the name before a `(`
+        for (int i = 0; i < code.length(); ) {
+            char c = code.charAt(i);
+            if (c == '"' || c == '\'') {
+                i = JavaToJs.skipQuoted(code, i);
+                called = null;
+                continue;
+            }
+            if (c == '(' || c == '[' || c == '{') {
+                int end = Analyzer.findMatchingDelim(code, i, c, c == '(' ? ')' : c == '[' ? ']' : '}');
+                if (end < 0) end = code.length() - 1;
+                Asked in = new Asked();
+                for (String line : JavaToJs.splitTopLevel(code.substring(i + 1, Math.max(i + 1, end)), ';')) for (String part : JavaToJs.splitTopLevel(line, ',')) in.add(ask(part, env, own));
+                boolean member = called != null && called.startsWith(".");
+                String name = member ? called.substring(1) : called;
+                if (in.path && (c == '[' || c == '{' || name != null && (CHOOSING.contains(name) || !member && fileFunctions.contains(name)))) {
+                    in.chosen();
+                    chain.chosen();
+                }
+                chain.add(in);
+                called = null;
+                i = end + 1;
+                continue;
+            }
+            if (Character.isJavaIdentifierStart(c)) {
+                int e = i;
+                while (e < code.length() && Character.isJavaIdentifierPart(code.charAt(e))) e++;
+                String word = code.substring(i, e);
+                int next = Analyzer.skipWsAndComments(code, e), before = i - 1;
+                while (before >= 0 && Character.isWhitespace(code.charAt(before))) before--;
+                boolean member = before >= 0 && code.charAt(before) == '.', call = next < code.length() && code.charAt(next) == '(';
+                called = call ? (member ? "." : "") + word : null;
+                i = call ? next : e;
+                if (word.equals("__lyn_jsx__")) {
+                    int close = code.indexOf(')', e);
+                    chain.add(askMarkup(jsx.get(Integer.parseInt(code.substring(next + 1, close).trim())), env, own));
+                    i = close + 1;
+                    called = null;
+                } else if (word.equals("Page") && code.startsWith(".path", e)) {
+                    chain.path = true;
+                    i = e + 5;
+                    if (code.startsWith("()", i)) i += 2;
+                } else if (!member && !call) {
+                    if (own.contains(word)) {
+                        // (what is read of a row: row.phone, row.get("phone"))
+                        Matcher m = MEMBERS.matcher(code);
+                        m.region(e, code.length());
+                        String what = m.lookingAt() ? m.group().replaceAll("\\s+", "") : "";
+                        chain.read(word + what);
+                        i = e + (m.lookingAt() ? m.end() - e : 0);
+                    } else if (env.get(word) != null) {
+                        chain.add(ask(env.get(word)));
+                    }
+                }
+                continue;
+            }
+            if (c != '.' && !Character.isWhitespace(c)) {
+                out.add(chain);
+                chain = new Asked();
+                called = null;
+            }
+            i++;
+        }
+        return out.add(chain);
+    }
+
+    private static final Pattern MEMBERS = Pattern.compile("(?:\\s*\\.\\s*(?:get\\s*\\(\\s*\"[^\"]*\"\\s*\\)|[A-Za-z_$][\\w$]*\\s*\\(\\s*\\)|[A-Za-z_$][\\w$]*(?![\\w$]|\\s*\\()))+");
+
+    private Asked askMarkup(JsxNode node, Map<String, Val> env, Set<String> own) {
+        Asked out = new Asked();
+        List<Attr> attrs = node instanceof Element ? ((Element) node).attrs() : node instanceof Component ? ((Component) node).attrs() : Collections.<Attr>emptyList();
+        List<JsxNode> children = node instanceof Element ? ((Element) node).children() : node instanceof Component ? ((Component) node).children()
+            : node instanceof JsxAst.Fragment ? ((JsxAst.Fragment) node).children() : Collections.<JsxNode>emptyList();
+        if (node instanceof Expr) out.add(ask(((Expr) node).code(), env, own));
+        for (Attr a : attrs) if (a.kind().equals("expr") && !isEvent(a)) out.add(ask(a.value(), env, own));
+        for (JsxNode c : children) out.add(askMarkup(c, env, own));
+        out.state = false; // (state in the markup updates that markup, whoever decides on it)
+        return out;
+    }
+
     private static boolean readsPath(String code) { return code.contains("Page.path"); }
 
     /** Whether code depends on state. Page.path does in a component with state (navigate(..., shallow) changes it). */
     private boolean readsState(String code, Map<String, Val> env) {
-        return reads(code, env, v -> v.state) || (hasState && eachFragment(code, false, (f, h) -> readsPath(f)));
+        return reads(code, env, v -> v.state) || (hasState && !serverPath && eachFragment(code, false, (f, h) -> readsPath(f)));
     }
 
     /** Whether the browser computes code again: it depends on state, the page's path or permissions. */
     boolean live(String code, Map<String, Val> env) {
-        return reads(code, env, v -> v.live || changes(v)) || eachFragment(code, false, (f, h) -> readsPath(f) || permission(f));
+        return reads(code, env, v -> v.live || changes(v)) || eachFragment(code, false, (f, h) -> (!serverPath && readsPath(f)) || permission(f));
     }
 
     /** A local that event handlers assign after the body did: the browser has the server's value and changes it. */

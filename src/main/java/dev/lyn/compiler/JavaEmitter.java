@@ -323,6 +323,11 @@ public final class JavaEmitter {
         jsx = new ArrayList<>(analysis.jsxNodes());
         plan.jsx = jsx;
         flow.rawSource = analysis.rawSource();
+        if (comp.body.contains("Page.path") || String.join("\n", comp.stmts).contains("Page.path")) {
+            Flow first = Flow.parse(comp, analysis.file());
+            first.analyze(new BindingPlan(comp), new ArrayList<>(jsx), fnReturnTypes.keySet());
+            flow.serverPath = first.returnsBehindPath();
+        }
         flow.analyze(plan, jsx, fnReturnTypes.keySet());
         Returns out = new Returns();
         int copySeq = 0;
@@ -808,6 +813,15 @@ public final class JavaEmitter {
         }
         if (node instanceof Expr) {
             String code = rawChildren(((Expr) node).code());
+            if (flow.stays(code, env)) {
+                boolean before = flow.serverPath;
+                flow.serverPath = true;
+                try {
+                    return "_renderChild(" + at(((Expr) node).line(), true, replaceJsx(code, plan, false)) + ")";
+                } finally {
+                    flow.serverPath = before;
+                }
+            }
             boolean live = flow.live(code, env);
             if ((live && flow.node(code, env)) || flow.events(code, env)) {
                 int bid = ++plan.blockSeq;
@@ -844,7 +858,7 @@ public final class JavaEmitter {
             for (Attr a : el.attrs()) {
                 if (a.name().equals("permission")) continue;
                 if (a.name().matches("on[A-Z].*")) evAttrs.add(a);
-                else if (a.kind().equals("expr") && flow.live(a.value(), env)) reactAttrs.add(a);
+                else if (a.kind().equals("expr") && flow.live(a.value(), env) && !flow.stays(a.value(), env)) reactAttrs.add(a);
             }
             if (!evAttrs.isEmpty() || !reactAttrs.isEmpty()) {
                 int elId = ++plan.elSeq;
