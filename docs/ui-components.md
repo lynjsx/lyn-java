@@ -689,8 +689,8 @@ public class ShopPagesTest {
 Compile and run it from the project folder, with the lyn-java jar on the classpath:
 
 ```bash
-javac -cp lyn-java-0.9.0.jar -d build/test tests/ShopPagesTest.java
-java -cp lyn-java-0.9.0.jar:build/test ShopPagesTest      # on Windows use ; instead of :
+javac -cp lyn-java-0.9.1.jar -d build/test tests/ShopPagesTest.java
+java -cp lyn-java-0.9.1.jar:build/test ShopPagesTest      # on Windows use ; instead of :
 ```
 
 JUnit works the same way: call the same methods inside a `@Test` method. More in [Studio, LSP & Testing](studio-lsp-testing.md#testing-with-lynapptester).

@@ -21,7 +21,7 @@ The console's page is the same in every Lyn port; its guides are lyn-java's, in 
 In development (`lynj serve` or `new LynApp(config)` with `config.dev = true`), `/_lyn/admin` is **enabled automatically** and prints its URL on startup:
 
 ```text
-Lyn Java 0.9.0 serving /path/to/app (Java 17.0.19)
+Lyn Java 0.9.1 serving /path/to/app (Java 17.0.19)
   App:           http://127.0.0.1:8080/
   Studio:        http://127.0.0.1:8080/_lyn/studio (loopback clients only)
   Lyn Admin UI:  http://127.0.0.1:8080/_lyn/admin

@@ -158,7 +158,30 @@ if (label != null) { note = secret; }   // a guest's label is always null, so se
 A condition on state that is asked twice has one answer, also as its opposite (`!(n > 0)`, `!=`) and when it is kept in
 a local: after `if (n > 0 && !isAdmin) return ...;`, what `if (n > 0)` needs is sent to an admin only.
 
-Three things it doesn't cover:
+The same goes for conditions in markup and in handlers. The server works out the part it knows, wherever it stands:
+
+```java
+public LynNode Account(Map<String, Object> user, List<Map<String, Object>> orders, String code, String file) {
+    boolean open = state(false);
+    String said = state("");
+    boolean mayBuy = str(user.get("role")).equals("buyer") && open;
+    return (
+        <section>
+            <button onClick={() -> { open = !open; }}>Codes</button>
+            {open && str(user.get("role")).equals("buyer") ? (<b title={code}>{code}</b>) : (<i>no code</i>)}
+            {mayBuy ? code : ""}
+            <ul>{map(orders, o -> (<li key={get(o, "id")}>{truthy(get(o, "paid")) && open ? file : "later"}</li>))}</ul>
+            <button onClick={() -> { if (!str(user.get("role")).equals("buyer")) return; said = code; }}>{said}</button>
+        </section>
+    );
+}
+```
+
+Only a buyer's page has `code`, before and after the click. In the list, `paid` is asked of each order: the page has
+`file` when one of them is paid. It works through `!`, `&&`, `||`, `?:`, a handler's `if` and `switch`, and
+`permission="..."`, through locals that hold a condition, and in lists made with `map()` and `filter()`.
+
+What it doesn't cover:
 
 - Any other test of a local that also depends on state: `role.equals("admin")` where an if assigned `role`, a null test
   of what a method returned, one local compared with another. The browser decides those, so it gets what both sides
@@ -167,11 +190,20 @@ Three things it doesn't cover:
   (thousands of ways through it). Test `isAdmin` itself to keep the values on the server.
 - The code of every branch, with the text written in it (and `static final` constants it reads), is in the page's
   JavaScript. Data belongs in variables.
-- It is about `if`, and a `?:` that is assigned or returned. In a `?:` or `&&` inside markup or a handler, the browser
-  decides, so it gets every value they read.
+- What a method is given in markup or a handler is sent: `{concat(label, secret)}` needs both. Put the condition around it.
+- A comparison of state with a value of the server's (`typed.equals(secret)`) is made in the browser, which needs the
+  value.
+- In a list, a field that one row shows (`{truthy(get(row, "open")) && n > 0 ? get(row, "note") : ""}`) is sent for all
+  rows. Leave it out of the others where you make the list.
+- Of a list that state makes (`state(...)`, or an expression other than `filter()`, `sortBy()`, `slice()` and the like on
+  a list of the server's), the server doesn't know the rows: a condition on a row doesn't keep anything out there. One on
+  `isAdmin` does.
+- The time and random numbers (`System.currentTimeMillis() > end`) are the browser's to ask, and what a handler changes
+  is the browser's to test.
 
 The server decides once, when it renders the page. A condition behind an `if` on state is decided then too, even when
-the page doesn't show that branch yet. In a component without state, that includes an `if` on `Page.path()`: write
+the page doesn't show that branch yet. In markup, one that fails with an error there keeps the values out, and the
+browser shows the error if it gets to it. In a component without state, that includes an `if` on `Page.path()`: write
 `{Page.path()...}` in the markup for what has to follow the path while a layout stays on the page.
 
 ### What can't be followed

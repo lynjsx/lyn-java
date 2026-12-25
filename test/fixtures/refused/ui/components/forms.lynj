@@ -1,0 +1,521 @@
+// The secret stands behind a condition of which the server decides a part: only an admin's page may have it.
+
+public LynNode And(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{may && n < 2 ? secret : "no"}</i></div>);
+}
+
+public LynNode AndBack(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{n < 2 && may ? secret : "no"}</i></div>);
+}
+
+public LynNode Or(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{!may || n > 1 ? "no" : secret}</i></div>);
+}
+
+public LynNode OrBack(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{n > 1 || !may ? null : secret}</i></div>);
+}
+
+public LynNode Not(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{!(!may || n > 1) ? secret : "no"}</i></div>);
+}
+
+public LynNode Nested(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{n < 2 ? (may ? secret : "none") : "no"}</i></div>);
+}
+
+public LynNode NestedBack(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{may ? (n < 2 ? secret : "late") : "no"}</i></div>);
+}
+
+public LynNode Direct(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{role.equals("admin") && n < 2 ? secret : "no"}</i></div>);
+}
+
+public LynNode Prop(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{admin && n < 2 ? secret : "no"}</i></div>);
+}
+
+public LynNode Allowed(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{isAllowed("see") && n < 2 ? secret : "no"}</i></div>);
+}
+
+public LynNode Attribute(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><b title={may && n < 2 ? secret : "no"}>x</b></div>);
+}
+
+public LynNode Branch(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{may && n < 2 ? <b title={secret}>{n}{secret}</b> : null}</i></div>);
+}
+
+public LynNode Inside(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{n < 2 ? (<p title={may ? secret : "no"}>{n}{may ? secret : null}</p>) : null}</i></div>);
+}
+
+public LynNode Permission(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{n < 2 ? (<b permission="see">{n}{secret}</b>) : null}</i></div>);
+}
+
+public LynNode Case(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{n < 2 ? (role.equals("guest") ? "a guest" : role.equals("admin") ? secret : "other") : "no"}</i></div>);
+}
+
+public LynNode Text(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{"it is " + (n < 2 && may ? secret : "no") + "."}</i></div>);
+}
+
+public LynNode Array(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{(new String[] { "it is", n < 2 && may ? secret : "no" })[1]}</i></div>);
+}
+
+public LynNode AllowedName(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    boolean see = isAllowed("see");
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{see && n < 2 ? secret : "no"}</i></div>);
+}
+
+public LynNode Call(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{upper(n < 2 && may ? secret : "no")}</i></div>);
+}
+
+public LynNode Lambda(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(listOf(1, 2), x -> may && x > n ? secret : "-")}</i></div>);
+}
+
+public LynNode Name(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    boolean show = may && n < 2;
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{show ? secret : "no"}</i></div>);
+}
+
+public LynNode NameNot(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    boolean hide = !may || n > 1;
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{!hide ? secret : "no"}</i></div>);
+}
+
+public LynNode NameValue(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    String v = upper(may && n < 2 ? secret : "no");
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{v}</i></div>);
+}
+
+public LynNode NameText(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    String v = "it is " + (may && n < 2 ? secret : "no");
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{v}</i></div>);
+}
+
+public LynNode Early(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    if (n > 5) return (<p>much<u data-go="" onClick={() -> { n = 0; }}>x</u></p>);
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{may && n < 2 ? secret : "no"}</i></div>);
+}
+
+public LynNode Null(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{user != null && n < 2 ? user.get("name") : "no"}</i></div>);
+}
+
+public LynNode NullBehind(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{user != null && n < 2 && size(user) > 0 ? secret : "no"}</i></div>);
+}
+
+public LynNode Size(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    List<Map<String, Object>> mine = filter(rows, r -> Boolean.TRUE.equals(get(r, "open")));
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{size(mine) > 0 && n < 2 ? secret : "no"}</i></div>);
+}
+
+public LynNode Handler(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button>{may && n >= 0 ? (<u data-h="" onClick={() -> { m = secret; }}>t</u>) : null}<i>{m}</i></div>);
+}
+
+public LynNode HandlerIf(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><u data-h="" onClick={() -> { if (may) { m = secret; } else { m = "no"; } }}>t</u><i>{m}</i></div>);
+}
+
+public LynNode HandlerIfBack(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><u data-h="" onClick={() -> { if (n < 2 && may) m = secret; else m = "no"; }}>t</u><i>{m}</i></div>);
+}
+
+public LynNode HandlerReturn(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><u data-h="" onClick={() -> { m = "no"; if (!may) return; m = secret; }}>t</u><i>{m}</i></div>);
+}
+
+public LynNode HandlerChoice(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><u data-h="" onClick={() -> { m = may ? secret : "no"; }}>t</u><i>{m}</i></div>);
+}
+
+public LynNode HandlerDecl(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><u data-h="" onClick={() -> { String t = n < 2 && may ? secret : "no"; m = t + "!"; }}>t</u><i>{m}</i></div>);
+}
+
+public LynNode HandlerFor(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><u data-h="" onClick={() -> { for (Map<String, Object> r : rows) { if (Boolean.TRUE.equals(get(r, "open"))) m = m + secret; } }}>t</u><i>{m}</i></div>);
+}
+
+public LynNode HandlerSwitch(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><u data-h="" onClick={() -> { switch (role) { case "guest": m = "a guest"; break; case "x": case "admin": m = secret; break; default: m = "no"; } }}>t</u><i>{m}</i></div>);
+}
+
+public LynNode HandlerDefault(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><u data-h="" onClick={() -> { switch (role) { case "guest": m = "no"; break; case "x": m = "x"; default: m = secret + "!"; } }}>t</u><i>{m}</i></div>);
+}
+
+public LynNode Row(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(rows, r -> Boolean.TRUE.equals(get(r, "open")) && n < 2 ? (<b>{secret}</b>) : null)}</i></div>);
+}
+
+public LynNode RowBack(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(rows, r -> n < 2 && Boolean.TRUE.equals(r.get("open")) ? (<b title={secret}>x</b>) : (<i>{get(r, "id")}</i>))}</i></div>);
+}
+
+public LynNode RowMay(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(rows, r -> toInt(get(r, "id")) > 0 && may && n < 2 ? (<b>{secret}</b>) : null)}</i></div>);
+}
+
+public LynNode RowNot(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(rows, r -> !Boolean.TRUE.equals(get(r, "open")) || n > 1 ? "no" : secret)}</i></div>);
+}
+
+public LynNode RowKey(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(rows, r -> (<p key={get(r, "id")}>{n}{str(get(r, "kind")).equals("admin") ? secret : "no"}</p>))}</i></div>);
+}
+
+public LynNode RowName(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(rows, r -> { boolean show = Boolean.TRUE.equals(get(r, "open")) && n < 2; return show ? secret : "no"; })}</i></div>);
+}
+
+public LynNode RowReturn(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(rows, r -> { if (!Boolean.TRUE.equals(get(r, "open"))) { return "no" + n; } return secret + n; })}</i></div>);
+}
+
+public LynNode RowInner(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(rows, r -> (<p>{map((List<Object>) get(r, "tags"), t -> toInt(get(r, "id")) > 0 && t.equals("admin") && n < 2 ? secret : "-")}</p>))}</i></div>);
+}
+
+public LynNode RowHandler(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><div>{map(rows, r -> Boolean.TRUE.equals(get(r, "open")) && n >= 0 ? (<u data-h="" onClick={() -> { m = secret; }}>t</u>) : null)}</div><i>{m}</i></div>);
+}
+
+public LynNode RowsNone(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    List<Map<String, Object>> mine = may ? rows : new ArrayList<>();
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(mine, r -> (<b>{n}{secret}</b>))}</i></div>);
+}
+
+public LynNode RowsFilter(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(filter(rows, r -> Boolean.TRUE.equals(get(r, "open"))), r -> (<b>{n}{secret}</b>))}</i></div>);
+}
+
+public LynNode RowsFilterState(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(filter(rows, r -> toInt(get(r, "id")) > n), r -> Boolean.TRUE.equals(get(r, "open")) ? secret : "no")}</i></div>);
+}
+
+public LynNode RowsShown(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    List<Map<String, Object>> shown = filter(rows, r -> toInt(get(r, "id")) > n);
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(shown, r -> Boolean.TRUE.equals(get(r, "open")) ? secret : "no")}</i></div>);
+}
+
+public LynNode RowsState(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    List<Object> picked = state(listOf(1, 2));
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(picked, p -> toInt(p) > n && may ? secret : "-")}</i></div>);
+}
+
+public LynNode RowsChanged(String role, boolean admin, Map<String, Object> user, int start) {
+    int n = state(start);
+    String m = state("");
+    boolean may = role.equals("admin");
+    String secret = "TOP" + "SECRET";
+    List<Map<String, Object>> rows = listOf(mapOf("id", 1, "open", false, "kind", "x", "tags", listOf("a")), mapOf("id", 2, "open", may, "kind", role, "tags", listOf("b", role)));
+    List<Map<String, Object>> now = rows; if (now.size() > 5) now = new ArrayList<>();
+    return (<div><button data-go="" onClick={() -> { n++; }}>{n}</button><i>{map(now, r -> Boolean.TRUE.equals(get(r, "open")) && n < 2 ? secret : "no")}</i></div>);
+}

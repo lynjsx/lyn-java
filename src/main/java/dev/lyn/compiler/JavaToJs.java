@@ -129,6 +129,7 @@ public final class JavaToJs {
     private final Map<String, String> localAliases = new HashMap<>();
     private final Set<String> usedJv = new LinkedHashSet<>();
     private final Set<String> usedModules = new LinkedHashSet<>();
+    private boolean readsPath;
     /** Server functions this browser code calls: only these are reachable on /_lyn/rpc. */
     private final Set<String> serverCalls = new TreeSet<>();
     private boolean needsAsync = false;
@@ -188,6 +189,8 @@ public final class JavaToJs {
     }
 
     public Set<String> usedJv() { return usedJv; }
+    /** Whether Page.path() was read: what shows it follows navigation. */
+    public boolean readsPath() { return readsPath; }
     public Set<String> usedModules() { return usedModules; }
     public Set<String> serverCalls() { return serverCalls; }
 
@@ -243,6 +246,10 @@ public final class JavaToJs {
      */
     public HandlerOut emitHandler(String rawCode, String defaultParam, boolean returnValue) {
         String code = rawCode == null ? "" : rawCode.trim();
+        // `onClick={found.run}` (or found::run) starts the call as it is, as `() -> found.run()` does
+        String starts = code.replaceFirst("\\s*(\\.|::)\\s*run$", "");
+        if (!starts.equals(code) && callVars.containsKey(starts) && !isLocal(starts)) code = "() -> " + starts + ".run()";
+        else if (callVars.containsKey(code) && !isLocal(code)) throw unsupported("`" + code + "` as a handler (it is the call; `" + code + ".run` starts it)", code);
         boolean prevAsync = needsAsync;
         needsAsync = false;
 
@@ -1335,6 +1342,7 @@ public final class JavaToJs {
         if (word.equals("Page") && i < len && code.charAt(i) == '.' && !isLocal(word)) {
             if (code.startsWith(".path", i)) {
                 usedModules.add("nav");
+                readsPath = true;
                 i += 5;
                 if (code.startsWith("()", i)) i += 2;
                 ref.append("location.pathname");

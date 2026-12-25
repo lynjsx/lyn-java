@@ -1,0 +1,6 @@
+// Renders the component named ?c=... for ?role=admin or guest, from n = ?n=... on: see RefusedValuesTest
+public LynNode Index() {
+    String role = str(Page.query("role"));
+    Map<String, Object> user = role.equals("admin") ? mapOf("name", "TOPSECRET") : null;
+    return (<main id="box">{renderComponent(str(Page.query("c")), _mapOf("role", role, "admin", role.equals("admin"), "user", user, "start", toInt(Page.query("n"))))}</main>);
+}

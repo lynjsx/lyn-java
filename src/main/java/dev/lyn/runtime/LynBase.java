@@ -351,6 +351,17 @@ public abstract class LynBase {
         return find(list, pred) != null;
     }
 
+    /** Whether a row of a list shows something of the server's (ServerParts). One that can't answer shows nothing. */
+    protected static <T> boolean _anyRow(Collection<T> list, Predicate<T> shows) {
+        if (list == null) return false;
+        for (T item : list) {
+            try {
+                if (shows.test(item)) return true;
+            } catch (RuntimeException e) { }
+        }
+        return false;
+    }
+
     protected static <T> int count(Collection<T> list, Predicate<T> pred) {
         return filter(list, pred).size();
     }
