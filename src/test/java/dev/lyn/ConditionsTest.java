@@ -69,7 +69,7 @@ public final class ConditionsTest {
             }
             // A state condition needs both sides: the browser switches between them without asking the server
             String both = t.get("/?c=ValTernary").assertOk().body();
-            ok(both.contains("\"props\":{\"count\":2}"), "a prop that decides a value without calls of its own is sent: " + both);
+            ok(both.contains("\"props\":{\"__c1\":true}"), "of a prop that decides a value the answer is sent: " + both);
 
             // No state: no JavaScript, whichever way the if goes
             for (String who : new String[] { "0", "1" }) {

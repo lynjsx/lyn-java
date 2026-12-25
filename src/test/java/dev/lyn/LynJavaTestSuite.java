@@ -125,6 +125,7 @@ public final class LynJavaTestSuite {
         });
         test("Conditions: locals, returns and Page.title() an if chooses follow the state (Node E2E), the server decides conditions that read no state and sends nothing only the other branch reads, compile errors at their line for what the browser can't follow", () -> {
             assertions += ConditionsTest.runAll();
+            assertions += RefusedValuesTest.runAll();
         });
 
         test("Studio .env view: the middle of secrets hidden by character, env/reveal behind Studio's guard and only for .env values", () -> {

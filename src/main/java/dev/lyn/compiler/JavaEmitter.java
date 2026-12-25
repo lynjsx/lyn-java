@@ -290,6 +290,7 @@ public final class JavaEmitter {
                 sb.append("        Map<String, Object> __lynLiveSpecs = new LinkedHashMap<String, Object>();\n");
             }
             for (int i = 1; i <= flow.flagCount(); i++) sb.append("        Boolean __c").append(i).append(" = null;\n");
+            for (int i = 1; i <= flow.gateCount(); i++) sb.append("        Boolean __w").append(i).append(" = null;\n");
             for (String m : flow.mirrors) sb.append("        Object ").append(m).append(" = null;\n");
             for (String line : flow.atStart) sb.append("        ").append(line).append('\n');
         }

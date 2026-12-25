@@ -66,19 +66,69 @@ final class Flow {
         Stmt(Kind kind, int from) { this.kind = kind; this.from = from; }
     }
 
-    private final String src;
+    private String src;
+    private final int length;          // of the component's own code; behind it stand the conditions of its markup
     private final String file;
     private final CompDef comp;
     final List<Stmt> body;
 
     private Flow(String src, String file, CompDef comp) {
         this.src = blankComments(src);
+        this.length = this.src.length();
         this.file = file;
         this.comp = comp;
         this.body = new Parser(this.src, true).list(0, this.src.length(), null);
     }
 
-    String src() { return src; }
+    String src() { return src.substring(0, length); }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // For ServerParts, which does the same for the conditions in markup, lambdas and handlers
+
+    private final ServerParts parts = new ServerParts(this);
+    private int gateCount = 0;
+    int gateCount() { return gateCount; }
+
+    /** Code of the markup as if it stood in the component's: conditions are looked at by their place. */
+    int add(String code) {
+        int at = src.length() + 1;
+        src = src + "\n" + code;
+        return at;
+    }
+
+    boolean added(Bool b) { return b.from > length; }
+    String text(Bool b) { return src.substring(b.from, b.to); }
+    boolean fileFunction(String name) { return fileFunctions.contains(name); }
+    boolean pathMoves(String code) { return hasState && !serverPath && readsPath(code); }
+    int variable(Flag f) { return flagVars.computeIfAbsent(f, ways::variable); }
+    Flag flagOf(int f) { return ways.flag(f); }
+    int high(int f) { return ways.high(f); }
+    int low(int f) { return ways.low(f); }
+    int copy() { return ++copySeq; }
+
+    /** Whether the server has the value where the component returns, and no handler changes it. */
+    boolean stands(Val v) {
+        return !v.state && v.kind != V.UNSET && v.kind != V.LOST && (v.kind == V.PROP || v.mode == YES) && !handlerAssigned.contains(v.var) && !handlerChanged.contains(v.var)
+            && !("var".equals(v.type) && changing(v));
+    }
+
+    boolean changing(Val v) { return assigns(v.var) > (v.kind == V.PROP || props.containsKey(v.var) ? 0 : 1); }
+
+    Flag flag(ServerParts.Part part) {
+        boolean mayFail = MAY_FAIL.matcher(part.code).find();
+        Flag f = new Flag(++flagSeq, mayFail, part);
+        plan.rawNames.put(f.name(), mayFail ? "(p." + f.name() + " ?? " + FAILED + ")" : "p." + f.name());
+        return f;
+    }
+
+    private static final Pattern MAY_FAIL = Pattern.compile("[(\\[/%.]");
+
+    Flag gate(ServerParts.Part part) { return new Flag(-++gateCount, true, part); }
+
+    CompileError untyped(Val v, String code) {
+        return err(v.stmt == null ? 0 : v.stmt.from, "The server decides `" + shown(code) + "` where the component returns, and there `" + v.var
+            + "` is out of reach. Write its type instead of var, or compute the condition in a local at the top of the component");
+    }
 
     static Flow parse(CompDef comp, String file) {
         String body = comp.body.isEmpty() && !comp.stmts.isEmpty() ? String.join("\n", comp.stmts) : comp.body;
@@ -86,6 +136,7 @@ final class Flow {
     }
 
     int line(int pos) {
+        if (pos > length) pos = length;
         int l = comp.bodyLine > 0 ? comp.bodyLine : comp.line;
         for (int i = 0; i < pos && i < src.length(); i++) if (src.charAt(i) == '\n') l++;
         return l;
@@ -430,7 +481,9 @@ final class Flow {
         LEAF,
         /** One of two values. */
         COND,
-        UNSET
+        UNSET,
+        /** A lambda's parameter or a handler's variable (ServerParts). */
+        OWN
     }
 
     static final class Val {
@@ -471,8 +524,10 @@ final class Flow {
     static final class Flag {
         final int id;
         final boolean guarded;         // evaluated although the state may never let it be: it may fail
-        Flag(int id, boolean guarded) { this.id = id; this.guarded = guarded; }
-        String name() { return "__c" + id; }
+        final ServerParts.Part part;   // of a condition in the markup: what the server computes (id 0: for a row, -n: whether a row needs something)
+        Flag(int id, boolean guarded) { this(id, guarded, null); }
+        Flag(int id, boolean guarded, ServerParts.Part part) { this.id = id; this.guarded = guarded; this.part = part; }
+        String name() { return id < 0 ? "__w" + -id : "__c" + id; }
     }
 
     /**
@@ -494,6 +549,7 @@ final class Flow {
         boolean never;                 // K: of a value that nothing reads (neither true nor false)
         boolean anyEager;              // it or a part of it is eager
         boolean eager;                 // & and |: both operands are evaluated, whatever the first one is
+        Flag row;                      // R: what a row of a list decides
         Bool[] choice;                 // V: the condition and the sides of a ?: (or of a value an if chose)
 
         Bool(char op, Bool a, Bool b, int from, int to, Map<String, Val> env, int mode, boolean state, boolean guarded) {
@@ -607,7 +663,7 @@ final class Flow {
     // The walk
 
     List<JsxNode> jsx;
-    private final Set<String> handlerAssigned = new HashSet<>();
+    private final Set<String> handlerAssigned = new HashSet<>(), handlerChanged = new HashSet<>();
     private final Map<String, Integer> assignCount = new HashMap<>();
     private final Map<String, Val> props = new LinkedHashMap<>();
     private final List<String> pageVars = new ArrayList<>();
@@ -684,10 +740,14 @@ final class Flow {
             if (handler) {
                 Set<String> own = declaredIn(fragment);
                 for (String n : assignedIn(fragment)) if (!own.contains(n)) handlerAssigned.add(n);
+                Matcher m = CHANGED.matcher(fragment);
+                while (m.find()) if (!own.contains(m.group(1))) handlerChanged.add(m.group(1));
             }
             return false;
         });
     }
+
+    private static final Pattern CHANGED = Pattern.compile("(?<![\\w$.])([A-Za-z_$][\\w$]*)(?:\\s*\\.\\s*get\\s*\\([^()]*\\))*\\s*\\.\\s*(?:add|addAll|put|putAll|putIfAbsent|remove|removeIf|removeAll|clear|set|sort)\\s*\\(");
 
     private Val unset(String var, Stmt s) { return new Val(V.UNSET, var, s); }
 
@@ -909,7 +969,7 @@ final class Flow {
     /** What is known of when a boolean value can be true (or, with yes = false, be false): its conditions, also of one that an if chose. */
     private Bool conditionOf(Val v) { return valueIs(v, true); }
 
-    private Bool valueIs(Val v, boolean yes) { return v == null || changes(v) ? null : v.tests.computeIfAbsent(yes ? "true" : "false", k -> new Bool[] { valueOf(v, yes) })[0]; }
+    private Bool valueIs(Val v, boolean yes) { return v == null || v.kind == V.OWN || changes(v) ? null : v.tests.computeIfAbsent(yes ? "true" : "false", k -> new Bool[] { valueOf(v, yes) })[0]; }
 
     private Bool valueOf(Val v, boolean yes) {
         if (v.kind == V.PROP && v.when == null && v.type.equals("boolean") && !handlerAssigned.contains(v.var)) {
@@ -948,7 +1008,7 @@ final class Flow {
     }
 
     /** What is known of when a value is null: the null an if gave it is, a literal or a concatenation isn't. */
-    private Bool nullOf(Val v) { return v == null || changes(v) ? null : v.tests.computeIfAbsent("null", k -> new Bool[] { isNull(v) })[0]; }
+    private Bool nullOf(Val v) { return v == null || v.kind == V.OWN || changes(v) ? null : v.tests.computeIfAbsent("null", k -> new Bool[] { isNull(v) })[0]; }
 
     private Bool isNull(Val v) {
         if (v.literal()) return constant(v.code.trim().equals("null"));
@@ -1304,7 +1364,7 @@ final class Flow {
         return new int[] { r[0], q, q + 1, colon, colon + 1, r[1] };
     }
 
-    private Bool bool(int from, int to, Map<String, Val> env, int mode, boolean guarded) {
+    Bool bool(int from, int to, Map<String, Val> env, int mode, boolean guarded) {
         int[] r = trimmed(from, to);
         from = r[0];
         to = r[1];
@@ -1410,10 +1470,10 @@ final class Flow {
 
     private Bool is(Bool b, boolean yes) { return b == null || yes ? b : not(b); }
 
-    private static boolean whole(String parens) { return Analyzer.findMatchingDelim(parens, 0, '(', ')') == parens.length() - 1; }
+    static boolean whole(String parens) { return Analyzer.findMatchingDelim(parens, 0, '(', ')') == parens.length() - 1; }
 
     /** code without spaces and parentheses around it. */
-    private static String bare(String code) {
+    static String bare(String code) {
         code = code.trim();
         while (code.length() > 1 && code.charAt(0) == '(' && whole(code)) code = code.substring(1, code.length() - 1).trim();
         return code;
@@ -1463,7 +1523,7 @@ final class Flow {
         return v != null && v.kind != V.UNSET && v.type.equals("boolean");
     }
 
-    private static int topLevel(String s, String op) {
+    static int topLevel(String s, String op) {
         int depth = 0;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -1781,7 +1841,7 @@ final class Flow {
     }
 
     /** A local that event handlers assign after the body did: the browser has the server's value and changes it. */
-    private boolean changes(Val v) {
+    boolean changes(Val v) {
         return v.kind != V.PROP && v.kind != V.UNSET && !isReactiveKind(v) && handlerAssigned.contains(v.var);
     }
 
@@ -1820,7 +1880,7 @@ final class Flow {
         }
     }
 
-    private String names(String code, boolean handler, Set<String> own, Name fn) {
+    String names(String code, boolean handler, Set<String> own, Name fn) {
         StringBuilder out = new StringBuilder(code.length() + 16);
         int len = code.length();
         for (int i = 0; i < len; ) {
@@ -2116,11 +2176,7 @@ final class Flow {
                 if (v != null && (v.derived() || v.kind == V.LOST)) throw assignedInHandler(n);
             }
         }
-        return names(code, handler, (n, h) -> {
-            Val v = env.get(n);
-            if (v == null || n.startsWith("#")) return n;
-            return key(v);
-        });
+        return parts.js(code, env, handler);
     }
 
     private CompileError assignedInHandler(String name) {
@@ -2138,7 +2194,7 @@ final class Flow {
     String rawSource;
 
     /** The name of a value in the browser; the first time, what the browser needs to have it. */
-    private String key(Val v) {
+    String key(Val v) {
         if (v.kind == V.UNSET) return "null";
         if (v.kind == V.LOST) throw lostError(v);
         if (v.key == null) {
@@ -2184,7 +2240,7 @@ final class Flow {
     /** Whether a boolean value is sent as the conditions it is made of, those the server decides as their result. */
     private boolean parts(Val v) { return v.bool != null && decidable(v.bool); }
 
-    private boolean decidable(Bool b) {
+    boolean decidable(Bool b) {
         if (b.decidable == null) b.decidable = isDecidable(b);
         return b.decidable;
     }
@@ -2359,12 +2415,18 @@ final class Flow {
         seen.clear();
         gates.clear();
         gateOf.clear();
+        parts.start();
         visits = 0;
         if (u.page) send("__pMap.put(\"__r\", " + u.id + ");\n", Bdd.TRUE);
         if (u.block) caps(u.root, env, Bdd.TRUE);
         for (Object[] n : u.needs) caps((String) n[0], (Boolean) n[2], envOf(n[1]), env, Bdd.TRUE);
         for (Val v : u.pageVals) capsIn(v, env, Bdd.TRUE);
-        StringBuilder out = new StringBuilder();
+        StringBuilder out = new StringBuilder(), before = new StringBuilder();
+        Set<String> written = new HashSet<>();
+        Runnable longOnes = () -> {
+            for (Map.Entry<String, String> g : gates.entrySet()) if (written.add(g.getValue())) before.append("final boolean ").append(g.getValue()).append(" = ").append(g.getKey()).append(";\n");
+        };
+        parts.java(env, before, longOnes);
         String open = "true";
         for (Map.Entry<String, Integer> e : sends.entrySet()) {
             String cond = condition(server(e.getValue()));
@@ -2377,8 +2439,7 @@ final class Flow {
             out.append(e.getKey());
         }
         if (!open.equals("true")) out.append("}\n");
-        StringBuilder before = new StringBuilder();
-        for (Map.Entry<String, String> g : gates.entrySet()) before.append("final boolean ").append(g.getValue()).append(" = ").append(g.getKey()).append(";\n");
+        longOnes.run();
         return before.append(out).toString();
     }
 
@@ -2396,7 +2457,7 @@ final class Flow {
     private final Map<Val, Integer> seen = new IdentityHashMap<>();
     private int visits;
 
-    private void send(String code, int way) { sends.merge(code, way, this::either); }
+    void send(String code, int way) { sends.merge(code, way, this::either); }
 
     // Without room for a formula, more ways count, never fewer
     private int either(int a, int b) {
@@ -2404,18 +2465,18 @@ final class Flow {
         return c == Bdd.FULL ? Bdd.TRUE : c;
     }
 
-    private int along(int way, int cond) {
+    int along(int way, int cond) {
         int c = ways.and(way, cond);
         return c == Bdd.FULL ? way : c;
     }
 
-    private int server(int way) {
+    int server(int way) {
         int c = ways.server(way);
         return c == Bdd.FULL ? Bdd.TRUE : c;
     }
 
     /** {when b is true, when b is false}; both are false for a value that nothing reads. */
-    private int[] when(Bool b) {
+    int[] when(Bool b) {
         if (b.when != null && b.whenAt == flagSeq) return b.when;
         int[] out = whenever(b);
         // (one that there is no room for is an atom of its own, or any answer)
@@ -2438,11 +2499,15 @@ final class Flow {
         switch (b.op) {
             case 'S': {
                 if (b.flag == null) return atom(null);
-                int f = flagVars.computeIfAbsent(b.flag, ways::variable);
+                int f = variable(b.flag);
                 return new int[] { f, ways.not(f) };
             }
             case 'K': return new int[] { !b.never && b.value ? Bdd.TRUE : Bdd.FALSE, b.never || b.value ? Bdd.FALSE : Bdd.TRUE };
-            case 'R': return same(b);
+            case 'R': {
+                if (b.row == null) return same(b);
+                int f = variable(b.row);
+                return new int[] { f, ways.not(f) };
+            }
             case 'V':
                 if (b.choice == null) return when(b.a);
                 return choose(when(b.choice[0]), when(b.choice[1]), when(b.choice[2]));
@@ -2506,7 +2571,7 @@ final class Flow {
     private static final Pattern COMPARE = Pattern.compile("(?<![<>-])[<>]=?(?![<>=])");
 
     /** code with the value each name has here, without the spaces that mean nothing. */
-    private String values(String code, Map<String, Val> env) {
+    String values(String code, Map<String, Val> env) {
         code = bare(code);
         for (int i = 0; i < 8 && NAME.matcher(code).matches(); i++) {
             // (`int m = n;`: m is n)
@@ -2537,7 +2602,7 @@ final class Flow {
     }
 
     /** A formula over flags in Java. A flag without a value (it isn't reached, or its code failed) is on neither side. */
-    private String condition(int f) {
+    String condition(int f) {
         if (f <= Bdd.TRUE) return String.valueOf(f == Bdd.TRUE);
         String known = gateOf.get(f);
         if (known != null) return known;
@@ -2601,12 +2666,7 @@ final class Flow {
     private void caps(String code, Map<String, Val> env, Map<String, Val> here, int way) { caps(code, false, env, here, way); }
 
     private void caps(String code, boolean handler, Map<String, Val> env, Map<String, Val> here, int way) {
-        // (a handler runs later, with other state than its element was rendered with)
-        names(code, handler, (n, h) -> {
-            Val v = env.get(n);
-            if (v != null) caps(v, here, handler || h ? server(way) : way);
-            return n;
-        });
+        parts.caps(code, handler, env, here, way);
     }
 
     private void caps(RNode n, Map<String, Val> here, int way) {
@@ -2647,7 +2707,7 @@ final class Flow {
         if (!v.literal()) caps(v, here, way);
     }
 
-    private void caps(Val v, Map<String, Val> here, int way) {
+    void caps(Val v, Map<String, Val> here, int way) {
         if (v.kind == V.UNSET || way == Bdd.FALSE) return;
         // Every new way to a value goes through all it is made of again. When that gets out of hand, first what state
         // decides no longer counts, then nothing does: more is sent, and each value is seen once more at most
@@ -2724,7 +2784,7 @@ final class Flow {
     }
 
     /** The Java expression that has the value v at a return whose locals are here. */
-    private String here(Val v, Map<String, Val> here) {
+    String here(Val v, Map<String, Val> here) {
         boolean there = here.get(v.var) == v;
         if (there && !copiesOnly) return v.var;
         if (isReactiveKind(v) && !there) {
