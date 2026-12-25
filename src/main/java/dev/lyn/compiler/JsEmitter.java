@@ -186,15 +186,15 @@ public final class JsEmitter {
                     } else {
                         fields.add("url: (s, p) => (" + j2j.emitExpr(cs.targetCode()) + ")");
                         for (String opt : CALL_OPTIONS) {
-                            if (opt.equals("lazy") && guarded) {
-                                // A return whose markup doesn't use the call sends nothing for it, and doesn't run it
-                                String lazy = cs.options().containsKey(opt) ? " || (" + j2j.emitExpr(cs.options().get(opt)) + ")" : "";
-                                fields.add("lazy: (s, p) => (!p.__k" + i + lazy + ")");
-                            } else if (cs.options().containsKey(opt)) {
+                            if (!opt.equals("lazy") && cs.options().containsKey(opt)) {
                                 fields.add(opt + ": (s, p) => (" + j2j.emitExpr(cs.options().get(opt)) + ")");
                             }
                         }
                     }
+                    String lazy = cs.options().containsKey("lazy") ? "(" + j2j.emitExpr(cs.options().get("lazy")) + ")" : null;
+                    // A return whose markup doesn't use the call sends nothing for it, and doesn't run it
+                    if (guarded) fields.add("lazy: (s, p) => (!p.__k" + i + (lazy == null ? "" : " || " + lazy) + ")");
+                    else if (lazy != null) fields.add("lazy: (s, p) => " + lazy);
                     callObjs.add("{ " + String.join(", ", fields) + " }");
                 }
                 defParts.add("calls: [ " + String.join(", ", callObjs) + " ]");
@@ -243,7 +243,7 @@ public final class JsEmitter {
                 defParts.add("page: [ " + String.join(", ", pbs) + " ]");
             }
 
-            if (comp.usesPagePath) {
+            if (comp.usesPagePath || j2j.readsPath()) {
                 modules.add("nav");
                 defParts.add("nav: true");
             }
