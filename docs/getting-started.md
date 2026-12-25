@@ -17,7 +17,7 @@ Nothing else: no Maven, no Gradle, no Node.js.
 ## Installation
 
 ```bash
-git clone --branch v0.9.0 https://github.com/lynjsx/lyn-java.git ~/lyn-java
+git clone --branch v0.9.1 https://github.com/lynjsx/lyn-java.git ~/lyn-java
 mkdir -p ~/.local/bin && ln -s ~/lyn-java/bin/lynj ~/.local/bin/lynj
 export PATH="$HOME/.local/bin:$PATH"          # and the same line in ~/.profile or ~/.zshrc
 lynj version
@@ -275,14 +275,14 @@ To call Lyn from a program of your own (see above), or from [Spring Boot or a se
 as a library. It is released on GitHub, not on Maven Central: put it in your local repository first.
 
 ```bash
-cd ~/lyn-java && mvn install -DskipTests      # also makes target/lyn-java-0.9.0.jar
+cd ~/lyn-java && mvn install -DskipTests      # also makes target/lyn-java-0.9.1.jar
 ```
 
 ```xml
 <dependency>
     <groupId>io.lynjsx</groupId>
     <artifactId>lyn-java</artifactId>
-    <version>0.9.0</version>
+    <version>0.9.1</version>
 </dependency>
 ```
 
